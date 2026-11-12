@@ -171,6 +171,53 @@ impl<A: Copy> DamageStage<A> for ApplyResistance {
     }
 }
 
+/// Resistance read as tiers on a ladder: each tier a defender has is one
+/// step, the sum of what it has is clamped to the ladder, and the hit is
+/// scaled by the percent taken at that step, rounded half up. At or above
+/// the immune tier the hit is stopped whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TieredResistance {
+    lowest: i32,
+    taken: Vec<i32>,
+    immune: Option<i32>,
+}
+
+impl TieredResistance {
+    /// A ladder whose first rung is tier `lowest` and whose rungs, going
+    /// up, take `taken` percent each: `new(-1, &[150, 100, 50, 25, 10])`
+    /// covers tiers -1 to 3. A tier past either end counts as the end.
+    ///
+    /// # Panics
+    ///
+    /// When `taken` is empty.
+    pub fn new(lowest: i32, taken: &[i32]) -> Self {
+        assert!(!taken.is_empty(), "a resistance ladder needs at least one rung");
+        Self { lowest, taken: taken.to_vec(), immune: None }
+    }
+
+    /// The same ladder, with every hit stopped whole at `tier` or above.
+    pub fn immune_at(mut self, tier: i32) -> Self {
+        self.immune = Some(tier);
+        self
+    }
+}
+
+impl<A: Copy> DamageStage<A> for TieredResistance {
+    fn apply(&self, hit: &Hit<A>, _: &Defender, resistances: &Resistances, _: &Registry<DamageKind>, amount: i32) -> i32 {
+        let tier = resistances.get(hit.kind);
+        if self.immune.is_some_and(|immune| tier >= immune) {
+            return 0;
+        }
+        if amount <= 0 {
+            return amount;
+        }
+        let top = self.taken.len() as i64 - 1;
+        let rung = (i64::from(tier) - i64::from(self.lowest)).clamp(0, top);
+        let pct = i64::from(self.taken[rung as usize]);
+        ((i64::from(amount) * pct + 50) / 100) as i32
+    }
+}
+
 /// Subtracts flat armor from armored kinds, never below zero.
 pub struct SubtractArmor;
 
@@ -287,6 +334,27 @@ mod tests {
         assert_eq!(doubled, 14);
         let blocked = resolve(&hit, &Defender { armor: 3, blocked: true }, &r, &k, &[&ApplyResistance, &SubtractArmor, &HalveIfBlocked]);
         assert_eq!(blocked, 3);
+    }
+
+    /// Tiers add up on the ladder, are capped at its ends, and immunity stops the hit.
+    #[test]
+    fn tiers_add_and_are_capped_and_immunity_stops_the_hit() {
+        let k = kinds();
+        let kinetic = k.expect("kinetic");
+        let ladder = TieredResistance::new(-1, &[150, 100, 50, 25, 10]).immune_at(100);
+        let defender = Defender { armor: 0, blocked: false };
+        let deal = |amount: i32, tier: i32| {
+            let mut r = Resistances::new();
+            r.set(kinetic, tier);
+            resolve(&Hit::by(1u32, kinetic, amount), &defender, &r, &k, &[&ladder])
+        };
+        let dealt: Vec<i32> = (-1..=3).map(|tier| deal(10, tier)).collect();
+        assert_eq!(dealt, vec![15, 10, 5, 3, 1], "a hit of 10 at tiers -1 to 3");
+        assert_eq!(deal(10, 5), 1, "a tier past the top is capped to it");
+        assert_eq!(deal(10, -3), 15, "a tier past the bottom is capped to it");
+        assert_eq!(deal(10, 100), 0, "immunity stops the hit");
+        assert_eq!(deal(3, 1), 2, "a hit of 3 at half is 1.5, rounded half up");
+        assert_eq!(deal(0, 0), 0, "nothing stays nothing");
     }
 
     #[test]

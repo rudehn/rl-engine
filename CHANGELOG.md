@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- `TieredResistance`, a `DamageStage` that reads a kind's resistance as tiers on a ladder of percents taken, adds them, caps the sum to the ladder, scales the hit rounded half up, and stops it whole at or above `immune_at`.
 - `Percent::bounded(floor, ceiling)` holds every chance of a percent hit model between a floor and a ceiling, so a game can say never certain and never hopeless; the default stays 0 and 100.
 
 ## [0.6.0] - 2026-11-15
