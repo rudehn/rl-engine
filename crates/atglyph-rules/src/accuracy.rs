@@ -14,8 +14,8 @@
 //! one the engine ships: accuracy less evasion, less `range_penalty` past
 //! the weapon's effective range, less a penalty for dim or dark light at
 //! the target, with [`PercentLabels`] for what each line is called. No
-//! floor and no ceiling beyond 0 and 100: a game that wants "never
-//! certain, never hopeless" writes that into its own model. [`Delivery`]
+//! floor and no ceiling beyond 0 and 100 unless the game asks for them
+//! with [`Percent::bounded`], for "never certain, never hopeless". [`Delivery`]
 //! says how an attack travels, which decides whether range and light apply.
 
 use atglyph_grid::LightBand;
@@ -146,7 +146,7 @@ impl Default for PercentLabels {
 
 /// A percent roll: accuracy (100 when the game names no stat) less
 /// evasion (0 when it names none), less `range_penalty`, less `dim` or
-/// `dark` for the light at the target, clamped to 0..=100. A blow reads
+/// `dark` for the light at the target, clamped to 0..=100, or to its `floor..=ceiling`. A blow reads
 /// neither range nor light.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Percent {
@@ -156,6 +156,10 @@ pub struct Percent {
     pub dim: i32,
     /// Points lost for a target in the dark.
     pub dark: i32,
+    /// The least the chance is held to, in percent. Zero by default.
+    pub floor: u32,
+    /// The most the chance is held to, in percent. A hundred by default.
+    pub ceiling: u32,
     /// What each line is called.
     pub labels: PercentLabels,
 }
@@ -163,7 +167,20 @@ pub struct Percent {
 impl Percent {
     /// The model with these penalties and the English labels.
     pub fn new(per_tile: i32, dim: i32, dark: i32) -> Percent {
-        Percent { per_tile, dim, dark, labels: PercentLabels::default() }
+        Percent { per_tile, dim, dark, floor: 0, ceiling: 100, labels: PercentLabels::default() }
+    }
+
+    /// The same, with every chance held between `floor` and `ceiling`
+    /// percent, so a game can say "never certain, never hopeless".
+    ///
+    /// # Panics
+    ///
+    /// When `floor` is above `ceiling`.
+    pub fn bounded(mut self, floor: u32, ceiling: u32) -> Percent {
+        assert!(floor <= ceiling, "a percent's floor {floor} is above its ceiling {ceiling}");
+        self.floor = floor;
+        self.ceiling = ceiling;
+        self
     }
 
     /// The same, with the game's own words for its lines.
@@ -192,7 +209,8 @@ impl HitModel for Percent {
             }
         }
         let total = 100 + lines.iter().map(|l| l.value).sum::<i32>();
-        Some(Odds::new(total.clamp(0, 100) as u32, 100, lines))
+        let (floor, ceiling) = (self.floor.min(100) as i32, self.ceiling.min(100) as i32);
+        Some(Odds::new(total.clamp(floor, ceiling) as u32, 100, lines))
     }
 }
 
@@ -233,6 +251,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A bounded percent model never promises a sure hit or a hopeless one.
+    #[test]
+    fn percent_keeps_a_chance_between_its_floor_and_ceiling() {
+        let sure = Shot { accuracy: Some(200), evasion: Some(0), ..shot(Delivery::Melee, 1, LightBand::Lit) };
+        let hopeless = Shot { accuracy: Some(0), evasion: Some(50), ..shot(Delivery::Melee, 1, LightBand::Lit) };
+        let bounded = Percent::new(5, 16, 30).bounded(5, 95);
+        assert_eq!(bounded.odds(&sure).unwrap().percent(), 95, "a sure hit is held to the ceiling");
+        assert_eq!(bounded.odds(&hopeless).unwrap().percent(), 5, "a hopeless one is lifted to the floor");
+        let plain = Percent::new(5, 16, 30);
+        assert_eq!(plain.odds(&sure).unwrap().percent(), 100, "without bounds a sure hit stays certain");
+        assert_eq!(plain.odds(&hopeless).unwrap().percent(), 0, "without bounds a hopeless one stays hopeless");
+    }
+
+    /// A floor above its ceiling is a mistake the game hears about at once.
+    #[test]
+    #[should_panic(expected = "floor")]
+    fn percent_bounds_panic_when_the_floor_is_above_the_ceiling() {
+        let _ = Percent::new(5, 16, 30).bounded(60, 40);
     }
 
     #[test]
