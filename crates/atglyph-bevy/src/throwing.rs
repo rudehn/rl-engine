@@ -164,6 +164,11 @@ pub struct ThrowRules<'w, 's> {
 }
 
 impl ThrowRules<'_, '_> {
+    /// Whether the game rolls a throw to hit before its target's shield is asked.
+    fn dodge_first(&self) -> bool {
+        self.combat.as_deref().is_some_and(|c| c.dodge_first)
+    }
+
     /// How far `thrower` throws a thing with no range of its own, or `None`
     /// when the game gives throws no reach.
     pub fn reach(&self, thrower: Entity) -> Option<i32> {
@@ -397,7 +402,7 @@ pub(crate) fn resolve_throws(
         // knife is in the air until its flight has been seen, and lies
         // nowhere until it comes down.
         let Some(landing) = airborne.launched(&mut cue_wait, landing) else { continue };
-        let mut on = Defenders { alive: &alive, worn: &equipped, guard: &mut guard };
+        let mut on = Defenders { alive: &alive, worn: &equipped, guard: &mut guard, dodge_first: throws.dodge_first() };
         land(landing, map.current(), &mut commands, &mut rng, &mut on, &mut reports);
     }
 }
@@ -418,8 +423,8 @@ pub struct ThrowReports<'w> {
 /// been seen. Landing counts as progress, so the loop goes on to deal the
 /// next turn.
 pub(crate) fn land_throws(mut commands: Commands, launch: Launch, mut reports: ThrowReports, mut turns: ResMut<crate::turn::Turns>) {
-    let Launch { map, mut rng, alive, equipped, mut cue_wait, mut airborne, mut guard, .. } = launch;
-    let mut on = Defenders { alive: &alive, worn: &equipped, guard: &mut guard };
+    let Launch { map, mut rng, alive, equipped, mut cue_wait, mut airborne, mut guard, throws, .. } = launch;
+    let mut on = Defenders { alive: &alive, worn: &equipped, guard: &mut guard, dodge_first: throws.dodge_first() };
     for landing in airborne.landing(&mut cue_wait, &mut turns) {
         land(landing, map.current(), &mut commands, &mut rng, &mut on, &mut reports);
     }
@@ -431,6 +436,8 @@ struct Defenders<'a, 'w, 's> {
     alive: &'a Query<'w, 's, (), (With<Health>, Without<Dead>)>,
     worn: &'a Query<'w, 's, &'static mut Equipped>,
     guard: &'a mut crate::shields::Guard<'w, 's>,
+    /// Whether the hit is rolled before the shield is asked: [`CombatRules::dodge_first`](crate::combat::CombatRules::dodge_first).
+    dodge_first: bool,
 }
 
 impl Defenders<'_, '_, '_> {
@@ -456,11 +463,17 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
     // turned aside is never rolled to land. A block or a miss reports whom
     // it was at and then lands as a throw that struck nobody, at their feet.
     let thrown = crate::combat::DamageRoute::Thrown;
-    let blocked = target.and_then(|target| Some((target, on.block(target, actor, rng)?)));
+    let (blocked, missed) = if on.dodge_first {
+        let missed = target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
+        (if missed { None } else { target.and_then(|target| Some((target, on.block(target, actor, rng)?))) }, missed)
+    } else {
+        let blocked = target.and_then(|target| Some((target, on.block(target, actor, rng)?)));
+        let missed = blocked.is_none() && target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
+        (blocked, missed)
+    };
     if let Some((target, shield)) = blocked {
         reports.blocked.write(crate::shields::AttackBlocked { attacker: actor, target, shield, with: Some(item), reach: thrown });
     }
-    let missed = blocked.is_none() && target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
     if let (true, Some(target)) = (missed, target) {
         reports.missed.write(crate::accuracy::Missed { attacker: actor, target, with: Some(item), reach: thrown });
     }

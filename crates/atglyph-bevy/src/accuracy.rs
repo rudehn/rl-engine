@@ -21,6 +21,7 @@ use crate::components::Position;
 use crate::lighting::{Lighting, band_at};
 use crate::registries::Registries;
 use crate::status::StatBlock;
+use crate::stealth::Watchers;
 use crate::throwing::ThrowAs;
 
 /// The game's hit model. [`Certain`] by default, which rolls nothing and
@@ -78,6 +79,7 @@ pub struct Marksmanship<'w, 's> {
     registries: Option<Res<'w, Registries>>,
     positions: Query<'w, 's, &'static Position>,
     stats: Query<'w, 's, &'static StatBlock>,
+    watchers: Watchers<'w, 's>,
 }
 
 impl Marksmanship<'_, '_> {
@@ -110,7 +112,9 @@ impl Marksmanship<'_, '_> {
             range,
             light: band_at(self.lighting.as_deref(), to),
             accuracy: self.stat(attacker, |r| r.accuracy).map(|a| a + shift),
-            evasion: self.stat(target, |r| r.evasion),
+            // A target that has not noticed its attacker cannot dodge it,
+            // when the game says so.
+            evasion: self.stat(target, |r| r.evasion).filter(|_| !self.unaware_cannot_dodge(attacker, target)),
         };
         self.rules.0.odds(&shot)
     }
@@ -151,6 +155,11 @@ impl Marksmanship<'_, '_> {
         self.odds(user, target, Attempt::Shot(gun), shift)
     }
 
+    /// Whether the game rules a target that has not noticed `attacker` unable to dodge it.
+    fn unaware_cannot_dodge(&self, attacker: Entity, target: Entity) -> bool {
+        self.combat.as_deref().is_some_and(|c| c.unaware_cannot_dodge) && self.watchers.unaware(target, attacker)
+    }
+
     /// The value of the stat `pick` names on `who`, `None` when the game
     /// names none, so a model can tell "no stat" from "a stat of zero".
     fn stat(&self, who: Entity, pick: impl Fn(&CombatRules) -> Option<StatId>) -> Option<i32> {
@@ -169,6 +178,7 @@ mod tests {
     use crate::testing::headless_app;
     use atglyph_core::DiceRoll;
     use atglyph_rules::accuracy::{Odds, Percent};
+    use bevy::ecs::system::RunSystemOnce;
 
     /// What a system asked of `Marksmanship` for a shot from the shooter at
     /// the target, read back out of the world.
@@ -271,5 +281,41 @@ mod tests {
         assert_eq!(RangedAttack::new(kind, DiceRoll::flat(1), 5).effective_range(), 1);
         assert_eq!(RangedAttack::new(kind, DiceRoll::flat(1), 12).effective_to(9).effective_range(), 9);
         assert_eq!(crate::throwing::resolve(&crate::throwing::Throwable::new(Some(6), None), None, None).map(|t| t.effective), Some(2));
+    }
+
+    /// A target asleep, with an evasion of fifty, asked about as a blow: its
+    /// percent to be hit, with `unaware_cannot_dodge` set as given.
+    fn odds_on_a_sleeper(rule: bool) -> u32 {
+        let mut app = asked(1, Some(HitRules(Box::new(Percent::new(5, 16, 30)))), None, None, 0);
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).expect("one stat");
+        let evasion = stats.expect("evasion");
+        let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("asleep").sleeps()]).expect("one status");
+        let asleep = statuses.expect("asleep");
+        let mut sleeping = atglyph_rules::Statuses::default();
+        sleeping.apply(asleep, atglyph_rules::UNTIL_CURED, None, &statuses, &mut atglyph_rules::Stats::new());
+        let mut block = atglyph_rules::Stats::new();
+        block.set_base(evasion, 50);
+        {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.stats = stats;
+            registries.statuses = statuses;
+        }
+        let mut combat = app.world_mut().resource_mut::<CombatRules>();
+        combat.evasion = Some(evasion);
+        combat.unaware_cannot_dodge = rule;
+        let target = app.world().resource::<Pair>().1;
+        app.world_mut().entity_mut(target).insert((StatBlock(block), crate::status::ActiveStatuses(sleeping)));
+        app.update();
+        let shooter = app.world().resource::<Pair>().0;
+        let asker = app.world_mut().run_system_once(move |marks: Marksmanship| marks.odds(shooter, target, Attempt::Blow, 0)).unwrap();
+        asker.expect("percent rolls").percent()
+    }
+
+    /// Asleep is unaware with or without stealth, and an unaware target has
+    /// no evasion when the game says so; the rule off leaves it its own.
+    #[test]
+    fn an_unaware_target_has_no_evasion_when_the_rule_is_on() {
+        assert_eq!(odds_on_a_sleeper(true), 100, "a sleeper cannot dodge");
+        assert_eq!(odds_on_a_sleeper(false), 50, "with the rule off it keeps its evasion");
     }
 }

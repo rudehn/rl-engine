@@ -211,6 +211,7 @@ mod tests {
         struck: Vec<Struck>,
         damage: Vec<DamageEvent>,
         moments: Vec<(Entity, TriggerKindId)>,
+        missed: Vec<crate::accuracy::Missed>,
     }
 
     fn hear(
@@ -218,8 +219,10 @@ mod tests {
         mut struck: MessageReader<Struck>,
         mut damage: MessageReader<DamageEvent>,
         mut fired: MessageReader<Fired>,
+        mut missed: MessageReader<crate::accuracy::Missed>,
         mut heard: ResMut<Heard>,
     ) {
+        heard.missed.extend(missed.read().copied());
         heard.blocked.extend(blocked.read().copied());
         heard.struck.extend(struck.read().copied());
         heard.damage.extend(damage.read().copied());
@@ -561,6 +564,77 @@ mod tests {
         assert_eq!((blocked, took), (0, 3), "caught unaware, it took the blow");
         assert_eq!(draw, strike(false, false).2, "and drew what a bearer of no shield draws");
         assert_eq!(strike(true, true).0, 1, "knowing of its attacker, it blocks");
+    }
+
+    /// A rig whose hit model is the percent one and whose defender, a
+    /// shield bearer, has an evasion of a hundred: nothing hits it.
+    fn rig_with_an_untouchable_bearer(dodge_first: bool) -> (Rig, Entity) {
+        let mut rig = Rig::new(|app| {
+            app.insert_resource(crate::accuracy::HitRules(Box::new(atglyph_rules::accuracy::Percent::new(5, 16, 30))));
+        });
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).expect("one stat");
+        let evasion = stats.expect("evasion");
+        rig.app.world_mut().resource_mut::<crate::registries::Registries>().stats = stats;
+        let mut rules = rig.app.world_mut().resource_mut::<crate::combat::CombatRules>();
+        rules.evasion = Some(evasion);
+        rules.dodge_first = dodge_first;
+        let bearer = rig.foe(1, false);
+        let mut block = atglyph_rules::Stats::new();
+        block.set_base(evasion, 100);
+        rig.app.world_mut().entity_mut(bearer).insert(crate::status::StatBlock(block));
+        let shield = rig.shield("round shield", 100, 1);
+        rig.wear(bearer, &[shield]);
+        (rig, bearer)
+    }
+
+    /// With the rule on a blow is rolled to hit before the shield is asked,
+    /// so one dodged spends no block; with it off the shield is asked first
+    /// and the block is spent.
+    #[test]
+    fn with_dodge_first_a_missed_blow_spends_no_block() {
+        for (dodge_first, spent) in [(true, 0), (false, 1)] {
+            let (mut rig, bearer) = rig_with_an_untouchable_bearer(dodge_first);
+            rig.sword();
+            rig.heard();
+            rig.attack(bearer);
+            let heard = rig.heard();
+            assert_eq!(rig.spent(bearer), spent, "the block spent with dodge first {dodge_first}");
+            assert_eq!(heard.missed.len(), usize::from(dodge_first), "a miss is written only when the dodge came first");
+            assert_eq!(heard.blocked.len(), usize::from(!dodge_first), "and a block only when the shield came first");
+        }
+    }
+
+    /// The same for a thrown dagger, which lands later but is rolled in the
+    /// same order.
+    #[test]
+    fn with_dodge_first_a_missed_throw_spends_no_block() {
+        for (dodge_first, spent) in [(true, 0), (false, 1)] {
+            let (mut rig, bearer) = rig_with_an_untouchable_bearer(dodge_first);
+            let knife = rig.knife();
+            rig.heard();
+            rig.throw(knife, bearer);
+            let heard = rig.heard();
+            assert_eq!(rig.spent(bearer), spent, "the block spent with dodge first {dodge_first}");
+            assert_eq!(heard.missed.len(), usize::from(dodge_first), "a miss is written only when the dodge came first");
+            assert_eq!(heard.blocked.len(), usize::from(!dodge_first), "and a block only when the shield came first");
+        }
+    }
+
+    /// With the rule on, a hit is still blocked as a hit: the shield is asked
+    /// after the roll lands, and spends its block.
+    #[test]
+    fn with_dodge_first_a_blow_that_hits_is_still_blocked() {
+        let mut rig = Rig::new(|app| {
+            app.insert_resource(crate::accuracy::HitRules(Box::new(atglyph_rules::accuracy::Percent::new(5, 16, 30))));
+        });
+        rig.app.world_mut().resource_mut::<crate::combat::CombatRules>().dodge_first = true;
+        rig.sword();
+        let bearer = rig.foe(1, false);
+        let shield = rig.shield("round shield", 100, 1);
+        rig.wear(bearer, &[shield]);
+        rig.heard();
+        rig.attack(bearer);
+        assert_eq!((rig.heard().blocked.len(), rig.spent(bearer), rig.hp(bearer)), (1, 1, 1000), "the hit was turned aside and spent the block");
     }
 
     /// A world with no shield anywhere, in a game with shields: a player

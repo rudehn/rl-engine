@@ -360,6 +360,12 @@ pub struct CombatRules {
     /// see [`spares`](Self::spares). A list rather than a set, since a
     /// game names a handful.
     pub spares: Vec<(FactionId, FactionId)>,
+    /// Whether an attack is rolled to hit before a shield is asked to turn
+    /// it aside: see [`dodge_first`](Self::dodge_first).
+    pub dodge_first: bool,
+    /// Whether a target that has not noticed its attacker has no evasion:
+    /// see [`unaware_cannot_dodge`](Self::unaware_cannot_dodge).
+    pub unaware_cannot_dodge: bool,
 }
 
 /// How far an actor throws a thing that names no range of its own: `base`,
@@ -394,7 +400,28 @@ impl CombatRules {
             death_ends_run: true,
             reach: None,
             spares: Vec::new(),
+            dodge_first: false,
+            unaware_cannot_dodge: false,
         }
+    }
+
+    /// An attack is rolled to hit first, and a shield is asked to turn it
+    /// aside only when it would have hit: a dodged blow, shot or throw
+    /// spends no block and draws no block roll. Without it the shield is
+    /// asked first, as it always was, and a turned blow draws no hit.
+    pub fn dodge_first(mut self) -> Self {
+        self.dodge_first = true;
+        self
+    }
+
+    /// A target that has not noticed its attacker, by
+    /// [`Watchers::unaware`](crate::stealth::Watchers::unaware), has no
+    /// evasion: the hit model is told it has none, so the odds a panel
+    /// prints and the odds the roll uses both leave it out. A sleeper is
+    /// unaware with or without stealth.
+    pub fn unaware_cannot_dodge(mut self) -> Self {
+        self.unaware_cannot_dodge = true;
+        self
     }
 
     /// The player's death does not end the run; the game says when it ends.
@@ -1199,8 +1226,10 @@ struct ChosenAttack {
 /// the blow names, decided as it is rolled, before the blow wakes it.
 ///
 /// Each foe's shield is asked first, by [`Guarding`](crate::shields::Guarding),
-/// before the hit model's roll: a blow or a shot turned aside draws no hit
-/// and no damage, lands nothing and is reported as
+/// before the hit model's roll, unless the game chose
+/// [`CombatRules::dodge_first`], which rolls the hit first and asks the
+/// shield only of a blow that would land: a blow or a shot turned aside
+/// draws no hit and no damage, lands nothing and is reported as
 /// [`AttackBlocked`](crate::shields::AttackBlocked), as a shot's flight is still seen.
 ///
 /// One turn, one strike: an attack by an actor that already acted this
@@ -1217,6 +1246,7 @@ pub(crate) fn resolve_attacks(
     let Arena { map, occupancy, attackers, targets, loadout, struck, fired, carried, marks, foiled, alive, sides, rules, watchers } = &mut arena;
     let Shown { mut cues, mut cue_wait, mut airborne } = shown;
     let house = rules.as_deref().and_then(|r| r.unaware);
+    let dodge_first = rules.as_deref().is_some_and(|r| r.dodge_first);
     for intent in intents.read() {
         let (actor, target) = (intent.actor, intent.action.0);
         let Ok(pos) = attackers.get(actor) else { continue };
@@ -1300,8 +1330,16 @@ pub(crate) fn resolve_attacks(
         for &(foe, at) in &struck_at {
             // The shield first, as the attack arrives: a blow turned aside
             // is never rolled to land, so it draws no hit and no damage.
-            let blocked = guarding.block(foe, actor, reach, &mut rng);
-            let wide = blocked.is_none() && marks.odds(actor, foe, attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+            // With `dodge_first` the hit is drawn first and the shield is
+            // asked only of a blow that would have hit.
+            let (blocked, wide) = if dodge_first {
+                let wide = marks.odds(actor, foe, attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+                (if wide { None } else { guarding.block(foe, actor, reach, &mut rng) }, wide)
+            } else {
+                let blocked = guarding.block(foe, actor, reach, &mut rng);
+                let wide = blocked.is_none() && marks.odds(actor, foe, attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+                (blocked, wide)
+            };
             // Read as the blow is rolled. The blow is what wakes the one it
             // lands on, and only once the turn's consequences are read, in
             // `TurnSet::React`, so every foe a sweep catches unaware is

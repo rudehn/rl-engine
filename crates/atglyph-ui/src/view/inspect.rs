@@ -529,6 +529,7 @@ mod tests {
     use super::*;
     use crate::harness::Stage;
     use atglyph_rules::forecast::Outlook;
+    use bevy::ecs::system::RunSystemOnce;
 
     fn stage() -> Stage {
         let mut stage = Stage::new(InspectViewPlugin);
@@ -552,6 +553,44 @@ mod tests {
         stage.press(CursorKeys::default().next);
         let odds = stage.app.world().resource::<InspectView>().odds.clone().expect("a shot reaches");
         assert_eq!(odds.percent(), 90, "two tiles past effective, in a world with no lighting");
+    }
+
+    /// The look panel reads the odds from the same call the roll uses, so
+    /// a sleeping target with an evasion of fifty reads as the resolver
+    /// rolls it: none, with the rule on.
+    #[test]
+    fn the_odds_shown_for_an_unaware_target_are_the_odds_rolled() {
+        let mut stage = Stage::new_with(InspectViewPlugin, |app| {
+            app.insert_resource(atglyph_bevy::HitRules(Box::new(atglyph_rules::Percent::new(5, 16, 30))));
+        });
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).unwrap();
+        let evasion = stats.expect("evasion");
+        let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("asleep").sleeps()]).unwrap();
+        let asleep = statuses.expect("asleep");
+        {
+            let mut registries = stage.app.world_mut().resource_mut::<Registries>();
+            registries.stats = stats;
+            registries.statuses = statuses.clone();
+        }
+        let mut rules = stage.app.world_mut().resource_mut::<CombatRules>();
+        rules.evasion = Some(evasion);
+        rules.unaware_cannot_dodge = true;
+        let rat = stage.actor("rat", 'r', 1, 0);
+        let mut block = atglyph_rules::Stats::new();
+        block.set_base(evasion, 50);
+        let mut sleeping = atglyph_rules::Statuses::default();
+        sleeping.apply(asleep, atglyph_rules::UNTIL_CURED, None, &statuses, &mut atglyph_rules::Stats::new());
+        stage.app.world_mut().entity_mut(rat).insert((StatBlock(block), ActiveStatuses(sleeping)));
+        stage.tick();
+        stage.press(CursorKeys::default().look);
+        let shown = stage.app.world().resource::<InspectView>().odds.clone().expect("a blow").percent();
+        let player = stage.player;
+        let rolled = stage
+            .app
+            .world_mut()
+            .run_system_once(move |marks: Marksmanship| marks.odds(player, rat, atglyph_bevy::Attempt::Blow, 0).map(|o| o.percent()))
+            .unwrap();
+        assert_eq!((shown, rolled), (100, Some(100)), "the panel shows what the roll uses: a sleeper cannot dodge");
     }
 
     #[test]
