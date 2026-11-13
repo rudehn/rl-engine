@@ -2301,12 +2301,30 @@ mod tests {
         assert_eq!(app.world().get::<Health>(target).unwrap().current, 44 - (10 - 2), "the coat's share left with the coat");
     }
 
+    /// What every strike of `blows` blows by the player dealt the target,
+    /// a blow's strikes together, the target given health enough to take
+    /// them all.
+    fn strikes_dealt(app: &mut App, player: Entity, target: Entity, blows: usize) -> Vec<Vec<i32>> {
+        app.world_mut().entity_mut(target).insert(Health::full(10_000));
+        app.world_mut().resource_mut::<Messages<DamageDealt>>().clear();
+        (0..blows)
+            .map(|_| {
+                app.world_mut().write_message(Intent::new(player, Attack(target)));
+                app.update();
+                app.world_mut().resource_mut::<Messages<DamageDealt>>().drain().filter(|d| d.target == target).map(|d| d.dealt).collect()
+            })
+            .collect()
+    }
+
     /// A blow and the extra strike beside it are two hits, and armor is
     /// rolled for each: armor that always rolls five stops a five and a
-    /// five, each dealt as nothing, rather than one roll spent on both.
+    /// five, each dealt as nothing; and against armor of a die, the two
+    /// strikes of one blow land differently at times, which one roll spent
+    /// on both never would.
     #[test]
     fn each_strike_of_a_blow_meets_its_own_armor_roll() {
-        let (mut app, _, player, target) = duel(1, false, |kind| (MeleeAttack::new(kind, DiceRoll::flat(5)), BonusDamage(vec![(kind, DiceRoll::flat(5))])));
+        let arm = |kind| (MeleeAttack::new(kind, DiceRoll::flat(5)), BonusDamage(vec![(kind, DiceRoll::flat(5))]));
+        let (mut app, _, player, target) = duel(1, false, arm);
         app.world_mut().entity_mut(target).insert(Armor(DiceRoll { num: 1, sides: 1, bonus: 4 }));
         app.world_mut().resource_mut::<Messages<DamageDealt>>().clear();
         app.world_mut().write_message(Intent::new(player, Attack(target)));
@@ -2314,6 +2332,37 @@ mod tests {
         let dealt: Vec<i32> = app.world_mut().resource_mut::<Messages<DamageDealt>>().drain().filter(|d| d.target == target).map(|d| d.dealt).collect();
         assert_eq!(dealt, vec![0, 0], "both strikes stopped whole");
         assert_eq!(hp(&app, target), 20, "and nothing lost");
+
+        let (mut app, _, player, target) = duel(1, false, arm);
+        app.world_mut().entity_mut(target).insert(Armor(DiceRoll::new(1, 4)));
+        let blows = strikes_dealt(&mut app, player, target, 20);
+        assert!(blows.iter().all(|b| b.len() == 2), "a blow and its extra strike each time: {blows:?}");
+        assert!(blows.iter().any(|b| b[0] != b[1]), "the two strikes of a blow meet two rolls: {blows:?}");
+    }
+
+    /// Armor of a die is rolled on `CombatRng` for every hit: what a run of
+    /// equal blows deals spreads over the die's range rather than standing
+    /// at its average, and the stream moves on; flat armor deals the same
+    /// every time and leaves the stream where it was.
+    #[test]
+    fn armor_with_dice_is_rolled_on_the_combat_stream_for_every_hit() {
+        use rand::RngCore;
+        let next = |app: &App| app.world().resource::<CombatRng>().0.clone().next_u64();
+        for (armor, rolled) in [(DiceRoll::new(1, 6), true), (DiceRoll::flat(3), false)] {
+            let (mut app, _, player, target) = duel(1, false, |kind| MeleeAttack::new(kind, DiceRoll::flat(10)));
+            app.world_mut().entity_mut(target).insert(Armor(armor));
+            let before = next(&app);
+            let dealt: Vec<i32> = strikes_dealt(&mut app, player, target, 30).into_iter().flatten().collect();
+            let spread: std::collections::BTreeSet<i32> = dealt.iter().copied().collect();
+            if rolled {
+                assert!(dealt.iter().all(|d| (4..=9).contains(d)), "ten less one to six: {dealt:?}");
+                assert!(spread.len() > 1, "a spread, not the average every time: {dealt:?}");
+                assert_ne!(next(&app), before, "the combat stream drew the rolls");
+            } else {
+                assert_eq!(spread.into_iter().collect::<Vec<_>>(), vec![7], "ten less three, every time");
+                assert_eq!(next(&app), before, "flat armor draws nothing");
+            }
+        }
     }
 
     /// A worn blade is swung in place of the fist, a worn pistol fired, and
