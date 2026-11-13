@@ -45,7 +45,7 @@ use crate::combat::{Attack, CombatRules, Faction, Health};
 use crate::components::{MyTurn, Position, Viewshed};
 use crate::doors::Open;
 use crate::props::{Interact, OfferedHere};
-use crate::turn::{Action, Intent, Occupancy, Passes, Resolution, Step, corner_ok, stands};
+use crate::turn::{Action, Intent, Occupancy, Pace, Passes, Resolution, Step, corner_ok, stands};
 use crate::world::WorldMap;
 
 /// Walk this way, whatever that comes to: a step, opening a door, or a
@@ -252,7 +252,7 @@ pub(crate) fn redirect_bumps(mut intents: MessageReader<Intent<Bump>>, mut resol
             }
             BumpOutcome::Refuse(other) => {
                 if resolution.claim(actor) {
-                    resolution.failed(actor, BASE_ACTION_COST);
+                    resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
                     out.bumped.write(Bumped { actor, into: other, offers: false });
                 }
             }
@@ -312,7 +312,7 @@ pub(crate) fn resolve_swaps(
             continue;
         }
         let Ok([(mut here, my_sight, i_block, mine), (mut there, their_sight, they_block, theirs)]) = movers.get_many_mut([actor, other]) else {
-            resolution.failed(actor, BASE_ACTION_COST);
+            resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
             continue;
         };
         let (from, to) = (here.0, there.0);
@@ -322,7 +322,7 @@ pub(crate) fn resolve_swaps(
         let (mine, theirs) = (mine.copied().unwrap_or_default(), theirs.copied().unwrap_or_default());
         let fits = stands(&map, to, mine) && stands(&map, from, theirs);
         if !adjacent || !fits || dir.is_none_or(|d| !corner_ok(&map, from, d, mine) || !corner_ok(&map, from, d, theirs)) {
-            resolution.failed(actor, BASE_ACTION_COST);
+            resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }
         if i_block {
@@ -338,7 +338,7 @@ pub(crate) fn resolve_swaps(
         }
         let cost = step_cost(map.cost(to).unwrap_or(BASE_ACTION_COST), dir.is_some_and(Direction::is_diagonal));
         swapped.write(Swapped { actor, with: other });
-        resolution.done(actor, cost);
+        resolution.done_as(actor, cost, Pace::Move);
     }
 }
 

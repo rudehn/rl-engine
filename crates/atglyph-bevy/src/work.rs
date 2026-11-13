@@ -508,7 +508,7 @@ pub(crate) fn work_for_player(
             toil.commands.entity(me).remove::<Working>();
             toil.done.write(WorkDone { actor: me, kind: work.0.kind, target: work.0.target });
         }
-        toil.spent.write(ActionDone { actor: me, cost: BASE_ACTION_COST });
+        toil.spent.write(ActionDone { actor: me, cost: BASE_ACTION_COST, pace: crate::turn::Pace::Other });
     }
 }
 
@@ -971,7 +971,7 @@ mod tests {
 
     fn spend_theirs(who: Res<SpendTheirs>, mut acting: ResMut<Acting>, mut spent: MessageWriter<ActionDone>, holding: Query<(), With<MyTurn>>) {
         if holding.contains(who.0) && acting.claim_decision(who.0) && acting.claim_action(who.0) {
-            spent.write(ActionDone { actor: who.0, cost: BASE_ACTION_COST });
+            spent.write(ActionDone { actor: who.0, cost: BASE_ACTION_COST, pace: crate::turn::Pace::Other });
         }
     }
 

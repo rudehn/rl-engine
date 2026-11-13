@@ -52,7 +52,7 @@ pub use grid::{Grid, Grid2D, Steps};
 pub use id::{Id, Interner};
 pub use point::{GridRect, Point};
 pub use seed::{PlaceSeed, RunSeed, SeedDomain};
-pub use turn::{DequeueOutcome, TurnQueue};
+pub use turn::{DequeueOutcome, Pace, TurnQueue};
 
 /// The names most callers want in scope.
 pub mod prelude {

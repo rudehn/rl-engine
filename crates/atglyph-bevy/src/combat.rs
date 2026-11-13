@@ -879,7 +879,9 @@ pub enum BenchedAttack {
 ///
 /// [`Loadout::attack_speed`] multiplies every one worn with the actor's
 /// own. It is not [`Speed`](crate::components::Speed), which scales every
-/// turn the actor takes.
+/// turn the actor takes. With the paces split by
+/// [`TurnRules::split_paces`](crate::turn::TurnRules::split_paces) they
+/// add instead, into the attack pace, and `Speed` no longer times a blow.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttackSpeed(pub u32);
 
@@ -891,6 +893,24 @@ impl AttackSpeed {
     /// for a screen weighing the speed a wearer would attack at.
     pub fn combined(speeds: impl IntoIterator<Item = AttackSpeed>) -> u32 {
         speeds.into_iter().fold(100, |total, speed| total * speed.0 / 100)
+    }
+
+    /// The percent a set of them come to when
+    /// [`TurnRules::split_paces`](crate::turn::TurnRules::split_paces)
+    /// splits the paces: a hundred, with what each is above or below a
+    /// hundred added, so two of `80` make `60`. Unbounded, and below
+    /// nought for enough slowing, since the attack pace adds its stat and
+    /// haste to it before its bounds hold the total.
+    pub fn added(speeds: impl IntoIterator<Item = AttackSpeed>) -> i64 {
+        speeds.into_iter().fold(100, |total, speed| total + i64::from(speed.0) - 100)
+    }
+
+    /// The percent a set of them come to by the rule in force: added, at
+    /// least one, when `rules` split the paces, else
+    /// [`combined`](Self::combined). For a screen saying what the gear
+    /// comes to; the attack pace itself is [`Speeds::pace`](crate::turn::Speeds::pace).
+    pub fn total(speeds: impl IntoIterator<Item = AttackSpeed>, rules: Option<&crate::turn::TurnRules>) -> u32 {
+        if rules.is_some_and(crate::turn::TurnRules::splits_paces) { Self::added(speeds).clamp(1, i64::from(u32::MAX)) as u32 } else { Self::combined(speeds) }
     }
 }
 
@@ -931,6 +951,9 @@ pub struct Loadout<'w, 's> {
     stats: Query<'w, 's, &'static StatBlock>,
     rules: Option<Res<'w, CombatRules>>,
     registries: Option<Res<'w, Registries>>,
+    /// Whether the paces are split, which decides how attack speeds total
+    /// and who scales an attack's cost by them.
+    turns: Option<Res<'w, crate::turn::TurnRules>>,
 }
 
 impl Loadout<'_, '_> {
@@ -989,21 +1012,31 @@ impl Loadout<'_, '_> {
         ArmorRoll::of(own, worn, self.stat(who, |r| r.armor))
     }
 
-    /// How quickly `who` attacks, in percent: every worn [`AttackSpeed`]
-    /// and its own multiplied, each step rounded down, so `95` and `90`
-    /// worn together make `85`. A hundred when none is held.
+    /// How quickly `who`'s gear has it attack, in percent: every worn
+    /// [`AttackSpeed`] and its own multiplied, each step rounded down, so
+    /// `95` and `90` worn together make `85`; with the paces split, added,
+    /// at least one, so two of `80` make `60`. A hundred when none is held.
+    /// By [`AttackSpeed::total`]; the attack pace the loop times a blow by,
+    /// with its stat and haste, is [`Speeds::pace`](crate::turn::Speeds::pace).
     pub fn attack_speed(&self, who: Entity) -> u32 {
         let own = self.attack_speeds.get(who).ok();
         let worn = self.worn(who).filter_map(|(item, ..)| self.attack_speeds.get(item).ok());
-        AttackSpeed::combined(own.into_iter().chain(worn).copied())
+        AttackSpeed::total(own.into_iter().chain(worn).copied(), self.turns.as_deref())
     }
 
-    /// What one blow, shot or throw by `who` costs: `base`, or an ordinary
-    /// turn when the weapon names none, scaled by [`attack_speed`](Self::attack_speed).
-    /// The resolvers charge it and the fight forecast reads it, so a panel
+    /// What one blow, shot or throw by `who` costs before the turn loop's
+    /// speed: `base`, or an ordinary turn when the weapon names none,
+    /// scaled by [`attack_speed`](Self::attack_speed). With the paces split
+    /// it is `base` alone, since the attack pace the loop then scales it by
+    /// already counts every attack speed, and a blow is scaled once. The
+    /// resolvers charge it and the fight forecast reads it, so a panel
     /// never drifts from play.
     pub fn attack_cost(&self, who: Entity, base: Option<u32>) -> u32 {
-        atglyph_core::turn::scaled_cost(base.unwrap_or(atglyph_core::turn::BASE_ACTION_COST), self.attack_speed(who))
+        let base = base.unwrap_or(atglyph_core::turn::BASE_ACTION_COST);
+        if self.turns.as_deref().is_some_and(crate::turn::TurnRules::splits_paces) {
+            return base;
+        }
+        atglyph_core::turn::scaled_cost(base, self.attack_speed(who))
     }
 
     /// The shield `who` wears and what it blocks: the first worn item, in
@@ -1387,7 +1420,7 @@ pub(crate) fn resolve_attacks(
             resolution.done(actor, atglyph_core::turn::BASE_ACTION_COST);
             continue;
         };
-        resolution.done(actor, loadout.attack_cost(actor, cost));
+        resolution.done_as(actor, loadout.attack_cost(actor, cost), crate::turn::Pace::Attack);
         struck.write(Struck { attacker: actor, target, with: from, ranged });
         // What the weapon does when it is used, whatever it strikes: a
         // wand's charge, a trigger on firing.
@@ -2863,8 +2896,17 @@ mod tests {
     /// queue is charged by one attack at it. As [`melee_turn_cost`], the
     /// target's stranded wait leaves the clock at exactly the attacker's cost.
     fn pace_cost(speeds: &[u32], ranged: bool) -> u32 {
+        ruled_pace_cost(speeds, ranged, None).0
+    }
+
+    /// [`pace_cost`] under `rules`, and the attacker's attack pace as
+    /// [`Speeds`](crate::turn::Speeds) reads it.
+    fn ruled_pace_cost(speeds: &[u32], ranged: bool, rules: Option<crate::turn::TurnRules>) -> (u32, u32) {
         use atglyph_rules::{EquipShape, Equipment, SlotId};
         let mut app = headless_app();
+        if let Some(rules) = rules {
+            app.insert_resource(rules);
+        }
         app.add_plugins((crate::fov::FovPlugin, CombatPlugin));
         let start = crate::testing::ground(&mut app);
         let sides = crate::testing::two_sides(&mut app);
@@ -2888,9 +2930,57 @@ mod tests {
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
         app.update();
+        let mut state: bevy::ecs::system::SystemState<crate::turn::Speeds> = bevy::ecs::system::SystemState::new(app.world_mut());
+        let pace = state.get(app.world()).expect("every input is optional").pace(player, crate::turn::Pace::Attack);
         app.world_mut().write_message(Intent::new(player, Attack(target)));
         app.update();
-        app.world().resource::<Turns>().now()
+        (app.world().resource::<Turns>().now(), pace)
+    }
+
+    /// With paces split, worn attack speeds add rather than multiply, each
+    /// what it is above or below a hundred, and the total is held to the
+    /// attack pace's bounds; the blow and the shot are scaled by it once.
+    #[test]
+    fn attack_speed_from_gear_adds_and_is_clamped() {
+        let split = || Some(crate::turn::TurnRules::new().split_paces(20..=300, 25..=400));
+        assert_eq!(ruled_pace_cost(&[80, 80], false, split()), (167, 60), "two of 80 make 60, where multiplied they made 64");
+        assert_eq!(ruled_pace_cost(&[80, 80], true, split()), (167, 60), "and a shot is timed the same");
+        assert_eq!(ruled_pace_cost(&[10], false, split()), (400, 25), "10 alone is held to the slowest, 25");
+        assert_eq!(ruled_pace_cost(&[], false, split()), (100, 100), "nothing worn is the common hundred");
+        assert_eq!(ruled_pace_cost(&[80, 80], false, None), (157, 100), "unsplit, the two multiply to 64 and the turn's one speed is 100");
+    }
+
+    /// An attack that is not made, at a target already gone, is an
+    /// ordinary turn at the common pace, whatever the attacker's paces.
+    #[test]
+    fn with_split_paces_an_attack_not_made_costs_the_common_turn() {
+        let mut app = headless_app();
+        app.insert_resource(crate::turn::TurnRules::new().split_paces(20..=300, 25..=400));
+        app.add_plugins((crate::fov::FovPlugin, CombatPlugin));
+        let start = crate::testing::ground(&mut app);
+        let sides = crate::testing::two_sides(&mut app);
+        let player = app
+            .world_mut()
+            .spawn((
+                Actor,
+                Player,
+                Blocks,
+                Position(start),
+                Viewshed::new(8),
+                Health::full(30),
+                Faction(sides.ours),
+                crate::components::Speed(50),
+                AttackSpeed(400),
+                MeleeAttack::new(sides.kind, DiceRoll::flat(1)),
+            ))
+            .id();
+        let gone = app.world_mut().spawn_empty().id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        app.world_mut().write_message(Intent::new(player, Attack(gone)));
+        app.update();
+        assert_eq!(app.world().resource::<Turns>().now(), 100, "neither the slow feet nor the quick hands time a blow at nothing");
     }
 
     #[test]

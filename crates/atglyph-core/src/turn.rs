@@ -17,6 +17,7 @@
 
 use std::cmp::{Ordering, Reverse};
 use std::collections::BinaryHeap;
+use std::ops::RangeInclusive;
 
 /// What one ordinary action costs. A step costs exactly this, so game time
 /// counts in hundredths of a turn and fractional costs stay whole numbers.
@@ -53,6 +54,40 @@ pub const fn scaled_cost(base: u32, speed_percent: u32) -> u32 {
     let speed = if speed_percent == 0 { 1 } else { speed_percent } as u64;
     let cost = (base as u64 * 100).div_ceil(speed);
     if cost > u32::MAX as u64 { u32::MAX } else { cost as u32 }
+}
+
+/// Which of an actor's paces an action is timed at.
+///
+/// One speed timing every turn is the default, and then the pace changes
+/// nothing. A game that splits them times a step and a change of places
+/// at the actor's movement speed, a blow, a shot or a throw actually made
+/// at its attack speed, and everything else, a wait, a use, a door, a
+/// failed attack, at the common pace only haste and slowness move. A rule
+/// of the turn loop's rather than content, so a closed set: a game's own
+/// action is timed at one of the three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub enum Pace {
+    /// A step under the actor's own power, or a change of places.
+    Move,
+    /// A blow struck, a shot fired or a thing thrown.
+    Attack,
+    /// Anything else.
+    #[default]
+    Other,
+}
+
+/// The speed one pace comes to when paces are split: `base`, in percent of
+/// the common hundred, with `added` percent added, held to `bounds`.
+///
+/// Every modifier is a percent of the common hundred and they add before
+/// they apply, so haste of fifty, a ring of twenty and a slow kind's minus
+/// ten make 160, not a product of the three; only the total is held to the
+/// bounds, so a modifier past one end is still worth something against one
+/// past the other. Integer throughout, and a total too large for a `u32`
+/// is its upper bound.
+pub fn paced(base: i64, added: i64, bounds: RangeInclusive<u32>) -> u32 {
+    let total = base.saturating_add(added);
+    total.clamp(i64::from(*bounds.start()), i64::from(*bounds.end())) as u32
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -421,6 +456,19 @@ mod tests {
         assert_eq!(scaled_cost(100, 150), 67);
         assert_eq!(scaled_cost(100, 0), 10_000);
         assert_eq!(reschedule_at(u32::MAX - 1, 100), u32::MAX);
+    }
+
+    /// Modifiers add before the bounds hold the total, so a slowing past
+    /// the slowest end still meets a quickening at full worth.
+    #[test]
+    fn a_pace_adds_every_modifier_to_its_base_and_holds_only_the_total_to_its_bounds() {
+        assert_eq!(paced(100, 60, 20..=300), 160, "haste 50, a ring 20 and a slow kind's minus 10 make 160");
+        assert_eq!(paced(200, 0, 20..=300), 200);
+        assert_eq!(paced(100, 500, 20..=300), 300, "held to the fastest");
+        assert_eq!(paced(10, 0, 25..=400), 25, "held to the slowest");
+        assert_eq!(paced(-50, 100, 25..=400), 50, "a total under nothing before the haste still counts the haste whole");
+        assert_eq!(paced(100, -1000, 1..=u32::MAX), 1, "never below the slowest a turn is dealt at");
+        assert_eq!(paced(i64::from(u32::MAX), 100, 1..=u32::MAX), u32::MAX, "and nothing wraps");
     }
 
     #[test]

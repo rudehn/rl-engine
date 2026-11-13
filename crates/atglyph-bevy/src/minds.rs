@@ -1662,7 +1662,7 @@ mod tests {
 
     /// Two sides of minds and an onlooker: what a watched fight is. Returns
     /// the app, the two fighters, and the clock reading each frame ended on.
-    fn watched_fight(pace: crate::turn::Pace, frames: usize) -> (App, [Entity; 2], Vec<u32>) {
+    fn watched_fight(pace: crate::turn::WatchPace, frames: usize) -> (App, [Entity; 2], Vec<u32>) {
         let (mut app, start, blunt) = arena();
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(50))).insert_resource(pace);
         let (us, them) = (atglyph_rules::FactionId::from_raw(0), atglyph_rules::FactionId::from_raw(1));
@@ -1691,7 +1691,7 @@ mod tests {
     /// and the two sides close and fight until one of them is dead.
     #[test]
     fn two_sides_of_minds_fight_to_the_end_with_nobody_playing() {
-        let (app, [strong, weak], _) = watched_fight(crate::turn::Pace::unpaced(), 6);
+        let (app, [strong, weak], _) = watched_fight(crate::turn::WatchPace::unpaced(), 6);
         assert!(app.world().get_entity(weak).is_err() || app.world().get::<Dead>(weak).is_some(), "the weaker side fell");
         let left = app.world().get::<Health>(strong).expect("the stronger still stands");
         assert!(left.current < 40 && left.current > 0, "having been struck on the way: {}", left.current);
@@ -1702,8 +1702,8 @@ mod tests {
     /// run flat out does, only later.
     #[test]
     fn a_watched_fight_ends_the_same_at_any_pace_only_later() {
-        let (flat_out, [strong, _], fast) = watched_fight(crate::turn::Pace::unpaced(), 6);
-        let (paced, [strong_paced, weak_paced], slow) = watched_fight(crate::turn::Pace::per_second(400), 400);
+        let (flat_out, [strong, _], fast) = watched_fight(crate::turn::WatchPace::unpaced(), 6);
+        let (paced, [strong_paced, weak_paced], slow) = watched_fight(crate::turn::WatchPace::per_second(400), 400);
         assert!(paced.world().get_entity(weak_paced).is_err() || paced.world().get::<Dead>(weak_paced).is_some(), "the paced fight ended too");
         assert_eq!(
             paced.world().get::<Health>(strong_paced).map(|h| h.current),

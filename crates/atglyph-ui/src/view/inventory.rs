@@ -223,7 +223,9 @@ pub struct Kit {
     /// the one a block is rolled for.
     pub shield: Option<ShieldDef>,
     /// The percent every blow, shot and throw is struck at: the wearer's
-    /// own and every worn thing's, multiplied; a hundred for none.
+    /// own and every worn thing's, multiplied, or added when the paces are
+    /// split, by [`AttackSpeed::total`](atglyph_bevy::AttackSpeed::total);
+    /// a hundred for none.
     pub attack_speed: u32,
     /// Whether any of it comes from a thing not yet known, whose numbers a
     /// screen must not tell.
@@ -495,6 +497,8 @@ pub(crate) struct ItemRows<'w, 's> {
     tags: Query<'w, 's, &'static Tagged>,
     throws: atglyph_bevy::Throws<'w, 's>,
     wearers: Query<'w, 's, Own, Without<Item>>,
+    /// Whether the paces are split, which decides how attack speeds total.
+    turns: Option<Res<'w, atglyph_bevy::TurnRules>>,
 }
 
 /// What a wearer fights and sees with of its own, and whether it adds its
@@ -581,8 +585,8 @@ impl ItemRows<'_, '_> {
             things.iter().filter_map(|t| of(*t).and_then(|(_, _, _, (unknown, _), (_, sight, ..))| sight.map(|s| (s.0, unknown)))).collect();
         withheld |= lent.iter().any(|(_, unknown)| *unknown);
         // The first shield worn is the one a block is rolled for, and every
-        // attack speed worn is multiplied in, so a thing not yet known
-        // among either keeps the numbers back.
+        // attack speed worn counts, so a thing not yet known among either
+        // keeps the numbers back.
         let shielded = things.iter().find_map(|t| of(*t).and_then(|(.., (unknown, _), (_, _, shield, _))| shield.map(|s| (s.0, unknown))));
         let slowed: Vec<(atglyph_bevy::AttackSpeed, bool)> =
             things.iter().filter_map(|t| of(*t).and_then(|(.., (unknown, _), (.., speed))| speed.map(|s| (*s, unknown)))).collect();
@@ -601,7 +605,7 @@ impl ItemRows<'_, '_> {
             launchers,
             dark_sight: atglyph_rules::equip::dark_sight(own_sight.map(|s| s.0), lent.iter().map(|(tiles, _)| *tiles), blind),
             shield: shielded.map(|(shield, _)| shield),
-            attack_speed: atglyph_bevy::AttackSpeed::combined(own_speed.copied().into_iter().chain(slowed.iter().map(|(s, _)| *s))),
+            attack_speed: atglyph_bevy::AttackSpeed::total(own_speed.copied().into_iter().chain(slowed.iter().map(|(s, _)| *s)), self.turns.as_deref()),
             withheld,
         }
     }

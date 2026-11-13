@@ -1734,7 +1734,7 @@ mod offers {
         for actor in &holders {
             acting.claim_decision(actor);
             if acting.claim_action(actor) {
-                done.write(crate::turn::ActionDone { actor, cost: atglyph_core::turn::BASE_ACTION_COST });
+                done.write(crate::turn::ActionDone { actor, cost: atglyph_core::turn::BASE_ACTION_COST, pace: crate::turn::Pace::Other });
             }
         }
         commands.remove_resource::<SpendNext>();

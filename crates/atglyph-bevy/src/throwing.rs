@@ -348,8 +348,10 @@ pub struct Launch<'w, 's> {
     /// reflection writes and would tie the throw to every resolver that
     /// lands a use.
     sides: Query<'w, 's, &'static crate::combat::Faction>,
-    /// What slows a throw: the thrower's own and its worn attack speeds.
-    paces: Query<'w, 's, &'static crate::combat::AttackSpeed>,
+    /// What slows a throw: the thrower's own and its worn attack speeds,
+    /// and whether the paces are split, when the turn loop's attack pace
+    /// counts them in place of the throw.
+    paces: (Query<'w, 's, &'static crate::combat::AttackSpeed>, Option<Res<'w, crate::turn::TurnRules>>),
     /// Whether a shield turns it aside where it lands. Not a
     /// [`Guarding`](crate::shields::Guarding), whose read of what is worn
     /// would stand beside `equipped`, which takes the thing thrown off.
@@ -431,10 +433,18 @@ pub(crate) fn resolve_throws(
             continue;
         }
         // Read before the thing thrown comes off, since a thrown shield is
-        // still on the arm that throws it.
-        let pace = crate::combat::AttackSpeed::combined(
-            paces.get(actor).into_iter().chain(worn.iter().flat_map(|w| w.worn()).filter_map(|(_, e)| paces.get(e).ok())).copied(),
-        );
+        // still on the arm that throws it. With the paces split the turn
+        // loop times the throw at the attack pace instead, read once the
+        // throw is made.
+        let (speeds, turns) = &paces;
+        let cost = if turns.as_deref().is_some_and(crate::turn::TurnRules::splits_paces) {
+            BASE_ACTION_COST
+        } else {
+            let pace = crate::combat::AttackSpeed::combined(
+                speeds.get(actor).into_iter().chain(worn.iter().flat_map(|w| w.worn()).filter_map(|(_, e)| speeds.get(e).ok())).copied(),
+            );
+            atglyph_core::turn::scaled_cost(BASE_ACTION_COST, pace)
+        };
         let ThrowAs { range, strike, launched, penetration, scales_with, .. } = thrown_as;
         let spares = |who: Entity| crate::combat::spared(throws.combat.as_deref(), &sides, actor, who);
         let Flight { struck, rests, .. } = flight(&map, &occupancy, pos.0, at, range, spares);
@@ -461,7 +471,7 @@ pub(crate) fn resolve_throws(
         cues.write(Cued { actor, cue: Cue::Flight { from: Anchor::on(actor, pos.0), to, look: LookOf::Item(thrown) } });
         let scale = scales_with.map(|stat| throws.scale_pct(actor, Some(stat)));
         let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, launched, odds, penetration, scale };
-        resolution.done(actor, atglyph_core::turn::scaled_cost(BASE_ACTION_COST, pace));
+        resolution.done_as(actor, cost, crate::turn::Pace::Attack);
         // The turn is spent on the throw. With something watching, the
         // knife is in the air until its flight has been seen, and lies
         // nowhere until it comes down.
@@ -769,6 +779,27 @@ mod tests {
         };
         assert_eq!(cost(None), 100);
         assert_eq!(cost(Some(90)), 112);
+    }
+
+    /// With paces split, a throw is timed at the attack pace alone: two
+    /// worn speeds of 80 add to 60, and the thrower's own fast feet do not
+    /// quicken it.
+    #[test]
+    fn with_split_paces_a_throw_is_timed_at_the_attack_pace_once() {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(crate::turn::TurnRules::new().split_paces(20..=300, 25..=400));
+        let mut equipment = atglyph_rules::Equipment::with_slot_count(2);
+        for slot in 0..2 {
+            let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(slot));
+            let item = rig.app.world_mut().spawn((Item, crate::combat::AttackSpeed(80), crate::items::Wearable(shape.clone()))).id();
+            equipment.equip(item, &shape).unwrap();
+        }
+        rig.app.world_mut().entity_mut(rig.player).insert((Equipped(equipment), crate::components::Speed(200)));
+        rig.reach(5, 0);
+        let stone = rig.stone();
+        let before = rig.now();
+        rig.throw(stone, 3);
+        assert_eq!(rig.now() - before, 167, "scaled_cost(100, 60), and not again by the movement speed of 200");
     }
 
     #[test]

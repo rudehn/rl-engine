@@ -10,7 +10,7 @@ use crate::cue::CueWait;
 use crate::knowledge::Knowledge;
 use crate::state::{EngineState, Restart, RunOver};
 use crate::title::{HoldStart, LeaveRun, begin_run};
-use crate::turn::{Acting, ActionDone, ActionRefused, Occupancy, Pace, TurnEnd, Turns};
+use crate::turn::{Acting, ActionDone, ActionRefused, Occupancy, TurnEnd, Turns, WatchPace};
 use crate::world::WorldMap;
 use crate::{places, turn};
 
@@ -204,16 +204,16 @@ pub enum TurnSet {
 /// stalling the window.
 const MAX_PASSES: usize = 512;
 
-/// Earns the frame's share of the [`Pace`], once a frame and ahead of the
+/// Earns the frame's share of the [`WatchPace`], once a frame and ahead of the
 /// loop, so a loop run again inside the frame, as skipping a cue does, is
 /// not paid twice for one stretch of the wall clock.
-pub(crate) fn earn_pace(time: Res<Time>, mut pace: ResMut<Pace>) {
+pub(crate) fn earn_pace(time: Res<Time>, mut pace: ResMut<WatchPace>) {
     pace.earn(time.delta());
 }
 
 /// Runs [`Turn`] passes until the player holds a turn, a pass changes
 /// nothing, a pass cued something worth waiting for, or the
-/// `Pace` has no more game time to give this frame.
+/// `WatchPace` has no more game time to give this frame.
 ///
 /// The player holding a turn means the game's input system gets the next
 /// frame; a pass that neither dealt, advanced nor requeued means the queue
@@ -224,7 +224,7 @@ pub(crate) fn earn_pace(time: Res<Time>, mut pace: ResMut<Pace>) {
 /// since the act that raised it was the last one dealt, so nothing a
 /// player presses meanwhile could have been resolved anyway.
 ///
-/// A spent `Pace` stops turns being dealt, not passes being run: the
+/// A spent `WatchPace` stops turns being dealt, not passes being run: the
 /// scheduler deals nobody a turn while it is spent, so the pass that finds
 /// it spent changes nothing and ends the loop as an idle one does. A turn
 /// already dealt is therefore always resolved, a player's intent is
@@ -239,7 +239,7 @@ pub fn run_turns(world: &mut World) {
         world.resource_mut::<Turns>().progress = false;
         world.run_schedule(Turn);
         let advanced = world.resource::<Turns>().now().saturating_sub(before);
-        world.resource_mut::<Pace>().spend(advanced);
+        world.resource_mut::<WatchPace>().spend(advanced);
         let player_holds = world.query_filtered::<(), (With<Player>, With<MyTurn>)>().iter(world).next().is_some();
         if player_holds || !world.resource::<Turns>().progress || world.resource::<CueWait>().is_waiting() {
             return;
@@ -270,7 +270,7 @@ impl Plugin for CorePlugin {
             .init_resource::<Turns>()
             .init_resource::<Occupancy>()
             .init_resource::<Acting>()
-            .init_resource::<Pace>()
+            .init_resource::<WatchPace>()
             .init_resource::<Knowledge>()
             .init_resource::<crate::minds::FlowFields>()
             .init_resource::<crate::minds::Thinking>()
@@ -943,7 +943,7 @@ mod tests {
     /// An app whose every frame is a tenth of a second of wall clock, with
     /// an onlooker and one actor nobody decides for, which the recovery
     /// net charges a wait each time it is dealt a turn: one step a turn.
-    fn watched(pace: Pace) -> (App, Entity) {
+    fn watched(pace: WatchPace) -> (App, Entity) {
         let (mut app, start) = app_with_world();
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100))).insert_resource(pace);
         let onlooker = app.world_mut().spawn((Player, Position(start), Viewshed::everywhere(), RevealsMap)).id();
@@ -954,7 +954,7 @@ mod tests {
 
     #[test]
     fn a_run_nobody_plays_runs_to_the_ceiling_of_passes_each_frame_when_unpaced() {
-        let (mut app, onlooker) = watched(Pace::unpaced());
+        let (mut app, onlooker) = watched(WatchPace::unpaced());
         for _ in 0..4 {
             app.update();
         }
@@ -965,7 +965,7 @@ mod tests {
     #[test]
     fn a_paced_run_is_dealt_the_game_time_its_pace_allows_whatever_the_frame_rate() {
         // One step a second, watched for twenty seconds of tenth-second frames.
-        let (mut app, _) = watched(Pace::per_second(100));
+        let (mut app, _) = watched(WatchPace::per_second(100));
         for _ in 0..200 {
             app.update();
         }
@@ -973,7 +973,7 @@ mod tests {
         assert!((18..=21).contains(&slow), "about twenty turns in twenty seconds, not {slow}");
 
         // Eight steps a second for the same twenty seconds.
-        let (mut app, _) = watched(Pace::per_second(800));
+        let (mut app, _) = watched(WatchPace::per_second(800));
         for _ in 0..200 {
             app.update();
         }
@@ -987,7 +987,7 @@ mod tests {
     #[test]
     fn a_request_made_while_the_pace_is_stopped_is_still_answered() {
         let (mut app, start) = app_with_world();
-        app.insert_resource(Pace::stopped());
+        app.insert_resource(WatchPace::stopped());
         let walker = app.world_mut().spawn((Actor, Blocks, Position(start))).id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
@@ -1007,12 +1007,12 @@ mod tests {
 
     #[test]
     fn a_stopped_pace_deals_nothing_until_it_is_changed() {
-        let (mut app, _) = watched(Pace::stopped());
+        let (mut app, _) = watched(WatchPace::stopped());
         for _ in 0..50 {
             app.update();
         }
         assert_eq!(app.world().resource::<Turns>().now(), 0, "nothing was dealt");
-        app.insert_resource(Pace::per_second(100));
+        app.insert_resource(WatchPace::per_second(100));
         for _ in 0..50 {
             app.update();
         }
@@ -1024,12 +1024,12 @@ mod tests {
     #[test]
     fn a_player_holding_a_turn_is_answered_in_its_frame_at_any_pace() {
         let (mut app, start) = app_with_world();
-        app.insert_resource(Pace::stopped());
+        app.insert_resource(WatchPace::stopped());
         let player = spawn_player(&mut app, start);
         app.update();
         app.update();
         assert!(app.world().get::<MyTurn>(player).is_none(), "a stopped pace deals nobody a turn, the player included");
-        app.insert_resource(Pace::per_second(1));
+        app.insert_resource(WatchPace::per_second(1));
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)));
         app.update();
         assert!(app.world().get::<MyTurn>(player).is_some(), "dealt once the pace allows any time at all");

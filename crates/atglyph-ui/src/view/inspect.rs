@@ -333,13 +333,15 @@ impl Duelists<'_, '_> {
         // is from here, which is why it is shown only while something
         // reaches.
         let (my_guard, their_guard) = (self.loadout.shield(me).map(|(_, s)| s), self.loadout.shield(them).map(|(_, s)| s));
-        let mut asker = Combatant::closing(mine, self.loadout.armor(me).average() - my_seems.armor, self.speeds.of(me), &my_resists, &my_arms, apart)
+        // Each side's blows are timed at its attack pace, which is its one
+        // speed unless the paces are split.
+        let (my_pace, their_pace) = (self.speeds.pace(me, Pace::Attack), self.speeds.pace(them, Pace::Attack));
+        let mut asker = Combatant::closing(mine, self.loadout.armor(me).average() - my_seems.armor, my_pace, &my_resists, &my_arms, apart)
             .hitting(my_odds.as_ref().map_or(100, Odds::percent))
             .guarding(my_guard);
-        let mut other =
-            Combatant::closing(theirs, self.loadout.armor(them).average() - their_seems.armor, self.speeds.of(them), &their_resists, &their_arms, apart)
-                .hitting(their_odds.as_ref().map_or(100, Odds::percent))
-                .guarding(their_guard);
+        let mut other = Combatant::closing(theirs, self.loadout.armor(them).average() - their_seems.armor, their_pace, &their_resists, &their_arms, apart)
+            .hitting(their_odds.as_ref().map_or(100, Odds::percent))
+            .guarding(their_guard);
         // A worn attack speed slows the blow the forecast counts, as it
         // slows the one that lands.
         asker.blow_cost = Some(self.loadout.attack_cost(me, asker.blow_cost));
@@ -1151,6 +1153,33 @@ mod tests {
         assert_eq!(ordinary.turns_to_fell, Some(3), "three blows at the ordinary speed");
         assert_eq!(hasted.turns_to_fell, Some(2), "the same three at twice the speed, a turn and a half rounded up");
         assert_eq!(hasted.turns_to_fall, ordinary.turns_to_fall, "the weakling is as fast as it was");
+    }
+
+    /// With paces split, the forecast times each side's blows at its attack
+    /// pace, as the fight does: a player of twice the movement speed fells
+    /// the weakling in the same three turns, and one whose worn rings add
+    /// up to twice the attack speed in half of them.
+    #[test]
+    fn with_split_paces_the_forecast_times_blows_at_the_attack_pace() {
+        let mut stage = Stage::new_with(InspectViewPlugin, |app| {
+            app.insert_resource(TurnRules::new().split_paces(20..=300, 25..=400));
+        });
+        stage.actor("a weakling", 'w', 1, 0);
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Speed(200));
+        stage.tick();
+        stage.press(CursorKeys::default().look);
+        let fell = |stage: &Stage| stage.app.world().resource::<InspectView>().duel.expect("a duel").turns_to_fell;
+        assert_eq!(fell(&stage), Some(3), "three blows at the attack pace of a hundred, whatever the feet");
+
+        let mut worn = atglyph_bevy::Equipped(atglyph_rules::Equipment::with_slot_count(2));
+        for slot in 0..2 {
+            let ring = stage.app.world_mut().spawn((Item, Name::new("quick ring"), atglyph_bevy::AttackSpeed(150))).id();
+            worn.equip(ring, &atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(slot))).expect("the slot exists");
+        }
+        stage.app.world_mut().entity_mut(player).insert(worn);
+        stage.tick();
+        assert_eq!(fell(&stage), Some(2), "two rings of 150 add to 200: three blows in a turn and a half, rounded up");
     }
 
     /// The forecast the view hands `duel` counts the guard's shield and the

@@ -199,6 +199,13 @@ fn allowed(world: &World) -> Vec<Allowed> {
         ),
         Allowed::pair(ability, shot, on(&["Turns", "CueWait", "Messages<DamageEvent>", "Position"]), landed),
         Allowed::pair(throw, shot, on(&["CueWait", "Messages<DamageEvent>", "Messages<Fired>", "Messages<Missed>", "Messages<AttackBlocked>"]), landed),
+        // The attack pace reads what is worn; what is forgotten is gone.
+        Allowed::pair(
+            id(crate::turn::cleanup_turns),
+            id(items::forget_removed_items),
+            on(&["Equipped"]),
+            "a worn thing forgotten is despawned, so the attack pace finds no attack speed on it before or after",
+        ),
         // Two bags that are never the same bag.
         Allowed::pair(
             id(props::close_emptied_containers),

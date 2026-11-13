@@ -1428,7 +1428,7 @@ mod tests {
         let at = Position(field.at(watcher));
         let throw = |field: &mut Field, struck| {
             field.app.world_mut().write_message(ItemEvent::Thrown { actor: player, item, at, struck });
-            field.app.world_mut().write_message(ActionDone { actor: player, cost: 100 });
+            field.app.world_mut().write_message(ActionDone { actor: player, cost: 100, pace: crate::turn::Pace::Other });
             field.app.update();
             field.app.world().get::<LastDeed>(player).unwrap().0
         };

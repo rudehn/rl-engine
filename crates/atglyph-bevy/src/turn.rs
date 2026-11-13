@@ -10,16 +10,22 @@
 //! [`ActionDone`] or [`ActionRefused`] for it, and is put back as far ahead
 //! as its action costs at its speed, as [`Speeds`] reads it: its own
 //! [`Speed`], and the stat [`TurnRules`] names, which is what makes haste
-//! and slowness statuses.
+//! and slowness statuses. A game that splits the paces times each action
+//! at the speed of its [`Pace`] instead: moving, attacking, or the common
+//! one.
 
-use atglyph_core::turn::{BASE_ACTION_COST, scaled_cost, step_cost};
+pub use atglyph_core::turn::Pace;
+use atglyph_core::turn::{BASE_ACTION_COST, paced, scaled_cost, step_cost};
 use atglyph_core::{Direction, Point, TurnQueue};
 use atglyph_grid::SpatialGrid;
 use atglyph_rules::StatId;
 use bevy::prelude::*;
+use std::ops::RangeInclusive;
 
+use crate::combat::AttackSpeed;
 use crate::components::{Actor, Blocks, MyTurn, Player, Position, Speed, Viewshed};
 use crate::cue::CueWait;
+use crate::items::Equipped;
 use crate::places::{MapId, OnMap};
 use crate::registries::Registries;
 use crate::status::StatBlock;
@@ -93,7 +99,7 @@ impl Turns {
 /// intent is answered in the frame it was written, and a warp or a
 /// reaction asked for while the turns are stopped is still answered.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct Pace {
+pub(crate) struct WatchPace {
     /// Hundredths of a step per second, or `None` for as fast as the loop
     /// runs.
     rate: Option<u32>,
@@ -102,7 +108,7 @@ pub(crate) struct Pace {
     credit: i64,
 }
 
-impl Pace {
+impl WatchPace {
     /// The most a slow frame earns, in microseconds of wall clock: a hitch
     /// is not answered by a burst of turns nobody saw.
     const MOST_EARNED_MICROS: i64 = 250_000;
@@ -352,7 +358,7 @@ impl Resolution<'_, '_> {
                 self.refusals.write(ActionRefused { actor });
             }
         } else if self.acting.claim_action(actor) {
-            self.finished.write(ActionDone { actor, cost });
+            self.finished.write(ActionDone { actor, cost, pace: Pace::Other });
         }
     }
 
@@ -368,19 +374,36 @@ impl Resolution<'_, '_> {
     }
 
     /// The action happened and owes `cost` hundredths of a step, before
-    /// speed.
+    /// speed, at the common pace: [`done_as`](Self::done_as) with
+    /// [`Pace::Other`].
     pub fn done(&mut self, actor: Entity, cost: u32) {
-        self.finished.write(ActionDone { actor, cost });
+        self.done_as(actor, cost, Pace::Other);
+    }
+
+    /// The action happened and owes `cost` hundredths of a step, before
+    /// the speed of `pace`: a step reports [`Pace::Move`] and a blow
+    /// struck [`Pace::Attack`], which only a game that splits its paces
+    /// tells apart.
+    pub fn done_as(&mut self, actor: Entity, cost: u32, pace: Pace) {
+        self.finished.write(ActionDone { actor, cost, pace });
     }
 
     /// The action could not be done. The player keeps its turn at no
     /// cost; anyone else is charged `cost`, what the attempt would have
-    /// taken, and moves on.
+    /// taken, and moves on, at the common pace: [`failed_as`](Self::failed_as)
+    /// with [`Pace::Other`].
     pub fn failed(&mut self, actor: Entity, cost: u32) {
+        self.failed_as(actor, cost, Pace::Other);
+    }
+
+    /// [`failed`](Self::failed), charging anyone but the player `cost` at
+    /// the speed of `pace`: a step into a wall takes a mover as long as a
+    /// step would.
+    pub fn failed_as(&mut self, actor: Entity, cost: u32, pace: Pace) {
         if self.players.contains(actor) {
             self.refusals.write(ActionRefused { actor });
         } else {
-            self.finished.write(ActionDone { actor, cost });
+            self.finished.write(ActionDone { actor, cost, pace });
         }
     }
 }
@@ -392,13 +415,17 @@ pub(crate) fn start_pass(mut acting: ResMut<Acting>) {
     acting.refused.clear();
 }
 
-/// An actor finished an action and owes `cost` of game time.
+/// An actor finished an action and owes `cost` of game time, at the speed
+/// of `pace`.
 #[derive(Message, Debug, Clone, Copy)]
 pub struct ActionDone {
     /// Who.
     pub actor: Entity,
     /// In hundredths of a normal step, before speed.
     pub cost: u32,
+    /// Which of the actor's speeds `cost` is scaled by, as [`Speeds::pace`]
+    /// reads it: one and the same unless [`TurnRules::split_paces`] is set.
+    pub pace: Pace,
 }
 
 /// An actor tried something that could not be done. No time passes, and
@@ -445,7 +472,7 @@ fn where_play_is(map: &WorldMap, pos: Point, on: Option<&OnMap>) -> bool {
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Brakes<'w> {
     cue_wait: Res<'w, CueWait>,
-    pace: Res<'w, Pace>,
+    pace: Res<'w, WatchPace>,
 }
 
 impl Brakes<'_> {
@@ -603,14 +630,14 @@ pub(crate) fn resolve_moves(
             continue;
         }
         let Ok((mut pos, viewshed, blocks, passes)) = actors.get_mut(intent.actor) else {
-            resolution.failed(intent.actor, BASE_ACTION_COST);
+            resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         };
         let dir = intent.action.0;
         let target = pos.0 + dir.offset();
         let passes = passes.copied().unwrap_or_default();
         if occupancy.is_occupied(target) || !corner_ok(&map, pos.0, dir, passes) || !stands(&map, target, passes) {
-            resolution.failed(intent.actor, BASE_ACTION_COST);
+            resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }
         let cost = step_cost(map.cost(target).unwrap_or(BASE_ACTION_COST), dir.is_diagonal());
@@ -622,7 +649,7 @@ pub(crate) fn resolve_moves(
         if let Some(mut v) = viewshed {
             v.dirty = true;
         }
-        resolution.done(intent.actor, cost);
+        resolution.done_as(intent.actor, cost, Pace::Move);
     }
 }
 
@@ -713,7 +740,8 @@ pub(crate) fn sweep_unclaimed<A: Action>(mut intents: MessageReader<Intent<A>>, 
     }
 }
 
-/// Which stat makes an actor faster or slower than its own [`Speed`].
+/// Which stat makes an actor faster or slower than its own [`Speed`], and
+/// whether moving and attacking keep paces of their own.
 ///
 /// A rule rather than content, as the stats a blow reads are
 /// [`CombatRules`](crate::combat::CombatRules)': the stat is a registry
@@ -721,11 +749,36 @@ pub(crate) fn sweep_unclaimed<A: Action>(mut intents: MessageReader<Intent<A>>, 
 /// slowness are statuses that put a modifier on it, and a worn thing that
 /// quickens its wearer bestows one. Optional data: without it, or with no
 /// stat named, every actor is as fast as its own `Speed`.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// By default one speed times every turn, its `Speed` with haste on top,
+/// and a worn [`AttackSpeed`] slows a blow on
+/// top of that. [`split_paces`](Self::split_paces) gives each [`Pace`] a
+/// speed of its own instead, as [`Speeds::pace`] reads them.
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
 pub struct TurnRules {
     /// The stat whose value is a percentage added to the hundred of every
-    /// actor's [`Speed`], if any.
+    /// actor's [`Speed`], if any: haste and slowness, which quicken every
+    /// pace alike when paces are split.
     pub speed: Option<StatId>,
+    /// The bounds of each split pace, or `None` for one speed timing every
+    /// turn.
+    pub paces: Option<PaceBounds>,
+    /// The stat whose value is added to the movement pace, if any. Read
+    /// only when paces are split.
+    pub move_speed: Option<StatId>,
+    /// The stat whose value is added to the attack pace, if any. Read only
+    /// when paces are split.
+    pub attack_speed: Option<StatId>,
+}
+
+/// How slow and how fast the movement and attack paces go, in percent of
+/// the common hundred, when [`TurnRules::split_paces`] splits them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaceBounds {
+    /// The movement pace's bounds.
+    pub moving: RangeInclusive<u32>,
+    /// The attack pace's bounds.
+    pub attacking: RangeInclusive<u32>,
 }
 
 impl TurnRules {
@@ -734,12 +787,58 @@ impl TurnRules {
         Self::default()
     }
 
+    /// Times each [`Pace`] at a speed of its own, every modifier a percent
+    /// of the common hundred added before the total is held to its bounds:
+    ///
+    /// - [`Pace::Move`], a step or a change of places: the actor's own
+    ///   [`Speed`], plus the [`move_speed_stat`](Self::move_speed_stat) and
+    ///   the haste [`speed_stat`](Self::speed_stat), held to `moving`.
+    /// - [`Pace::Attack`], a blow, a shot or a throw made: a hundred, plus
+    ///   what each of its own and its worn [`AttackSpeed`]s
+    ///   is above or below a hundred, plus the
+    ///   [`attack_speed_stat`](Self::attack_speed_stat) and the haste, held
+    ///   to `attacking`; so two rings of 80 make 60 where multiplied they
+    ///   made 64, and a blow is scaled once, by this.
+    /// - [`Pace::Other`], everything else: a hundred plus the haste, at
+    ///   least one, so `Speed` makes no use of a thing quicker.
+    ///
+    /// Panics on bounds that hold nothing or reach nought, since a pace of
+    /// nought deals no turn.
+    pub fn split_paces(mut self, moving: RangeInclusive<u32>, attacking: RangeInclusive<u32>) -> Self {
+        for (what, bounds) in [("moving", &moving), ("attacking", &attacking)] {
+            assert!(!bounds.is_empty() && *bounds.start() >= 1, "the {what} pace's bounds {bounds:?} must hold a speed of one or more");
+        }
+        self.paces = Some(PaceBounds { moving, attacking });
+        self
+    }
+
+    /// Reads `stat` as a percent added to the movement pace when paces are
+    /// split.
+    pub fn move_speed_stat(mut self, stat: StatId) -> Self {
+        self.move_speed = Some(stat);
+        self
+    }
+
+    /// Reads `stat` as a percent added to the attack pace when paces are
+    /// split.
+    pub fn attack_speed_stat(mut self, stat: StatId) -> Self {
+        self.attack_speed = Some(stat);
+        self
+    }
+
+    /// Whether moving and attacking keep paces of their own.
+    pub fn splits_paces(&self) -> bool {
+        self.paces.is_some()
+    }
+
     /// Reads `stat` as how much faster an actor is than its own [`Speed`]:
     /// its value is a percentage added to the hundred of it, so a hundred
     /// is twice as fast and minus fifty half as fast, whatever the actor's
     /// own speed. A stat whose base is nought, then, so an actor with
     /// nothing on it is as fast as it always was; the stat's own bounds are
-    /// where a game says how fast is fastest and how slow is slowest.
+    /// where a game says how fast is fastest and how slow is slowest. With
+    /// paces split it is added to every pace's total instead, the same
+    /// percent of the common hundred each.
     pub fn speed_stat(mut self, stat: StatId) -> Self {
         self.speed = Some(stat);
         self
@@ -747,7 +846,8 @@ impl TurnRules {
 }
 
 /// How fast every actor is, as the turn loop reads it: its own [`Speed`],
-/// with the stat [`TurnRules`] names on top.
+/// with the stat [`TurnRules`] names on top, and with paces split each
+/// [`Pace`]'s speed.
 ///
 /// The one reader, so the queue and whatever shows a speed, a sheet or a
 /// forecast, never disagree about who is hasted.
@@ -756,25 +856,59 @@ pub struct Speeds<'w, 's> {
     rules: Option<Res<'w, TurnRules>>,
     registries: Option<Res<'w, Registries>>,
     actors: Query<'w, 's, (Option<&'static Speed>, Option<&'static StatBlock>)>,
+    /// What each actor and each thing it wears adds to its attack pace.
+    attack_speeds: Query<'w, 's, &'static AttackSpeed>,
+    worn: Query<'w, 's, &'static Equipped>,
 }
 
 impl Speeds<'_, '_> {
     /// `who`'s speed in percent of normal: its own [`Speed`], a hundred
     /// when it has none, with the value of the stat [`TurnRules`] names
     /// added as a percentage of it, and nothing added when no stat is
-    /// named or `who` has no stats.
+    /// named or `who` has no stats. With paces split, its movement pace,
+    /// since its `Speed` is then how fast it moves.
     ///
     /// Never below one, the slowest the queue deals a turn to: an actor
     /// that is not to act at all is held by a status, not slowed to
     /// nothing.
     pub fn of(&self, who: Entity) -> u32 {
-        let Ok((speed, stats)) = self.actors.get(who) else { return Speed::default().0 };
-        let own = speed.map_or(Speed::default().0, |s| s.0);
-        let percent = match (self.rules.as_deref().and_then(|r| r.speed), self.registries.as_deref(), stats) {
+        if self.rules.as_deref().is_some_and(TurnRules::splits_paces) {
+            return self.pace(who, Pace::Move);
+        }
+        let own = self.actors.get(who).ok().and_then(|(speed, _)| speed).map_or(Speed::default().0, |s| s.0);
+        quickened(own, self.stat(who, self.rules.as_deref().and_then(|r| r.speed)))
+    }
+
+    /// `who`'s speed at `pace`, in percent of normal: what an action timed
+    /// at that pace is scaled by. Without split paces every pace is
+    /// [`of`](Self::of); with them each is as
+    /// [`TurnRules::split_paces`] says.
+    pub fn pace(&self, who: Entity, pace: Pace) -> u32 {
+        let Some(rules) = self.rules.as_deref() else { return self.of(who) };
+        let Some(bounds) = &rules.paces else { return self.of(who) };
+        let haste = i64::from(self.stat(who, rules.speed));
+        match pace {
+            Pace::Move => {
+                let own = self.actors.get(who).ok().and_then(|(speed, _)| speed).map_or(Speed::default().0, |s| s.0);
+                paced(i64::from(own), i64::from(self.stat(who, rules.move_speed)) + haste, bounds.moving.clone())
+            }
+            Pace::Attack => {
+                let worn = self.worn.get(who).ok().into_iter().flat_map(|e| e.0.worn()).filter_map(|(_, item)| self.attack_speeds.get(item).ok());
+                let gear = AttackSpeed::added(self.attack_speeds.get(who).ok().into_iter().chain(worn).copied());
+                paced(gear, i64::from(self.stat(who, rules.attack_speed)) + haste, bounds.attacking.clone())
+            }
+            Pace::Other => paced(i64::from(BASE_ACTION_COST), haste, 1..=u32::MAX),
+        }
+    }
+
+    /// The value of `stat` on `who`, or nought when no stat is named,
+    /// there is no registry, or `who` has no stats.
+    fn stat(&self, who: Entity, stat: Option<StatId>) -> i32 {
+        let stats = self.actors.get(who).ok().and_then(|(_, stats)| stats);
+        match (stat, self.registries.as_deref(), stats) {
             (Some(stat), Some(registries), Some(stats)) => stats.value(stat, &registries.stats),
             _ => 0,
-        };
-        quickened(own, percent)
+        }
     }
 }
 
@@ -792,8 +926,9 @@ fn quickened(speed: u32, percent: i32) -> u32 {
 /// One turn is requeued once: a second [`ActionDone`] for the same actor
 /// in one pass is ignored, so two resolvers answering two intents for one
 /// holder cannot put it in the queue twice. Every cost is scaled by the
-/// actor's speed as [`Speeds`] reads it, so a stat [`TurnRules`] names
-/// counts wherever a turn is put back.
+/// actor's speed at the action's [`Pace`] as [`Speeds`] reads it, so a
+/// stat [`TurnRules`] names counts wherever a turn is put back, and a
+/// stranded turn is charged a wait at the common pace.
 pub(crate) fn cleanup_turns(
     mut commands: Commands,
     mut turns: ResMut<Turns>,
@@ -808,7 +943,7 @@ pub(crate) fn cleanup_turns(
             continue;
         }
         if let Ok((e, _)) = holding.get(d.actor) {
-            let cost = scaled_cost(d.cost, speeds.of(e));
+            let cost = scaled_cost(d.cost, speeds.pace(e, d.pace));
             debug!("actor {e:?} finished an action costing {cost}");
             turns.queue.insert_after(e, cost);
             turns.progress = true;
@@ -826,7 +961,7 @@ pub(crate) fn cleanup_turns(
         if is_player || handled.contains(&e) {
             continue;
         }
-        let cost = scaled_cost(BASE_ACTION_COST, speeds.of(e));
+        let cost = scaled_cost(BASE_ACTION_COST, speeds.pace(e, Pace::Other));
         debug!("actor {e:?} held a turn nobody used; charged a wait");
         turns.queue.insert_after(e, cost);
         turns.progress = true;
@@ -959,6 +1094,134 @@ mod tests {
             assert!(app.world().get::<MyTurn>(player).is_some(), "the player holds its next turn");
             assert_eq!(app.world().resource::<Turns>().now(), next, "named {rules}, status {which}");
         }
+    }
+
+    /// One act of the player's, each timed at a different pace when paces
+    /// are split.
+    #[derive(Debug, Clone, Copy)]
+    enum Act {
+        Step,
+        Blow,
+        Eat,
+    }
+
+    /// What one `act` of a player at `speed` costs on the clock, in a world
+    /// whose turn rules read `haste` as the haste stat and, if `split`, split
+    /// the paces at Greywold's bounds; `hasted` puts fifty on the player's
+    /// haste. A foe stands west to strike and a thing waits in the bag to
+    /// eat; the step goes east.
+    fn act_cost(split: bool, speed: u32, hasted: bool, act: Act) -> u32 {
+        let mut app = headless_app();
+        app.add_plugins((crate::fov::FovPlugin, crate::combat::CombatPlugin, crate::items::ItemsPlugin));
+        let start = crate::testing::ground(&mut app);
+        let sides = crate::testing::two_sides(&mut app);
+        let stats = Registry::from_defs(vec![StatDef::new("haste", 0)]).unwrap();
+        let haste = stats.expect("haste");
+        let statuses = Registry::from_defs(vec![StatusDef::new("hasted").modifies(haste, Op::Add(50))]).unwrap();
+        let hasted_id = statuses.expect("hasted");
+        {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.stats = stats;
+            registries.statuses = statuses;
+        }
+        let rules = TurnRules::new().speed_stat(haste);
+        app.insert_resource(if split { rules.split_paces(20..=300, 25..=400) } else { rules });
+        let meal = app.world_mut().spawn(crate::items::Item).id();
+        let player = app
+            .world_mut()
+            .spawn((
+                Actor,
+                Player,
+                Blocks,
+                Position(start),
+                Viewshed::new(8),
+                Health::full(30),
+                Speed(speed),
+                crate::combat::Faction(sides.ours),
+                crate::combat::MeleeAttack::new(sides.kind, atglyph_core::DiceRoll::flat(1)),
+                crate::items::Inventory { items: vec![meal] },
+            ))
+            .id();
+        let foe = app.world_mut().spawn((Actor, Blocks, Position(start.offset(-1, 0)), Health::full(50), crate::combat::Faction(sides.theirs))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        if hasted {
+            afflict(&mut app, player, hasted_id);
+            app.update();
+        }
+        assert!(app.world().get::<MyTurn>(player).is_some(), "the player holds the first turn");
+        let before = app.world().resource::<Turns>().now();
+        match act {
+            Act::Step => drop(app.world_mut().write_message(Intent::new(player, Step(Direction::East)))),
+            Act::Blow => drop(app.world_mut().write_message(Intent::new(player, crate::combat::Attack(foe)))),
+            Act::Eat => drop(app.world_mut().write_message(Intent::new(player, crate::items::UseItem(meal)))),
+        }
+        app.update();
+        assert!(app.world().get::<MyTurn>(player).is_some(), "{act:?} was spent and the player holds its next turn");
+        app.world().resource::<Turns>().now() - before
+    }
+
+    /// With paces split, the actor's own speed is how fast it moves and
+    /// nothing else: twice as fast steps in half the time and strikes in
+    /// the common hundred.
+    #[test]
+    fn with_split_paces_speed_times_steps_but_not_blows() {
+        assert_eq!(act_cost(true, 200, false, Act::Step), 50, "a step at a movement speed of 200");
+        assert_eq!(act_cost(true, 200, false, Act::Blow), 100, "a blow at the attack speed of a hundred");
+    }
+
+    /// Haste is added to every pace alike: fifty on the common hundred is
+    /// 150 for a step, a blow and a use, each `scaled_cost(100, 150)`.
+    #[test]
+    fn haste_quickens_every_pace() {
+        for act in [Act::Step, Act::Blow, Act::Eat] {
+            assert_eq!(act_cost(true, 100, true, act), 67, "{act:?} with haste of fifty, rounded up");
+        }
+    }
+
+    /// The common pace reads no movement speed: whatever its `Speed`, an
+    /// actor eats in an ordinary turn.
+    #[test]
+    fn an_item_use_costs_the_base_whatever_the_speed() {
+        assert_eq!(act_cost(true, 300, false, Act::Eat), 100, "eating at a movement speed of 300");
+        assert_eq!(act_cost(true, 20, false, Act::Eat), 100, "and at the slowest");
+    }
+
+    /// A game that does not split the paces keeps the one speed timing
+    /// every turn, haste multiplying it, as before.
+    #[test]
+    fn without_split_paces_one_speed_times_everything() {
+        for act in [Act::Step, Act::Blow, Act::Eat] {
+            assert_eq!(act_cost(false, 200, false, act), 50, "{act:?} at a speed of 200");
+            assert_eq!(act_cost(false, 200, true, act), 34, "{act:?} at 200 hasted by half again, 300");
+        }
+    }
+
+    /// A turn nobody spends is charged a wait at the common pace, so with
+    /// paces split a fast mover left standing is dealt no more turns than
+    /// anyone else; without them it is dealt twice as many.
+    #[test]
+    fn a_stranded_turn_is_charged_a_wait_at_the_common_pace() {
+        for (split, dealt) in [(true, 10), (false, 20)] {
+            let (mut app, start, player, _) = quick_arena(false);
+            app.insert_resource(if split { TurnRules::new().split_paces(20..=300, 25..=400) } else { TurnRules::new() });
+            let runner = app.world_mut().spawn((Actor, Blocks, Position(start.offset(3, 2)), Speed(200))).id();
+            for _ in 0..10 {
+                app.world_mut().write_message(Intent::new(player, Wait));
+                app.update();
+            }
+            let span = 10 * BASE_ACTION_COST;
+            assert!(dealt_before(&app, runner, span).abs_diff(dealt) <= 1, "split {split}: dealt {} in ten turns", dealt_before(&app, runner, span));
+        }
+    }
+
+    /// The bounds a pace is held to must hold a speed a turn can be dealt
+    /// at.
+    #[test]
+    #[should_panic(expected = "must hold a speed of one or more")]
+    fn split_paces_refuse_bounds_that_reach_nought() {
+        let _ = TurnRules::new().split_paces(0..=300, 25..=400);
     }
 
     #[test]

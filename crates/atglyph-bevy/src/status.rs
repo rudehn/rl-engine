@@ -314,7 +314,7 @@ pub(crate) fn pass_held_turns(
         }
         acting.claim_decision(actor);
         if acting.claim_action(actor) {
-            spent.write(ActionDone { actor, cost: BASE_ACTION_COST });
+            spent.write(ActionDone { actor, cost: BASE_ACTION_COST, pace: crate::turn::Pace::Other });
         }
     }
 }
