@@ -70,7 +70,7 @@ fn start(mut commands: Commands, seed: Res<Seed>, mut log: Log) {
         MapId::FIRST,
         (
             (Viewshed::new(9), RevealsMap, LANTERN, Faction(you), Glyph::new('@', Color::WHITE).on_layer(10)),
-            (Health::full(24), Armor(1), MeleeAttack::new(kinds.expect("kick"), DiceRoll::new(1, 6))),
+            (Health::full(24), Armor::flat(1), MeleeAttack::new(kinds.expect("kick"), DiceRoll::new(1, 6))),
         ),
     );
     log.notice(format!("Seed {}. You squeeze into the warren.", seed.0.0));
@@ -123,7 +123,7 @@ fn populate(mut commands: Commands, mut entered: MessageReader<PlaceEntered>, ra
             }
             let mut rat = commands.spawn((
                 (Actor, Blocks, Position(p), Speed(110), Faction(rats.faction)),
-                (Health::full(6), Armor(0), Perception(7), DarkSight(9)),
+                (Health::full(6), Armor::flat(0), Perception(7), DarkSight(9)),
                 (MeleeAttack::new(rats.bite, DiceRoll::new(1, 3)),),
             ));
             rat.insert((Mind(rats.mind.clone()), Moves(Movement::Wander), Glyph::new('r', Color::srgb(0.72, 0.55, 0.45)).on_layer(5), Name::new("rat")));

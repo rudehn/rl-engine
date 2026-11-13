@@ -371,7 +371,7 @@ fn paint(out: &mut impl Paint, inner: GridRect, layout: &InspectLayout, view: &I
         .iter()
         .map(|blow| format!("blow {}", strike(blow)))
         .chain(view.shot.iter().map(|shot| format!("shoots {}", strike(shot))))
-        .chain((view.armor != 0).then(|| format!("armor {:+}", view.armor)))
+        .chain((view.armor != atglyph_core::DiceRoll::flat(0)).then(|| crate::panel::inventory::armor_said(view.armor)))
         .chain(view.blocks.map(|shield| format!("blocks {} a turn at {}%", shield.blocks, shield.chance.min(100))))
         .chain(view.attack_speed.map(|speed| format!("attack speed {speed}")));
     for line in numbers {
@@ -718,7 +718,7 @@ mod tests {
         let mut stage = staged();
         let kind = stage.kind;
         let axe = stage.thing("axe", ')', 2, 0);
-        stage.app.world_mut().entity_mut(axe).insert((atglyph_bevy::MeleeAttack::new(kind, atglyph_core::DiceRoll::new(2, 4)), atglyph_bevy::Armor(1)));
+        stage.app.world_mut().entity_mut(axe).insert((atglyph_bevy::MeleeAttack::new(kind, atglyph_core::DiceRoll::new(2, 4)), atglyph_bevy::Armor::flat(1)));
         stage.tick();
         stage.press(CursorKeys::default().look);
         let inner = |y: i32| stage.row(y).trim_start_matches("\u{2502} ").trim_end_matches('\u{2502}').trim_end().to_string();
@@ -727,6 +727,10 @@ mod tests {
             [inner(22), inner(23), inner(24), inner(25)],
             [") axe".to_string(), "2 tiles away, on floor".into(), format!("blow 2d4 {kind}"), "armor +1".into()]
         );
+        stage.app.world_mut().entity_mut(axe).insert(atglyph_bevy::Armor(atglyph_core::DiceRoll::new(1, 8)));
+        stage.tick();
+        let inner = |y: i32| stage.row(y).trim_start_matches("\u{2502} ").trim_end_matches('\u{2502}').trim_end().to_string();
+        assert_eq!(inner(25), "armor 1d8", "armor with dice is said as its dice");
     }
 
     /// A stage looking at someone called `name` wielding an axe and wearing
@@ -748,7 +752,7 @@ mod tests {
                 atglyph_bevy::MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 6)),
             ))
             .id();
-        let cap = w.spawn((atglyph_bevy::Item, Name::new("cap"), atglyph_bevy::Wearable(slot(1)), atglyph_bevy::Armor(1))).id();
+        let cap = w.spawn((atglyph_bevy::Item, Name::new("cap"), atglyph_bevy::Wearable(slot(1)), atglyph_bevy::Armor::flat(1))).id();
         let mut worn = atglyph_rules::Equipment::with_slot_count(2);
         worn.equip(axe, &slot(0)).unwrap();
         worn.equip(cap, &slot(1)).unwrap();

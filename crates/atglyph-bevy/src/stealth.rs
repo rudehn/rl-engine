@@ -1001,13 +1001,13 @@ mod tests {
             let crate::testing::TwoSides { ours: you, theirs: them, kind } = crate::testing::two_sides(&mut app);
             let player = app
                 .world_mut()
-                .spawn(((Actor, Player, Blocks, Position(start), Viewshed::new(16), RevealsMap), (Health::full(100), Armor(0), Faction(you))))
+                .spawn(((Actor, Player, Blocks, Position(start), Viewshed::new(16), RevealsMap), (Health::full(100), Armor::flat(0), Faction(you))))
                 .id();
             let brain = Brain::new().then(MeleeAdjacent).then(Hunt).then(SearchLastKnown).then(Idle { chance_pct: 0 });
             let watcher = app
                 .world_mut()
                 .spawn((
-                    (Actor, Blocks, Position(start.offset(gap, 0)), Health::full(100), Armor(0), Faction(them)),
+                    (Actor, Blocks, Position(start.offset(gap, 0)), Health::full(100), Armor::flat(0), Faction(them)),
                     (MeleeAttack::new(kind, DiceRoll::flat(0)), Perception(reach), Mind(Arc::new(brain))),
                 ))
                 .id();
@@ -2080,7 +2080,8 @@ mod tests {
         // enough to be admitted to play, gets a turn of its own; it is the
         // player's own side, so it counts as one more enemy of the watcher
         // besides `enemy_seen`, which the assertions below allow for.
-        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(10), Health::full(30), Armor(0), Faction(sides.ours))).id();
+        let player =
+            app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(10), Health::full(30), Armor::flat(0), Faction(sides.ours))).id();
         let watcher = app
             .world_mut()
             .spawn((

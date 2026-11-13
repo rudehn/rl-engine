@@ -160,7 +160,7 @@ pub(crate) fn draw_vitals(mut terminal: ResMut<Terminal>, layout: Res<VitalsLayo
     if let Some(armor) = view.armor
         && y < bottom
     {
-        terminal.print_on(rect.x, y, &armor_reading(armor, view.armor_uncertain), text, bg);
+        terminal.print_on(rect.x, y, &armor_reading(armor, view.armor_rolled, view.armor_uncertain), text, bg);
         y += 1;
     }
     // Seen or hidden, then the band of light, on one line: two answers to
@@ -282,7 +282,7 @@ fn draw_line(terminal: &mut Terminal, rect: GridRect, view: &VitalsView, layout:
         parts.push(Part::Gauge(format!("{} {}/{}", gauge.label, gauge.value, gauge.max), gauge.fraction(), gauge.tone));
     }
     if let Some(armor) = view.armor {
-        parts.push(Part::Text(armor_reading(armor, view.armor_uncertain), palette.get(Tones::TEXT)));
+        parts.push(Part::Text(armor_reading(armor, view.armor_rolled, view.armor_uncertain), palette.get(Tones::TEXT)));
     }
     if let Some(seen) = view.seen {
         let (word, tone) = seen_word(seen);
@@ -336,16 +336,18 @@ fn draw_line(terminal: &mut Terminal, rect: GridRect, view: &VitalsView, layout:
     }
 }
 
-/// The armor reading, with a question mark after it while it counts a
-/// worn thing not yet known, a figure the wearer cannot settle yet.
-fn armor_reading(armor: i32, uncertain: bool) -> String {
-    format!("armor {armor}{}", if uncertain { "?" } else { "" })
+/// The armor reading, with a tilde before it while it is the average of a
+/// roll, `armor ~7`, and a question mark after it while it counts a worn
+/// thing not yet known, a figure the wearer cannot settle yet.
+fn armor_reading(armor: i32, rolled: bool, uncertain: bool) -> String {
+    format!("armor {}{armor}{}", if rolled { "~" } else { "" }, if uncertain { "?" } else { "" })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::harness::Stage;
+    use atglyph_core::DiceRoll;
 
     #[test]
     fn a_one_row_strip_keeps_everything_on_the_line_and_ends_with_the_hints() {
@@ -375,7 +377,8 @@ mod tests {
         for rect in [GridRect::new(0, 0, 60, 1), GridRect::new(0, 0, 24, 6)] {
             let mut stage = Stage::new(VitalsPanel::new(rect).bars(6)).screen(60, 6);
             let body = atglyph_rules::Registry::from_defs(vec![atglyph_rules::SlotDef::new("body")]).unwrap().expect("body");
-            let mail = stage.app.world_mut().spawn((atglyph_bevy::Item, Name::new("chain mail"), atglyph_bevy::Armor(5), atglyph_bevy::Unknown)).id();
+            let mail =
+                stage.app.world_mut().spawn((atglyph_bevy::Item, Name::new("chain mail"), atglyph_bevy::Armor(DiceRoll::flat(5)), atglyph_bevy::Unknown)).id();
             let mut worn = atglyph_bevy::Equipped(atglyph_rules::Equipment::with_slot_count(1));
             worn.equip(mail, &atglyph_rules::EquipShape::in_slot(body)).expect("the slot exists");
             let player = stage.player;
@@ -383,6 +386,31 @@ mod tests {
             stage.tick();
             let rows = stage.rows().join("\n");
             assert!(rows.contains("armor 5?"), "{rect:?}: {rows}");
+        }
+    }
+
+    /// Armor with dice in it is read as its average, marked as one with a
+    /// tilde, `armor ~7` for a hide of 1d4 under mail of 1d8; armor that is
+    /// all flat reads as the number it is, as it always has.
+    #[test]
+    fn rolled_armor_reads_as_its_average_with_a_tilde_and_flat_armor_as_its_number() {
+        for rect in [GridRect::new(0, 0, 60, 1), GridRect::new(0, 0, 24, 6)] {
+            let mut stage = Stage::new(VitalsPanel::new(rect).bars(6)).screen(60, 6);
+            let body = atglyph_rules::Registry::from_defs(vec![atglyph_rules::SlotDef::new("body")]).unwrap().expect("body");
+            let mail = stage.app.world_mut().spawn((atglyph_bevy::Item, Name::new("mail"), atglyph_bevy::Armor(DiceRoll::new(1, 8)))).id();
+            let mut worn = atglyph_bevy::Equipped(atglyph_rules::Equipment::with_slot_count(1));
+            worn.equip(mail, &atglyph_rules::EquipShape::in_slot(body)).expect("the slot exists");
+            let player = stage.player;
+            stage.app.world_mut().entity_mut(player).insert((worn, atglyph_bevy::Armor(DiceRoll::new(1, 4))));
+            stage.tick();
+            let rows = stage.rows().join("\n");
+            assert!(rows.contains("armor ~7"), "{rect:?}: {rows}");
+
+            stage.app.world_mut().entity_mut(mail).insert(atglyph_bevy::Armor(DiceRoll::flat(5)));
+            stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Armor(DiceRoll::flat(2)));
+            stage.tick();
+            let rows = stage.rows().join("\n");
+            assert!(rows.contains("armor 7") && !rows.contains('~'), "{rect:?}: {rows}");
         }
     }
 

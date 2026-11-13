@@ -210,7 +210,7 @@ impl Goblins {
             ),
             (
                 Health::full(8),
-                Armor(0),
+                Armor::flat(0),
                 MeleeAttack::new(self.stab, DiceRoll::new(1, 4)),
                 Perception(10),
                 Mind(self.mind.clone()),
@@ -282,7 +282,7 @@ impl Finds {
             (Item, Name::new("leather coat")),
             (
                 Wearable(EquipShape::in_slot(self.body)),
-                Armor(2),
+                Armor::flat(2),
                 GearScore(2),
             ),
             Glyph::new('[', Color::srgb(0.70, 0.50, 0.30)).on_layer(2),
@@ -341,7 +341,7 @@ fn start(mut commands: Commands, seed: Res<Seed>, mut log: Log) {
             ),
             (
                 Health::full(30),
-                Armor(1),
+                Armor::flat(1),
                 // Your fists, struck with while you wield nothing.
                 MeleeAttack::new(kinds.expect("punch"), DiceRoll::new(1, 6)),
             ),

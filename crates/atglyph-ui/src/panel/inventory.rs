@@ -63,7 +63,7 @@
 use crate::app::UiApp;
 use atglyph_bevy::prelude::*;
 use atglyph_bevy::{EngineSet, PresentSet};
-use atglyph_core::{Direction, GridRect};
+use atglyph_core::{DiceRoll, Direction, GridRect};
 use atglyph_render::{Cell, Terminal};
 use bevy::prelude::*;
 
@@ -77,6 +77,7 @@ use crate::view::ability::turns;
 use crate::view::inventory::{Bestowed, InventoryView, InventoryViewPlugin, ItemRow, Kit, LaunchLine, Replacing, TakenOff, Wielding};
 use crate::view::sheet::{ResistLine, Strike};
 use crate::view::target::{AimThrow, AimUse};
+use atglyph_rules::arms::ArmorRoll;
 use atglyph_rules::stats::Op;
 
 /// The name the bag's modal is declared under.
@@ -742,8 +743,8 @@ fn about(row: &ItemRow, width: usize, whole: bool) -> Vec<(String, ToneId)> {
     if let Some(tiles) = row.dark_sight {
         say(format!("sees {tiles} in the dark"), Tones::TEXT);
     }
-    if row.armor != 0 {
-        say(format!("armor {:+}", row.armor), Tones::TEXT);
+    if row.armor != DiceRoll::flat(0) {
+        say(armor_said(row.armor), Tones::TEXT);
     }
     // In the inspect panel's words for a shield a creature holds, so a
     // shield reads one way wherever it is seen.
@@ -882,6 +883,12 @@ struct Change {
     gain: Option<i64>,
 }
 
+/// What a thing's armor is said as: flat armor as what it adds, `armor
+/// +1`, as it always was, and armor with dice as its dice, `armor 1d8`.
+pub(crate) fn armor_said(armor: DiceRoll) -> String {
+    if armor.num == 0 || armor.sides == 0 { format!("armor {:+}", armor.bonus) } else { format!("armor {armor}") }
+}
+
 /// What an average of rolls is said in.
 const AVERAGE: &str = " avg";
 
@@ -926,9 +933,14 @@ fn changes(row: &ItemRow, off: &[&ItemRow], replacing: &Replacing, own: &str) ->
         }
     };
     let none = || "none".to_string();
-    let worn_armor: i32 = off.iter().map(|r| r.armor).sum();
-    if worn_armor != 0 || row.armor != 0 {
-        change(&mut changes, "armor", worn_armor.to_string(), row.armor.to_string(), Some(2 * (row.armor - worn_armor) as i64), "", true);
+    // Armor is weighed as the pieces the wearer would roll, said as their
+    // dice and weighed by their means, and by plain numbers while both are
+    // flat, as flat armor always was.
+    let (old, new) = (ArmorRoll { pieces: off.iter().map(|r| r.armor).collect() }, ArmorRoll { pieces: vec![row.armor] });
+    if !old.is_none() || !new.is_none() {
+        let by = halves(row.armor) - off.iter().map(|r| halves(r.armor)).sum::<i64>();
+        let unit = if old.is_flat() && new.is_flat() { "" } else { AVERAGE };
+        change(&mut changes, "armor", old.to_string(), new.to_string(), Some(by), unit, true);
     }
     let (before, after) = (&replacing.before, &replacing.after);
     let weighed = !before.withheld && !after.withheld;
@@ -1274,7 +1286,7 @@ mod tests {
             .id();
         let mut resists = atglyph_rules::Resistances::new();
         resists.set(kind, 10);
-        let hat = stage.app.world_mut().spawn((Item, Name::new("a hat"), Wearable(EquipShape::in_slot(head)), Armor(1), Resists(resists))).id();
+        let hat = stage.app.world_mut().spawn((Item, Name::new("a hat"), Wearable(EquipShape::in_slot(head)), Armor::flat(1), Resists(resists))).id();
         let knives = stage
             .app
             .world_mut()
@@ -1330,12 +1342,12 @@ mod tests {
             (r.slots.expect("right hand"), r.slots.expect("left hand"), r.slots.expect("head"), r.slots.expect("neck"), r.tags.expect("arrow"))
         };
         let w = stage.app.world_mut();
-        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor(1))).id();
+        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1))).id();
         let dagger = w.spawn((Item, Name::new("dagger"), Wearable(EquipShape::in_slot(left)), MeleeAttack::new(kind, DiceRoll::new(1, 4)))).id();
-        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor(2))).id();
+        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor::flat(2))).id();
         let launcher = atglyph_bevy::Launcher { ammo: arrow, effective: 2, range: 4, strike: (kind, DiceRoll::new(1, 4)) };
         let bow = w.spawn((Item, Name::new("bow"), Wearable(EquipShape::in_slot(right).and_claims(left)), launcher)).id();
-        let scarf = w.spawn((Item, Name::new("scarf"), Wearable(EquipShape::in_slot(neck)), Armor(1))).id();
+        let scarf = w.spawn((Item, Name::new("scarf"), Wearable(EquipShape::in_slot(neck)), Armor::flat(1))).id();
         let pebble = w.spawn((Item, Name::new("pebble"))).id();
         let mut worn = Equipped(Equipment::with_slot_count(4));
         worn.equip(cap, &EquipShape::in_slot(head)).unwrap();
@@ -1387,6 +1399,30 @@ mod tests {
         stage.press(KeyCode::ArrowUp);
         let lines = described(&stage);
         assert_eq!(lines.last().map(|(t, tone)| (t.as_str(), *tone)), Some(("  armor 2 -> 1 (-1)", Tones::BAD)), "{lines:?}");
+    }
+
+    /// A piece whose armor is rolled says its dice, `armor 1d8`, and over
+    /// one worn with dice of its own weighs the two dice by their means.
+    #[test]
+    fn a_mail_piece_says_its_armor_dice_and_weighs_them_against_the_dice_worn() {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+            app.world_mut().resource_mut::<Registries>().slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
+        })
+        .screen(52, 14);
+        let player = stage.player;
+        let body = EquipShape::in_slot(stage.app.world().resource::<Registries>().slots.expect("body"));
+        let w = stage.app.world_mut();
+        let mail = w.spawn((Item, Name::new("mail"), Wearable(body.clone()), Armor(DiceRoll::new(1, 8)))).id();
+        let leather = w.spawn((Item, Name::new("leather"), Wearable(body.clone()), Armor(DiceRoll::new(1, 3)))).id();
+        let mut worn = Equipped(Equipment::with_slot_count(1));
+        worn.equip(leather, &body).unwrap();
+        w.entity_mut(player).insert((Inventory { items: vec![mail, leather] }, worn));
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        let lines = described(&stage);
+        let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(texts, ["armor 1d8", "goes on the body", "replaces: leather", "  armor 1d3 -> 1d8 (+2.5 avg)"]);
+        assert_eq!(lines[3].1, Tones::GOOD, "the bigger mean is the better armor");
     }
 
     /// A bow picked out says the right hand is bare and that it takes the
@@ -1648,8 +1684,8 @@ mod tests {
         let mut stage = closet(52, 22);
         let head = slot(&stage, "head");
         let w = stage.app.world_mut();
-        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor(1), atglyph_bevy::Stuck)).id();
-        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor(2))).id();
+        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1), atglyph_bevy::Stuck)).id();
+        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor::flat(2))).id();
         dress(&mut stage, vec![cap, helm], &[(cap, EquipShape::in_slot(head))], helm);
         let lines = described(&stage);
         assert_eq!(
@@ -1666,8 +1702,8 @@ mod tests {
         let mut stage = closet(52, 22);
         let head = slot(&stage, "head");
         let w = stage.app.world_mut();
-        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor(1))).id();
-        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor(2), atglyph_bevy::Unknown)).id();
+        let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1))).id();
+        let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor::flat(2), atglyph_bevy::Unknown)).id();
         dress(&mut stage, vec![cap, helm], &[(cap, EquipShape::in_slot(head))], helm);
         let texts: Vec<String> = described(&stage).into_iter().map(|(t, _)| t).collect();
         assert_eq!(texts, ["unknown", "goes on the head", "replaces: cap"], "{texts:?}");
@@ -1774,7 +1810,8 @@ mod tests {
         let mut resists = atglyph_rules::Resistances::new();
         resists.set(kind, 10);
         let w = stage.app.world_mut();
-        let charm = w.spawn((Item, Name::new("charm"), Wearable(EquipShape::in_slot(neck)), Armor(1), Resists(resists), atglyph_bevy::WornDarkSight(3))).id();
+        let charm =
+            w.spawn((Item, Name::new("charm"), Wearable(EquipShape::in_slot(neck)), Armor::flat(1), Resists(resists), atglyph_bevy::WornDarkSight(3))).id();
         dress(&mut stage, vec![charm], &[], charm);
         let terminal = stage.app.world().resource::<Terminal>();
         let palette = stage.app.world().resource::<Palette>();
@@ -1789,7 +1826,7 @@ mod tests {
         let (mut stage, _, _) = wardrobe();
         let player = stage.player;
         let head = stage.app.world().resource::<Registries>().slots.expect("head");
-        let spare = stage.app.world_mut().spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor(1))).id();
+        let spare = stage.app.world_mut().spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1))).id();
         stage.app.world_mut().get_mut::<Inventory>(player).unwrap().items.push(spare);
         stage.tick();
         stage.press(KeyCode::KeyG);
@@ -1797,7 +1834,8 @@ mod tests {
         let lines = described(&stage);
         assert_eq!(lines[2..], [("replaces: cap".to_string(), Tones::TEXT), ("  no change".to_string(), Tones::MUTED)], "{lines:?}");
 
-        let thrown = stage.app.world_mut().spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor(1), Throwable::new(Some(3), None))).id();
+        let thrown =
+            stage.app.world_mut().spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1), Throwable::new(Some(3), None))).id();
         stage.app.world_mut().get_mut::<Inventory>(player).unwrap().items.push(thrown);
         stage.tick();
         stage.press(KeyCode::ArrowDown);
@@ -2746,7 +2784,7 @@ mod tests {
         let finger = stage.app.world().resource::<Registries>().slots.expect("finger");
         let held = Consumable { left: 3, ..Consumable::new(5, WhenEmpty::Kept) };
         let draught = stage.app.world_mut().spawn((Item, Name::new("murky draught"), triggers, held, Unknown)).id();
-        let ring = stage.app.world_mut().spawn((Item, Name::new("jade ring"), Wearable(EquipShape::in_slot(finger)), Armor(1), Unknown)).id();
+        let ring = stage.app.world_mut().spawn((Item, Name::new("jade ring"), Wearable(EquipShape::in_slot(finger)), Armor::flat(1), Unknown)).id();
         stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![draught, ring] });
         stage.tick();
         let said = |stage: &Stage| detail(stage)[3..].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>();
@@ -2775,7 +2813,7 @@ mod tests {
         .screen(52, 14);
         let player = stage.player;
         let body = stage.app.world().resource::<Registries>().slots.expect("body");
-        let coat = |name: &str| (Item, Name::new(name.to_string()), Wearable(EquipShape::in_slot(body)), Armor(5));
+        let coat = |name: &str| (Item, Name::new(name.to_string()), Wearable(EquipShape::in_slot(body)), Armor::flat(5));
         let unknown = stage.app.world_mut().spawn((coat("mail"), Unknown)).id();
         let known = stage.app.world_mut().spawn(coat("coat")).id();
         let silent = stage.app.world_mut().spawn((coat("hauberk"), Unknown)).id();
@@ -2787,7 +2825,7 @@ mod tests {
                     row.seems.push(crate::Facet::new("seems", "worth not yet known").toned(Tones::MUTED));
                     row.seems.push(crate::Facet::new("seems", "known in 3 turns").toned(Tones::BAD));
                     if row.unknown {
-                        row.armor = 3;
+                        row.armor = DiceRoll::flat(3);
                     }
                 }
             })

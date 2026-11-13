@@ -1972,7 +1972,8 @@ mod tests {
             .world_mut()
             .spawn((Actor, Blocks, Position(far), Health::full(20), Faction(theirs), MeleeAttack::new(kind, DiceRoll::flat(3)), Name::new("a")))
             .id();
-        let b = stage.app.world_mut().spawn((Actor, Blocks, Position(far.offset(1, 0)), Health::full(20), Armor(9), Faction(theirs), Name::new("b"))).id();
+        let b =
+            stage.app.world_mut().spawn((Actor, Blocks, Position(far.offset(1, 0)), Health::full(20), Armor::flat(9), Faction(theirs), Name::new("b"))).id();
         stage.tick();
         stage.app.world_mut().write_message(DamageEvent::new(b, atglyph_rules::Hit::by(a, kind, 3)));
         stage.tick();
@@ -1982,7 +1983,7 @@ mod tests {
         stage.app.world_mut().write_message(DamageEvent::new(b, atglyph_rules::Hit::by(a, kind, 3)));
         stage.tick();
         assert!(lines(&stage).is_empty(), "spoken unseen, but that phrase is silenced: {:?}", lines(&stage));
-        stage.app.world_mut().entity_mut(b).insert(Armor(0));
+        stage.app.world_mut().entity_mut(b).insert(Armor::flat(0));
         stage.app.world_mut().write_message(DamageEvent::new(b, atglyph_rules::Hit::by(a, kind, 3)));
         stage.tick();
         assert_eq!(lines(&stage), vec![("The a hits the b for 3.".to_string(), Tones::TEXT)]);
@@ -2005,6 +2006,28 @@ mod tests {
         stage.app.world_mut().write_message(DamageEvent::new(player, atglyph_rules::Hit::by(droid, told, 2)));
         stage.tick();
         assert_eq!(lines(&stage).len(), 1, "the told kind is told: {:?}", lines(&stage));
+    }
+
+    /// Armor is rolled for each strike of a blow, so a blow and its extra
+    /// strike that rolled armor stopped whole are each told as a hit to no
+    /// effect, and never as a hit for nought.
+    #[test]
+    fn each_strike_armor_stops_is_told_as_a_hit_to_no_effect() {
+        let mut stage = Stage::new(NarratorPlugin::default());
+        let (player, kind) = (stage.player, stage.kind);
+        let rat = stage.actor("rat", 'r', 1, 0);
+        stage
+            .app
+            .world_mut()
+            .entity_mut(player)
+            .insert((MeleeAttack::new(kind, DiceRoll::flat(5)), atglyph_bevy::BonusDamage(vec![(kind, DiceRoll::flat(5))])));
+        stage.app.world_mut().entity_mut(rat).insert(Armor(DiceRoll { num: 1, sides: 1, bonus: 4 }));
+        stage.tick();
+        stage.app.world_mut().write_message(Intent::new(player, Attack(rat)));
+        stage.tick();
+        let said: Vec<(String, u32)> = stage.app.world().resource::<MessageLog>().iter().map(|e| (e.text.clone(), e.count)).collect();
+        assert_eq!(said, vec![("You hit the rat, to no effect.".to_string(), 2)], "both strikes stopped, each told, the two folded as a log folds a repeat");
+        assert!(!said.iter().any(|(t, _)| t.contains(" 0")), "never a hit for nought: {said:?}");
     }
 
     /// A game that asked for the unseen to be narrated asked for it named.

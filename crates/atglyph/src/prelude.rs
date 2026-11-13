@@ -94,9 +94,11 @@ pub mod combat {
     pub use atglyph_bevy::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};
     pub use atglyph_bevy::status::{ActiveStatuses, ApplyStatus, RemoveStatus, StatBlock, StatusEvent, StatusImmunities};
     pub use atglyph_bevy::throwing::{Launched, Launcher, Throw, ThrowAs, Throwable, ThrowingPlugin, Throws};
+    pub use atglyph_core::dice::flat_or_dice;
     pub use atglyph_rules::ability::{
         AbilityDef, AbilityId, Aim, Asks, Blocked, Cost, EffectArea, EffectSpec, Gates, Purse, Requirement, Targeting, TriggerSpec, blocked, read_args,
     };
+    pub use atglyph_rules::arms::ArmorRoll;
     pub use atglyph_rules::damage::{DamageStage, Hit, Resistances, TieredResistance, resolve};
     pub use atglyph_rules::forecast::{Combatant, Duel, Outlook, duel};
     pub use atglyph_rules::stats::{Modifier, ModifierSource, Op, StatDef, StatId, Stats};

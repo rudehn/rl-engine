@@ -8,10 +8,16 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- `ArmorRoll` (`atglyph_rules::arms`), the armor a blow meets as the pieces it is rolled from, with `roll`, `average` rounded half up, `is_none`, `is_flat` and a `Display` that merges dice of one size, `1d8+2d4+1`; and `dice::flat_or_dice`, for `#[serde(deserialize_with)]` on a game's own field, reading `2` as flat and `"1d8"` as dice, so content written with integers still loads; both in `prelude::combat`.
 - `TieredResistance`, a `DamageStage` that reads a kind's resistance as tiers on a ladder of percents taken, adds them, caps the sum to the ladder, scales the hit rounded half up, and stops it whole at or above `immune_at`.
 - `CombatRules::dodge_first` rolls a blow, a shot or a throw to hit before a shield is asked to turn it aside, so a dodged attack spends no block and draws no block roll; the default asks the shield first, as before.
 - `CombatRules::unaware_cannot_dodge` leaves a target that has not noticed its attacker, a sleeper included, with no evasion, in the roll and in every chance a panel or cursor shows, since both come from `Marksmanship::odds`.
 - `Percent::bounded(floor, ceiling)` holds every chance of a percent hit model between a floor and a ceiling, so a game can say never certain and never hopeless; the default stays 0 and 100.
+
+### Changed
+
+- **Breaking:** Armor is rolled: `Armor` holds a `DiceRoll`, and every piece and a creature's own hide roll their dice for each hit, on `CombatRng`, the rolls added, so a blow and its extra strike each meet a roll of their own; a game that constructs `Armor(n)` writes `Armor::flat(n)`, which rolls its own value and draws nothing, so flat armor plays and draws exactly as before. `ItemParts::armor` is a `DiceRoll` and `ActorParts::armor` an `Option<DiceRoll>`, read in a game's own definition with `flat_or_dice`; `Loadout::armor` returns an `ArmorRoll`, whose `average` the forecast reckons with; `ItemRow::armor` and `InspectView::armor` are a `DiceRoll` and `SheetView::armor` an `Option<ArmorRoll>`; `arms::armor_total` is gone, `ArmorRoll::of` in its place.
+- The pack, the trade screen, the look and the character sheet say armor with dice in it as its dice, `armor 1d8`, a swap weighing the two by their means, `armor 1d3 -> 1d8 (+2.5 avg)`, and the vitals rail as its average marked with a tilde, `armor ~7` (`VitalsView::armor_rolled`); flat armor reads as it always did.
 
 ## [0.6.0] - 2026-11-15
 

@@ -33,7 +33,14 @@ pub struct VitalsView {
     /// be, since only a game knows what a thing not yet known seems to be:
     /// a game may count one at its kind's plain numbers, so that the figure
     /// does not tell its level. The mark below stays either way.
+    ///
+    /// Armor with dice in it is rolled for every hit, so the figure is the
+    /// [`average`](atglyph_rules::arms::ArmorRoll::average) of the roll,
+    /// and `armor_rolled` says so; flat armor is the number it always is.
     pub armor: Option<i32>,
+    /// Whether the armor the player wears has dice in it, so `armor` is an
+    /// average and a presenter marks it as one.
+    pub armor_rolled: bool,
     /// Whether `armor` is what the game's [`Seems`](crate::view::Seems)
     /// says it seems rather than the true total, for a game that says why
     /// in its own words.
@@ -223,7 +230,8 @@ pub(crate) fn collect_vitals(mut view: ResMut<VitalsView>, mut me: Me) {
     // whenever the player has the idea of armor at all, even at zero.
     let total = me.loadout.armor(entity);
     let unseen = seems.map_or(0, |s| s.armor);
-    view.armor = (armor.is_some() || total != 0 || unseen != 0).then_some(total - unseen);
+    view.armor = (armor.is_some() || !total.is_none() || unseen != 0).then_some(total.average() - unseen);
+    view.armor_rolled = !total.is_flat();
     view.seeming = unseen != 0;
     view.armor_uncertain = worn.is_some_and(|w| w.0.worn().any(|(_, item)| me.unknown.contains(item)));
     view.seen = (hides && me.watchers.running()).then(|| me.watchers.watched(entity));
@@ -270,7 +278,7 @@ mod tests {
     fn the_armor_is_the_true_total_less_what_the_players_seems_takes_off_and_says_so() {
         let mut stage = Stage::new(VitalsViewPlugin);
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert(Armor(5));
+        stage.app.world_mut().entity_mut(player).insert(Armor::flat(5));
         stage.tick();
         let read = |stage: &Stage| {
             let view = stage.app.world().resource::<VitalsView>();
@@ -512,7 +520,7 @@ mod tests {
         stage.tick();
         assert!(!stage.app.world().resource::<VitalsView>().armor_uncertain, "an unknown thing carried, not worn, marks nothing");
 
-        let mail = stage.app.world_mut().spawn((Item, Name::new("chain mail"), Armor(5), Unknown)).id();
+        let mail = stage.app.world_mut().spawn((Item, Name::new("chain mail"), Armor::flat(5), Unknown)).id();
         let mut worn = Equipped(atglyph_rules::Equipment::with_slot_count(1));
         worn.equip(mail, &atglyph_rules::EquipShape::in_slot(body)).expect("the slot exists");
         stage.app.world_mut().entity_mut(player).insert(worn);

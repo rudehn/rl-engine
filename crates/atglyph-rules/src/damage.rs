@@ -145,7 +145,9 @@ impl<A: Copy> Hit<A> {
 /// What a stage knows about the defender.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Defender {
-    /// Flat damage removed from armored kinds.
+    /// Damage removed from armored kinds: what the defender's armor came
+    /// to for this hit, rolled once per hit by whoever builds the
+    /// defender, or a forecast's average.
     pub armor: i32,
     /// Whether a shield block succeeded this hit, if the game rolled one.
     pub blocked: bool,
@@ -218,7 +220,7 @@ impl<A: Copy> DamageStage<A> for TieredResistance {
     }
 }
 
-/// Subtracts flat armor from armored kinds, never below zero.
+/// Subtracts the defender's armor from armored kinds, never below zero.
 pub struct SubtractArmor;
 
 impl<A: Copy> DamageStage<A> for SubtractArmor {

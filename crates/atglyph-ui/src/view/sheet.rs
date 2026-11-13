@@ -122,8 +122,10 @@ pub struct SheetView {
     pub glyph: Option<Glyph>,
     /// Current and maximum health.
     pub health: Option<(i32, i32)>,
-    /// Flat armor.
-    pub armor: Option<i32>,
+    /// The armor a blow meets, as the pieces it is rolled from, if the
+    /// player has any at all: `None` for one with no [`Armor`] and nothing
+    /// worn that adds any.
+    pub armor: Option<atglyph_rules::arms::ArmorRoll>,
     /// Speed as a percentage of normal, the one the turns are dealt by:
     /// the player's own and the stat [`TurnRules`] names, as [`Speeds`]
     /// reads them.
@@ -212,7 +214,7 @@ pub(crate) fn collect_sheet(
     view.glyph = glyph.copied();
     view.health = health.map(|h| (h.current, h.max));
     let total_armor = loadout.armor(entity);
-    view.armor = (armor.is_some() || total_armor != 0).then_some(total_armor);
+    view.armor = (armor.is_some() || !total_armor.is_none()).then_some(total_armor);
     view.speed = speed.map(|_| speeds.of(entity));
 
     if let Some(stats) = stats {
@@ -329,7 +331,7 @@ mod tests {
         let view = stage.app.world().resource::<SheetView>();
         assert_eq!(view.label, "you");
         assert_eq!(view.glyph.map(|g| g.ch), Some('@'));
-        assert_eq!((view.health, view.armor, view.speed), (Some((30, 30)), Some(0), Some(120)));
+        assert_eq!((view.health, view.armor.as_ref().map(ToString::to_string), view.speed), (Some((30, 30)), Some("0".into()), Some(120)));
         let might = view.stat("might").expect("registered");
         assert_eq!((might.base, might.value), (10, 12), "the base, and the value with the modifier on it");
         assert_eq!(might.changes.len(), 1);
@@ -412,7 +414,7 @@ mod tests {
         let blade = stage
             .app
             .world_mut()
-            .spawn((Item, Name::new("a blade"), Armor(2), MeleeAttack::new(kind, DiceRoll::new(2, 6)), Bestows(vec![(might, Op::Add(5))]), {
+            .spawn((Item, Name::new("a blade"), Armor::flat(2), MeleeAttack::new(kind, DiceRoll::new(2, 6)), Bestows(vec![(might, Op::Add(5))]), {
                 let mut warded = atglyph_rules::Resistances::new();
                 warded.set(kind, 10);
                 Resists(warded)
@@ -428,7 +430,7 @@ mod tests {
         let view = stage.app.world().resource::<SheetView>();
         let lines: Vec<(&str, Option<&str>)> = view.worn.iter().map(|w| (w.name.as_str(), w.item.as_deref())).collect();
         assert_eq!(lines, vec![("hand", Some("a blade")), ("head", None)]);
-        assert_eq!(view.armor, Some(2), "the blade's armor, on a player with none of its own");
+        assert_eq!(view.armor.as_ref().map(ToString::to_string), Some("2".into()), "the blade's armor, on a player with none of its own");
         assert_eq!(view.resists.iter().map(|r| (r.name.as_str(), r.pct)).collect::<Vec<_>>(), vec![("kinetic", 25 + 10)], "the player's own and the blade's");
         assert_eq!(view.strikes[0].dice, DiceRoll::new(2, 6), "the blade is the blow, not the fist");
         let line = view.stat("might").expect("registered");

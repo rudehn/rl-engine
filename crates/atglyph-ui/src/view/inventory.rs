@@ -30,6 +30,7 @@
 
 use atglyph_bevy::TriggerKindId;
 use atglyph_bevy::prelude::*;
+use atglyph_core::DiceRoll;
 use atglyph_render::Glyph;
 use atglyph_rules::SlotId;
 use atglyph_rules::parts::ShieldDef;
@@ -66,8 +67,9 @@ pub struct ItemRow {
     pub throw_range: Option<i32>,
     /// What it strikes for when thrown, when a throw is a blow.
     pub thrown: Option<Strike>,
-    /// Flat armor while worn.
-    pub armor: i32,
+    /// The armor it rolls while worn, [`DiceRoll::flat`] of nought for a
+    /// thing that lends none.
+    pub armor: DiceRoll,
     /// What it resists while worn, a percentage by damage kind, negative
     /// for what it leaves its wearer weaker to; nothing for a thing that
     /// resists nothing.
@@ -300,7 +302,7 @@ impl ItemRow {
         Self {
             empty: false,
             thrown: None,
-            armor: 0,
+            armor: DiceRoll::flat(0),
             resists: Vec::new(),
             blow: None,
             shot: None,
@@ -667,7 +669,7 @@ impl ItemRows<'_, '_> {
             also_takes: wearable.map(|w| w.0.also.iter().map(|s| slot_name(*s)).collect()).unwrap_or_default(),
             throw_range: thrown.map(|t| t.range),
             thrown: thrown.and_then(|t| t.strike.map(|s| strike(s, Some(t.range)))),
-            armor: armor.map_or(0, |a| a.0),
+            armor: armor.map(|a| a.0).unwrap_or_default(),
             resists: match (resists, registries) {
                 (Some(r), Some(registries)) => registries
                     .damage_kinds
@@ -809,7 +811,7 @@ mod tests {
             .id();
         let mut resists = atglyph_rules::Resistances::new();
         resists.set(kind, 10);
-        let hat = stage.app.world_mut().spawn((Item, Name::new("a hat"), Wearable(EquipShape::in_slot(head)), Armor(1), Resists(resists))).id();
+        let hat = stage.app.world_mut().spawn((Item, Name::new("a hat"), Wearable(EquipShape::in_slot(head)), Armor::flat(1), Resists(resists))).id();
         let knives = stage
             .app
             .world_mut()
@@ -838,7 +840,7 @@ mod tests {
 
         let hat = &view.rows[2];
         assert!(!hat.worn() && hat.wearable());
-        assert_eq!((hat.goes_on.as_slice(), hat.armor), (["head".to_string()].as_slice(), 1));
+        assert_eq!((hat.goes_on.as_slice(), hat.armor), (["head".to_string()].as_slice(), DiceRoll::flat(1)));
         assert_eq!(hat.resists.iter().map(|r| (r.name.as_str(), r.pct)).collect::<Vec<_>>(), vec![("kinetic", 10)], "by the kind's name");
         assert!(blade.resists.is_empty(), "and nothing for a thing that resists nothing");
     }
@@ -1085,7 +1087,7 @@ mod tests {
         let rod = |name: &str| {
             (
                 (Item, Name::new(name.to_string()), Wearable(EquipShape::in_slot(hand)), Tagged(vec![kit])),
-                (MeleeAttack::new(kind, DiceRoll::new(1, 6)), Armor(2), Bestows(vec![(might, Op::Add(2))])),
+                (MeleeAttack::new(kind, DiceRoll::new(1, 6)), Armor::flat(2), Bestows(vec![(might, Op::Add(2))])),
                 (Triggers(vec![cloak.clone()]), Consumable { left: 3, ..Consumable::new(5, WhenEmpty::Kept) }),
             )
         };
@@ -1096,11 +1098,11 @@ mod tests {
 
         let view = stage.app.world().resource::<InventoryView>();
         let (known, unknown) = (&view.rows[0], &view.rows[1]);
-        assert!(!known.unknown && known.blow.is_some() && known.armor == 2 && !known.bestows.is_empty(), "known, it is listed whole");
+        assert!(!known.unknown && known.blow.is_some() && known.armor == DiceRoll::flat(2) && !known.bestows.is_empty(), "known, it is listed whole");
         assert!(!known.used.is_empty() && known.charges == Some((3, 5)) && !known.tags.is_empty());
         assert!(unknown.unknown, "the row says it is unknown");
         assert_eq!((unknown.label.as_str(), unknown.goes_on.as_slice()), ("teak rod", ["hand".to_string()].as_slice()), "by its name and its slot");
-        assert!(unknown.used.is_empty() && unknown.blow.is_none() && unknown.armor == 0, "nothing it does or strikes for");
+        assert!(unknown.used.is_empty() && unknown.blow.is_none() && unknown.armor == DiceRoll::flat(0), "nothing it does or strikes for");
         assert!(unknown.bestows.is_empty() && unknown.tags.is_empty() && unknown.charges.is_none(), "nor what it lends, counts as or holds");
         assert!(unknown.uses_something && !unknown.empty, "and its use is still offered");
     }

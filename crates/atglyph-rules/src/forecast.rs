@@ -54,7 +54,10 @@ use crate::parts::ShieldDef;
 pub struct Combatant<'a> {
     /// Health remaining.
     pub health: i32,
-    /// Flat armor, the same number [`Defender`] takes.
+    /// Armor, the same number [`Defender`] takes: for armor that is
+    /// rolled, the [`average`](crate::arms::ArmorRoll::average) of the
+    /// roll, since a forecast weighs what a fight costs on average and has
+    /// no roll to make.
     pub armor: i32,
     /// Speed as a percentage of normal. 0 reads as 1, as the turn loop
     /// reads it: an actor that is not to act at all is held by a status,

@@ -15,7 +15,7 @@
 
 use crate::app::UiApp;
 use atglyph_bevy::prelude::*;
-use atglyph_core::{Point, geometry};
+use atglyph_core::{DiceRoll, Point, geometry};
 use atglyph_render::Glyph;
 use atglyph_rules::Odds;
 use atglyph_rules::Relation;
@@ -81,7 +81,7 @@ pub struct InspectView {
     /// The percent an item under the cursor leaves of its wearer's attack
     /// speed while worn, its [`AttackSpeed`], as the bag says it.
     pub attack_speed: Option<u32>,
-    /// The flat [`Armor`] an item under the cursor lends while worn, or
+    /// The [`Armor`] an item under the cursor rolls while worn, or a flat
     /// nought.
     ///
     /// These are read for an [`Item`] alone, from the components
@@ -89,7 +89,7 @@ pub struct InspectView {
     /// floor says what the bag would say of it once carried. A monster's
     /// own are in the forecast instead, and a thing not yet known keeps
     /// them to itself, as it does in the bag.
-    pub armor: i32,
+    pub armor: DiceRoll,
     /// What the subject wields, each as a sentence names one, `an axe`:
     /// every worn thing it strikes or shoots with, a launcher with nothing
     /// to launch among them, in slot order and a thing in both hands once.
@@ -333,12 +333,13 @@ impl Duelists<'_, '_> {
         // is from here, which is why it is shown only while something
         // reaches.
         let (my_guard, their_guard) = (self.loadout.shield(me).map(|(_, s)| s), self.loadout.shield(them).map(|(_, s)| s));
-        let mut asker = Combatant::closing(mine, self.loadout.armor(me) - my_seems.armor, self.speeds.of(me), &my_resists, &my_arms, apart)
+        let mut asker = Combatant::closing(mine, self.loadout.armor(me).average() - my_seems.armor, self.speeds.of(me), &my_resists, &my_arms, apart)
             .hitting(my_odds.as_ref().map_or(100, Odds::percent))
             .guarding(my_guard);
-        let mut other = Combatant::closing(theirs, self.loadout.armor(them) - their_seems.armor, self.speeds.of(them), &their_resists, &their_arms, apart)
-            .hitting(their_odds.as_ref().map_or(100, Odds::percent))
-            .guarding(their_guard);
+        let mut other =
+            Combatant::closing(theirs, self.loadout.armor(them).average() - their_seems.armor, self.speeds.of(them), &their_resists, &their_arms, apart)
+                .hitting(their_odds.as_ref().map_or(100, Odds::percent))
+                .guarding(their_guard);
         // A worn attack speed slows the blow the forecast counts, as it
         // slows the one that lands.
         asker.blow_cost = Some(self.loadout.attack_cost(me, asker.blow_cost));
@@ -437,7 +438,7 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
     view.unknown = false;
     view.blow = None;
     view.shot = None;
-    view.armor = 0;
+    view.armor = DiceRoll::flat(0);
     view.wields.clear();
     view.wears.clear();
     view.shield = None;
@@ -489,7 +490,7 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
         let strike = |kind, dice, range| Strike { kind: duelists.registries.damage_kinds.name(kind).to_string(), dice, range, also: None };
         view.blow = melee.map(|m| strike(m.kind, m.dice, None));
         view.shot = ranged.map(|r| strike(r.kind, r.dice, Some(r.range)));
-        view.armor = armor.map_or(0, |a| a.0);
+        view.armor = armor.map(|a| a.0).unwrap_or_default();
         view.blocks = shield.map(|s| s.0);
         view.attack_speed = speed.map(|s| s.0);
     }
@@ -792,29 +793,29 @@ mod tests {
             item.id()
         };
         lay(&mut stage, 1, (Name::new("dagger"), None, Some(MeleeAttack::new(kind, atglyph_core::DiceRoll::new(2, 4))), None));
-        lay(&mut stage, -2, (Name::new("coat"), Some(Armor(2)), None, None));
+        lay(&mut stage, -2, (Name::new("coat"), Some(Armor(DiceRoll::new(1, 8))), None, None));
         lay(&mut stage, 3, (Name::new("sling"), None, None, Some(RangedAttack::new(kind, atglyph_core::DiceRoll::new(1, 6), 5))));
-        let ring = lay(&mut stage, -4, (Name::new("ring"), Some(Armor(1)), None, None));
+        let ring = lay(&mut stage, -4, (Name::new("ring"), Some(Armor::flat(1)), None, None));
         stage.app.world_mut().entity_mut(ring).insert(Unknown);
         lay(&mut stage, 5, (Name::new("pebble"), None, None, None));
         stage.tick();
         let numbers = |stage: &Stage| {
             let view = stage.app.world().resource::<InspectView>();
             let label = view.subject.as_ref().map(|r| r.label.clone()).unwrap_or_default();
-            (label, view.blow.as_ref().map(|s| s.dice), view.shot.as_ref().map(|s| (s.dice, s.range)), view.armor)
+            (label, view.blow.as_ref().map(|s| s.dice), view.shot.as_ref().map(|s| (s.dice, s.range)), view.armor.to_string())
         };
         let kind_name = stage.app.world().resource::<Registries>().damage_kinds.name(kind).to_string();
         stage.press(CursorKeys::default().look);
-        assert_eq!(numbers(&stage), ("dagger".into(), Some(atglyph_core::DiceRoll::new(2, 4)), None, 0), "a blade's blow");
+        assert_eq!(numbers(&stage), ("dagger".into(), Some(atglyph_core::DiceRoll::new(2, 4)), None, "0".into()), "a blade's blow");
         assert_eq!(stage.app.world().resource::<InspectView>().blow.as_ref().map(|s| s.kind.clone()), Some(kind_name), "in its kind's name");
         stage.press(CursorKeys::default().next);
-        assert_eq!(numbers(&stage), ("coat".into(), None, None, 2), "a coat's armor");
+        assert_eq!(numbers(&stage), ("coat".into(), None, None, "1d8".into()), "a coat's armor, as its dice");
         stage.press(CursorKeys::default().next);
-        assert_eq!(numbers(&stage), ("sling".into(), None, Some((atglyph_core::DiceRoll::new(1, 6), Some(5))), 0), "a sling's shot and its reach");
+        assert_eq!(numbers(&stage), ("sling".into(), None, Some((atglyph_core::DiceRoll::new(1, 6), Some(5))), "0".into()), "a sling's shot and its reach");
         stage.press(CursorKeys::default().next);
-        assert_eq!(numbers(&stage), ("ring".into(), None, None, 0), "a thing not yet known keeps its numbers to itself");
+        assert_eq!(numbers(&stage), ("ring".into(), None, None, "0".into()), "a thing not yet known keeps its numbers to itself");
         stage.press(CursorKeys::default().next);
-        assert_eq!(numbers(&stage), ("pebble".into(), None, None, 0), "and a thing with none has none");
+        assert_eq!(numbers(&stage), ("pebble".into(), None, None, "0".into()), "and a thing with none has none");
     }
 
     /// The ground is always something: the cursor names the tile it is
@@ -958,7 +959,7 @@ mod tests {
             let mut stage = stage();
             let weakling = stage.actor("a weakling", 'w', 1, 0);
             stage.app.world_mut().get_mut::<MeleeAttack>(stage.player).unwrap().dice.bonus = blow;
-            stage.app.world_mut().entity_mut(weakling).insert(Armor(armor));
+            stage.app.world_mut().entity_mut(weakling).insert(Armor::flat(armor));
             if seems {
                 stage.app.world_mut().entity_mut(stage.player).insert(Seems { blow, ..Default::default() });
                 stage.app.world_mut().entity_mut(weakling).insert(Seems { armor, ..Default::default() });
@@ -1015,8 +1016,8 @@ mod tests {
         let bow = w
             .spawn((Item, Name::new("bow"), Wearable(slot(1)), Dry, BenchedAttack::Ranged(RangedAttack::new(kind, atglyph_core::DiceRoll::new(1, 6), 8))))
             .id();
-        let greaves = w.spawn((Item, Name::new("iron greaves"), crate::narrate::MassNoun, Wearable(slot(2)), Armor(1))).id();
-        let cap = w.spawn((Item, Name::new("cap"), Wearable(slot(3)), Armor(1))).id();
+        let greaves = w.spawn((Item, Name::new("iron greaves"), crate::narrate::MassNoun, Wearable(slot(2)), Armor::flat(1))).id();
+        let cap = w.spawn((Item, Name::new("cap"), Wearable(slot(3)), Armor::flat(1))).id();
         let mut worn = atglyph_rules::Equipment::with_slot_count(4);
         for (thing, i) in [(axe, 0), (bow, 1), (greaves, 2), (cap, 3)] {
             worn.equip(thing, &slot(i)).unwrap();

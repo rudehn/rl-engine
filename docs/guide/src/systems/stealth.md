@@ -120,7 +120,7 @@ impl Goblins {
             ),
             (
                 Health::full(8),
-                Armor(0),
+                Armor::flat(0),
                 MeleeAttack::new(self.stab, DiceRoll::new(1, 4)),
                 Perception(10),
                 Mind(self.mind.clone()),

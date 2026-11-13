@@ -34,7 +34,7 @@
 use crate::app::EngineApp;
 use atglyph_core::{DiceRoll, Point, geometry};
 use atglyph_rules::ability::ParticleLook;
-use atglyph_rules::arms::Versatile;
+use atglyph_rules::arms::{ArmorRoll, Versatile};
 use atglyph_rules::damage::{DamageKindId, Defender, SubtractArmor};
 use atglyph_rules::parts::{Melee, Ranged};
 use atglyph_rules::{DamageStage, FactionId, Factions, Hit, Relation, Resistances, StatId, StatusId};
@@ -65,13 +65,23 @@ impl Health {
     }
 }
 
-/// Flat armor for the damage stages.
+/// Armor for the damage stages, as the dice it rolls.
 ///
-/// On an actor, its own hide; on an item, what wearing it adds. The two are
-/// summed by [`Loadout`] at the moment a blow lands, so a jerkin is an item
-/// with `Armor(1)` and nothing has to copy that onto whoever puts it on.
-#[derive(Component, Debug, Clone, Copy, Default)]
-pub struct Armor(pub i32);
+/// On an actor, its own hide; on an item, what wearing it adds. Each is a
+/// piece of the [`ArmorRoll`] [`Loadout`] gathers at the moment a blow
+/// lands and rolls for every hit, so a jerkin is an item with
+/// `Armor(DiceRoll::new(1, 3))` and nothing has to copy that onto whoever
+/// puts it on. Flat armor is [`Armor::flat`], dice with none, which rolls
+/// its own value and draws nothing.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Armor(pub DiceRoll);
+
+impl Armor {
+    /// Flat armor of `value`, which every hit meets whole.
+    pub const fn flat(value: i32) -> Self {
+        Self(DiceRoll::flat(value))
+    }
+}
 
 /// Resistances for the damage stages.
 #[derive(Component, Debug, Clone, Default, Deref, DerefMut)]
@@ -923,12 +933,14 @@ impl Loadout<'_, '_> {
         self.stats.get(who).map_or(0, |s| s.0.value(stat, &registries.stats))
     }
 
-    /// The flat armor a blow on `who` meets: its own, every worn item's,
-    /// and the armor stat.
-    pub fn armor(&self, who: Entity) -> i32 {
-        let own = self.own.get(who).ok().and_then(|(armor, ..)| armor).map_or(0, |a| a.0);
+    /// The armor a blow on `who` meets, as the pieces it is rolled from:
+    /// its own, every worn item's at its level, and the armor stat as a
+    /// flat piece. Rolled once for each hit that lands; a panel shows its
+    /// dice or its [`average`](ArmorRoll::average).
+    pub fn armor(&self, who: Entity) -> ArmorRoll {
+        let own = self.own.get(who).ok().and_then(|(armor, ..)| armor).map(|a| a.0);
         let worn = self.worn(who).filter_map(|(_, armor, ..)| armor).map(|a| a.0);
-        atglyph_rules::arms::armor_total(own, worn, self.stat(who, |r| r.armor))
+        ArmorRoll::of(own, worn, self.stat(who, |r| r.armor))
     }
 
     /// How quickly `who` attacks, in percent: every worn [`AttackSpeed`]
@@ -1623,22 +1635,29 @@ pub fn line_of_fire(map: &WorldMap, occupancy: &Occupancy, from: Point, to: Poin
 }
 
 /// Everything that decides how much of a hit lands: the stages, the kinds
-/// they read, what the target wears, and whether the place it stands in
-/// is peaceful.
+/// they read, what the target wears, the stream its armor is rolled on,
+/// and whether the place it stands in is peaceful.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Mitigation<'w, 's> {
     registries: Res<'w, Registries>,
     stages: Res<'w, DamageStages>,
     map: Res<'w, WorldMap>,
     loadout: Loadout<'w, 's>,
+    rng: ResMut<'w, CombatRng>,
 }
 
 impl Mitigation<'_, '_> {
     /// What of `hit` lands on `target`, standing on `map`: negative for a
     /// hit it absorbs, nothing that harms an `invulnerable` one, and
     /// nothing at all in a peaceful place.
-    fn lands(&self, hit: &Hit<Entity>, target: Entity, invulnerable: bool, map: MapId) -> i32 {
-        let defender = Defender { armor: self.loadout.armor(target), blocked: false };
+    ///
+    /// The target's armor is rolled here, once for this hit, so a blow and
+    /// the extra strike beside it each meet a roll of their own. Flat
+    /// armor draws nothing, so a game whose armor is all flat keeps the
+    /// stream it had.
+    fn lands(&mut self, hit: &Hit<Entity>, target: Entity, invulnerable: bool, map: MapId) -> i32 {
+        let armor = self.loadout.armor(target).roll(&mut self.rng.0);
+        let defender = Defender { armor, blocked: false };
         let resists = self.loadout.resistances(target);
         let stages: Vec<&dyn DamageStage<Entity>> = self.stages.0.iter().map(|s| s.as_ref() as &dyn DamageStage<Entity>).collect();
         let amount = atglyph_rules::resolve(hit, &defender, &resists, &self.registries.damage_kinds, &stages);
@@ -1649,7 +1668,8 @@ impl Mitigation<'_, '_> {
 /// Runs the damage stages and applies what is left to health.
 ///
 /// The armor and the resistances a blow meets are the target's
-/// [`Loadout`]: its own, what it wears, and the armor stat. An
+/// [`Loadout`]: its own, what it wears, and the armor stat, the armor
+/// rolled on [`CombatRng`] for each hit. An
 /// [`Invulnerable`] target keeps what it absorbs and nothing that harms it.
 ///
 /// A target standing in a [`peaceful`](crate::places::PlaceBuild::peaceful)
@@ -1665,7 +1685,7 @@ pub(crate) fn apply_damage(
     mut events: MessageReader<DamageEvent>,
     mut dealt: MessageWriter<DamageDealt>,
     mut deaths: MessageWriter<DeathEvent>,
-    mitigation: Mitigation,
+    mut mitigation: Mitigation,
     mut targets: Query<DefenderData>,
 ) {
     for ev in events.read() {
@@ -2191,7 +2211,7 @@ mod tests {
     }
 
     /// What `who` fights with, as a panel or a resolver would ask.
-    fn loadout(app: &mut App, who: Entity) -> (i32, Option<DiceRoll>, Vec<(DamageKindId, DiceRoll)>) {
+    fn loadout(app: &mut App, who: Entity) -> (atglyph_rules::arms::ArmorRoll, Option<DiceRoll>, Vec<(DamageKindId, DiceRoll)>) {
         let mut state: bevy::ecs::system::SystemState<Loadout> = bevy::ecs::system::SystemState::new(app.world_mut());
         let loadout = state.get(app.world()).expect("every input is optional");
         (loadout.armor(who), loadout.melee(who).map(|m| m.dice), loadout.strikes(who))
@@ -2210,12 +2230,12 @@ mod tests {
         assert!(!loadout.dry(plain));
     }
 
-    /// Armor is three layers summed at the blow: the defender's own hide,
-    /// the coat it wears, and the stat a status hardened. Nothing was
-    /// copied onto the defender to make that so, and the coat's share
-    /// leaves with the coat.
+    /// Armor is three layers rolled and added at the blow: the defender's
+    /// own hide and the coat it wears, each its own dice, and the stat a
+    /// status hardened, as a flat piece. Nothing was copied onto the
+    /// defender to make that so, and the coat's share leaves with the coat.
     #[test]
-    fn a_blow_meets_the_defenders_own_armor_its_gear_and_the_armor_stat_together() {
+    fn a_blow_meets_rolled_armor_from_hide_and_gear() {
         use atglyph_rules::stats::Op;
         use atglyph_rules::{EquipShape, Equipment, SlotId, StatDef, StatusDef};
         let mut app = headless_app();
@@ -2224,7 +2244,7 @@ mod tests {
         let sides = crate::testing::two_sides(&mut app);
         let stats = Registry::from_defs(vec![StatDef::new("armor", 0)]).unwrap();
         let armor_stat = stats.expect("armor");
-        let statuses = Registry::from_defs(vec![StatusDef::new("hardened").modifies(armor_stat, Op::Add(3))]).unwrap();
+        let statuses = Registry::from_defs(vec![StatusDef::new("hardened").modifies(armor_stat, Op::Add(1))]).unwrap();
         let hardened = statuses.expect("hardened");
         {
             let mut registries = app.world_mut().resource_mut::<Registries>();
@@ -2246,7 +2266,7 @@ mod tests {
             ))
             .id();
         let slot = SlotId::from_raw(0);
-        let coat = app.world_mut().spawn((crate::items::Item, Armor(2), crate::items::Wearable(EquipShape::in_slot(slot)))).id();
+        let coat = app.world_mut().spawn((crate::items::Item, Armor(DiceRoll::new(2, 1)), crate::items::Wearable(EquipShape::in_slot(slot)))).id();
         let mut worn = Equipment::with_slot_count(1);
         worn.equip(coat, &EquipShape::in_slot(slot)).unwrap();
         let target = app
@@ -2256,7 +2276,7 @@ mod tests {
                 Blocks,
                 Position(start.offset(1, 0)),
                 Health::full(50),
-                Armor(1),
+                Armor(DiceRoll::new(1, 1)),
                 Faction(sides.theirs),
                 crate::items::Inventory { items: vec![coat] },
                 crate::items::Equipped(worn),
@@ -2267,17 +2287,33 @@ mod tests {
         app.update();
         app.world_mut().write_message(crate::status::ApplyStatus { target, status: hardened, turns: 9, by: None, held_by: None });
         app.update();
-        assert_eq!(loadout(&mut app, target).0, 1 + 2 + 3, "hide, coat and status");
+        let pieces = vec![DiceRoll::new(1, 1), DiceRoll::new(2, 1), DiceRoll::flat(1)];
+        assert_eq!(loadout(&mut app, target).0.pieces, pieces, "hide, coat and status, each a piece");
 
         app.world_mut().write_message(Intent::new(player, Attack(target)));
         app.update();
-        assert_eq!(app.world().get::<Health>(target).unwrap().current, 50 - (10 - 6), "ten less six armor");
-        assert_eq!(app.world().get::<Armor>(target).map(|a| a.0), Some(1), "and its own hide is still all it carries");
+        assert_eq!(app.world().get::<Health>(target).unwrap().current, 50 - 6, "ten less the four the armor rolled");
+        assert_eq!(app.world().get::<Armor>(target).map(|a| a.0), Some(DiceRoll::new(1, 1)), "and its own hide is still all it carries");
 
         app.world_mut().get_mut::<crate::items::Equipped>(target).unwrap().unequip(coat);
         app.world_mut().write_message(Intent::new(player, Attack(target)));
         app.update();
-        assert_eq!(app.world().get::<Health>(target).unwrap().current, 46 - (10 - 4), "the coat's share left with the coat");
+        assert_eq!(app.world().get::<Health>(target).unwrap().current, 44 - (10 - 2), "the coat's share left with the coat");
+    }
+
+    /// A blow and the extra strike beside it are two hits, and armor is
+    /// rolled for each: armor that always rolls five stops a five and a
+    /// five, each dealt as nothing, rather than one roll spent on both.
+    #[test]
+    fn each_strike_of_a_blow_meets_its_own_armor_roll() {
+        let (mut app, _, player, target) = duel(1, false, |kind| (MeleeAttack::new(kind, DiceRoll::flat(5)), BonusDamage(vec![(kind, DiceRoll::flat(5))])));
+        app.world_mut().entity_mut(target).insert(Armor(DiceRoll { num: 1, sides: 1, bonus: 4 }));
+        app.world_mut().resource_mut::<Messages<DamageDealt>>().clear();
+        app.world_mut().write_message(Intent::new(player, Attack(target)));
+        app.update();
+        let dealt: Vec<i32> = app.world_mut().resource_mut::<Messages<DamageDealt>>().drain().filter(|d| d.target == target).map(|d| d.dealt).collect();
+        assert_eq!(dealt, vec![0, 0], "both strikes stopped whole");
+        assert_eq!(hp(&app, target), 20, "and nothing lost");
     }
 
     /// A worn blade is swung in place of the fist, a worn pistol fired, and
@@ -2373,7 +2409,7 @@ mod tests {
         let (right, left) = (SlotId::from_raw(0), SlotId::from_raw(1));
         let blow = MeleeAttack::new(sides.kind, DiceRoll::new(1, 8)).versatile(Versatile { roll: DiceRoll::new(1, 10), while_free: left });
         let blade = app.world_mut().spawn((crate::items::Item, blow, crate::items::Wearable(EquipShape::in_slot(right)))).id();
-        let buckler = app.world_mut().spawn((crate::items::Item, Armor(1), crate::items::Wearable(EquipShape::in_slot(left)))).id();
+        let buckler = app.world_mut().spawn((crate::items::Item, Armor::flat(1), crate::items::Wearable(EquipShape::in_slot(left)))).id();
         let mut worn = Equipment::with_slot_count(2);
         worn.equip(blade, &EquipShape::in_slot(right)).unwrap();
         let player = app
@@ -2448,7 +2484,7 @@ mod tests {
         if adds {
             app.world_mut().entity_mut(player).insert(AddsOwnBlow);
         }
-        app.world_mut().entity_mut(target).insert(Armor(armor));
+        app.world_mut().entity_mut(target).insert(Armor::flat(armor));
         app.world_mut().write_message(Intent::new(player, Attack(target)));
         app.update();
         20 - hp(&app, target)

@@ -1,11 +1,16 @@
-//! What an actor strikes with and what a blow is worth, as plain values.
+//! What an actor strikes with, what a blow is worth and the armor it meets,
+//! as plain values.
 //!
 //! The Bevy layer gathers the weapons, the armor and the distance from the
 //! world; the choices live here so they are tested without an `App`, and so
 //! the three places that need the melee-or-ranged choice (the resolver, the
 //! hit odds and the forecast) cannot drift apart.
 
+use std::collections::BTreeMap;
+use std::fmt;
+
 use atglyph_core::DiceRoll;
+use rand::Rng;
 
 use crate::equip::SlotId;
 
@@ -83,13 +88,106 @@ pub fn own_blow_added(adds: bool, worn: bool, own: Option<DiceRoll>) -> Option<D
     own.filter(|_| adds && worn)
 }
 
-/// The flat armor a blow meets: the actor's `own`, every `worn` item's and
-/// the armor `stat`, summed.
+/// The armor a blow meets, as the pieces it is rolled from: the actor's
+/// own hide, every worn piece at its level, and the armor stat as a flat
+/// piece, each rolled for every hit and the rolls added.
 ///
-/// A sum and not a cap, so a coat's share leaves with the coat and nothing
-/// was copied onto the wearer to make it so.
-pub fn armor_total(own: i32, worn: impl IntoIterator<Item = i32>, stat: i32) -> i32 {
-    own + worn.into_iter().sum::<i32>() + stat
+/// Pieces rather than one total, so a coat's share leaves with the coat
+/// and nothing was copied onto the wearer to make it so, and rolled per
+/// hit after Sil, so armor is a spread a blow may get through rather than a
+/// floor a light weapon never passes. Flat armor is a piece with no dice,
+/// [`DiceRoll::flat`], which rolls its own value and draws nothing, so a
+/// game whose armor is all flat plays and draws exactly as it did before
+/// armor was rolled.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ArmorRoll {
+    /// Every piece, in the order they are rolled: the hide, the worn pieces
+    /// in slot order, then the stat.
+    pub pieces: Vec<DiceRoll>,
+}
+
+impl ArmorRoll {
+    /// The armor of an actor with `own` hide, `worn` pieces and an armor
+    /// `stat`: the hide when it has one, every worn piece, and the stat as
+    /// a flat piece unless it is nought.
+    pub fn of(own: Option<DiceRoll>, worn: impl IntoIterator<Item = DiceRoll>, stat: i32) -> Self {
+        let stat = (stat != 0).then_some(DiceRoll::flat(stat));
+        Self { pieces: own.into_iter().chain(worn).chain(stat).collect() }
+    }
+
+    /// Every piece rolled on `rng` and added. A piece with no dice draws
+    /// nothing, as [`DiceRoll::roll`] promises.
+    pub fn roll(&self, rng: &mut impl Rng) -> i32 {
+        self.pieces.iter().map(|piece| piece.roll(rng)).sum()
+    }
+
+    /// What it rolls on average, every piece's mean added and rounded half
+    /// up, for a figure a panel shows and a forecast reckons with.
+    ///
+    /// Counted in halves, so a mean of 2.5 is exact and the rounding is the
+    /// one step.
+    pub fn average(&self) -> i32 {
+        let halves: i64 = self
+            .pieces
+            .iter()
+            .map(|&p| {
+                let (num, sides) = dice(p);
+                i64::from(num) * (i64::from(sides) + 1) + 2 * i64::from(p.bonus)
+            })
+            .sum();
+        (halves + 1).div_euclid(2).try_into().unwrap_or(if halves < 0 { i32::MIN } else { i32::MAX })
+    }
+
+    /// Whether it can never stop anything: no dice, and a flat total of
+    /// nought.
+    pub fn is_none(&self) -> bool {
+        self.is_flat() && self.flat() == 0
+    }
+
+    /// Whether it rolls no dice, so it always comes to the same number and
+    /// a panel may say that number without calling it an average.
+    pub fn is_flat(&self) -> bool {
+        self.pieces.iter().all(|&p| dice(p).0 == 0)
+    }
+
+    /// Every piece's flat part added.
+    fn flat(&self) -> i32 {
+        self.pieces.iter().map(|p| p.bonus).sum()
+    }
+}
+
+/// The pieces joined by `+` as dice notation, dice of one size merged and
+/// the biggest first, then the flat total: `1d4`, `1d4` and `1d8` with a
+/// flat one is `1d8+2d4+1`. Flat armor reads as its number, `7`, as it did
+/// before armor was rolled, and armor of no pieces as `0`.
+impl fmt::Display for ArmorRoll {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Faces to the dice of that size, a `BTreeMap` so the order is the
+        // faces' and not a hash's.
+        let mut sizes: BTreeMap<u32, u32> = BTreeMap::new();
+        for &piece in &self.pieces {
+            let (num, sides) = dice(piece);
+            if num > 0 {
+                *sizes.entry(sides).or_default() += num;
+            }
+        }
+        let flat = self.flat();
+        if sizes.is_empty() {
+            return write!(f, "{flat}");
+        }
+        let said = sizes.iter().rev().map(|(sides, num)| format!("{num}d{sides}")).collect::<Vec<_>>().join("+");
+        match flat.cmp(&0) {
+            std::cmp::Ordering::Greater => write!(f, "{said}+{flat}"),
+            std::cmp::Ordering::Less => write!(f, "{said}{flat}"),
+            std::cmp::Ordering::Equal => f.write_str(&said),
+        }
+    }
+}
+
+/// The dice of `piece`, its count and its faces, `(0, 0)` for one with no
+/// dice, as [`DiceRoll`] reads a count or faces of nought as flat.
+fn dice(piece: DiceRoll) -> (u32, u32) {
+    if piece.num == 0 || piece.sides == 0 { (0, 0) } else { (piece.num, piece.sides) }
 }
 
 /// How much of a heal reaches its target, in percent: a hundred and the
@@ -161,11 +259,76 @@ mod tests {
         assert_eq!(versatile_roll(DiceRoll::new(1, 8), Some(&v), |slot| slot != left), DiceRoll::new(1, 8), "the slot it names is the one asked after");
     }
 
+    /// Every piece is rolled and the rolls added, a flat stat among them;
+    /// the average is each piece's mean added, rounded half up; and the
+    /// roll is said as its dice, those of one size merged and the biggest
+    /// first, with the flat total last.
     #[test]
-    fn armor_is_the_hide_the_coats_and_the_stat_added_and_a_coat_taken_off_takes_its_share() {
-        assert_eq!(armor_total(1, [2], 3), 6);
-        assert_eq!(armor_total(1, [], 3), 4);
-        assert_eq!(armor_total(0, [2, 5], 0), 7);
+    fn an_armor_roll_adds_every_piece_and_a_flat_stat() {
+        use rand::SeedableRng;
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let rolled = ArmorRoll { pieces: vec![DiceRoll::new(1, 1), DiceRoll::new(2, 1), DiceRoll::flat(3)] };
+        assert_eq!(rolled.roll(&mut rng), 6, "one, two and the flat three");
+        assert_eq!(ArmorRoll { pieces: vec![DiceRoll::new(1, 8), DiceRoll::new(1, 4)] }.average(), 7, "four and a half and two and a half");
+        let said = ArmorRoll { pieces: vec![DiceRoll::new(1, 4), DiceRoll::new(1, 4), DiceRoll::new(1, 8), DiceRoll::flat(1)] };
+        assert_eq!(said.to_string(), "1d8+2d4+1");
+    }
+
+    /// The pieces are the hide, each worn piece and the stat, so a coat
+    /// taken off takes its share and nothing was copied onto the wearer.
+    #[test]
+    fn an_armor_roll_is_the_hide_the_coats_and_the_stat_and_a_coat_taken_off_takes_its_share() {
+        let coat = DiceRoll::new(1, 4);
+        let worn = ArmorRoll::of(Some(DiceRoll::flat(1)), [coat], 3);
+        assert_eq!(worn.pieces, vec![DiceRoll::flat(1), coat, DiceRoll::flat(3)]);
+        let bare = ArmorRoll::of(Some(DiceRoll::flat(1)), [], 3);
+        assert_eq!(bare.pieces, vec![DiceRoll::flat(1), DiceRoll::flat(3)], "the coat's share left with the coat");
+        assert_eq!(ArmorRoll::of(None, [], 0).pieces, vec![], "no hide and no stat is no piece");
+    }
+
+    /// Flat armor rolls its own value and draws nothing, so a game whose
+    /// armor is all flat keeps the stream it had before armor was rolled.
+    #[test]
+    fn a_flat_armor_roll_draws_no_randomness() {
+        use rand::{Rng, SeedableRng};
+        let (mut a, mut b) = (rand::rngs::StdRng::seed_from_u64(7), rand::rngs::StdRng::seed_from_u64(7));
+        let flat = ArmorRoll::of(Some(DiceRoll::flat(2)), [DiceRoll::flat(3)], 1);
+        assert_eq!(flat.roll(&mut a), 6);
+        assert_eq!(a.random::<u64>(), b.random::<u64>(), "the stream is where it was");
+        assert!(flat.is_flat() && !ArmorRoll::of(None, [DiceRoll::new(1, 4)], 0).is_flat(), "flat only while it has no dice");
+    }
+
+    /// Armor of no pieces, or of flat pieces that come to nought, is none;
+    /// a die is armor even with a bonus that takes its mean to nought.
+    #[test]
+    fn armor_with_no_dice_and_a_flat_total_of_nought_is_none() {
+        assert!(ArmorRoll::default().is_none());
+        assert!(ArmorRoll { pieces: vec![DiceRoll::flat(2), DiceRoll::flat(-2)] }.is_none());
+        assert!(!ArmorRoll { pieces: vec![DiceRoll::flat(1)] }.is_none());
+        assert!(!ArmorRoll { pieces: vec![DiceRoll { num: 1, sides: 1, bonus: -1 }] }.is_none());
+    }
+
+    /// Flat armor is said as its number, as it always was, a negative total
+    /// with its sign, and armor of no pieces as nought; a piece's own
+    /// bonus joins the flat total.
+    #[test]
+    fn an_armor_roll_is_said_as_dice_then_its_flat_total() {
+        let said = |pieces: Vec<DiceRoll>| ArmorRoll { pieces }.to_string();
+        assert_eq!(said(vec![DiceRoll::flat(7)]), "7");
+        assert_eq!(said(vec![]), "0");
+        assert_eq!(said(vec![DiceRoll { num: 1, sides: 6, bonus: 2 }, DiceRoll::flat(-3)]), "1d6-1");
+        assert_eq!(said(vec![DiceRoll { num: 1, sides: 6, bonus: 2 }, DiceRoll::flat(-2)]), "1d6");
+        assert_eq!(said(vec![DiceRoll::new(1, 3), DiceRoll::new(2, 10), DiceRoll::new(1, 3)]), "2d10+2d3");
+    }
+
+    /// The average rounds a half up, so `1d4` is three, and a half below
+    /// nought up too, so `1d4-6` is minus three.
+    #[test]
+    fn an_armor_average_rounds_a_half_up() {
+        assert_eq!(ArmorRoll { pieces: vec![DiceRoll::new(1, 4)] }.average(), 3);
+        assert_eq!(ArmorRoll { pieces: vec![DiceRoll { num: 1, sides: 4, bonus: -6 }] }.average(), -3);
+        assert_eq!(ArmorRoll { pieces: vec![DiceRoll::flat(5)] }.average(), 5);
+        assert_eq!(ArmorRoll::default().average(), 0);
     }
 
     #[test]

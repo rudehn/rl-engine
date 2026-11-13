@@ -1768,7 +1768,7 @@ mod tests {
                 Viewshed::new(8),
                 Health::full(30),
                 Faction(us),
-                Armor(1),
+                Armor::flat(1),
                 MeleeAttack::new(blunt, DiceRoll::flat(50)),
             ))
             .id();

@@ -121,8 +121,11 @@ pub struct ItemParts {
     pub triggers: Triggers,
     /// What a use, a landing or a shot costs it.
     pub charges: Option<Charges>,
-    /// Flat armor while worn, at level nought.
-    pub armor: i32,
+    /// The armor it rolls while worn, at level nought; flat armor is
+    /// [`DiceRoll::flat`]. A game's own definition reads it with
+    /// [`flat_or_dice`](atglyph_core::dice::flat_or_dice), so a file
+    /// written with integers still loads.
+    pub armor: DiceRoll,
     /// Percent removed per damage kind, while worn.
     pub resists: Resistances,
     /// Added to its wearer's stats while worn, whatever its level.
@@ -277,9 +280,10 @@ impl ItemParts {
         self.level.as_ref().and_then(amount).unwrap_or(0) * level
     }
 
-    /// Its armor at `level`.
-    pub fn armor_at(&self, level: i32) -> i32 {
-        self.armor + self.per(level, |l| l.armor)
+    /// Its armor at `level`: its own dice, each level's armor added to
+    /// their flat part.
+    pub fn armor_at(&self, level: i32) -> DiceRoll {
+        DiceRoll { bonus: self.armor.bonus + self.per(level, |l| l.armor), ..self.armor }
     }
 
     /// Its blow, its shot, its throw and its launch at `level`, each
@@ -425,7 +429,7 @@ pub fn insert_parts(e: &mut EntityCommands, parts: &Arc<ItemParts>, level: i32) 
         }
     }
     let armor = parts.armor_at(level);
-    if armor != 0 {
+    if armor != DiceRoll::flat(0) {
         e.insert(Armor(armor));
     }
     parts.attacks_at(level).insert(e);
@@ -483,7 +487,7 @@ pub fn level_up(world: &mut World, item: Entity, by: i32) -> Option<i32> {
         e.insert(Launcher::from_part(&launch));
     }
     match parts.armor_at(level) {
-        0 => e.remove::<Armor>(),
+        armor if armor == DiceRoll::flat(0) => e.remove::<Armor>(),
         armor => e.insert(Armor(armor)),
     };
     let gives = parts.bestows_at(level);
@@ -528,7 +532,8 @@ pub fn level_up(world: &mut World, item: Entity, by: i32) -> Option<i32> {
 /// engine chose: no health is nothing to strike down, no notice is a mind
 /// that never notices anyone trying not to be seen, no remains is a death
 /// that leaves nothing. A number written is inserted as written, nought
-/// included, so a game that writes `armor: Some(0)` gets an `Armor(0)`.
+/// included, so a game that writes `armor: Some(DiceRoll::flat(0))` gets
+/// an `Armor::flat(0)`.
 /// What a game wants on every kind unless a kind says otherwise is its own
 /// default, written once as another `ActorParts` and laid under each with
 /// [`over`](Self::over).
@@ -540,8 +545,11 @@ pub struct ActorParts<I: Send + Sync + 'static> {
     /// Its health, full; absent, it has no [`Health`] and nothing strikes
     /// it down.
     pub hp: Option<i32>,
-    /// Flat armor.
-    pub armor: Option<i32>,
+    /// The armor its hide rolls; flat armor is [`DiceRoll::flat`]. A
+    /// game's own definition reads it with
+    /// [`flat_or_dice`](atglyph_core::dice::flat_or_dice), so a file
+    /// written with integers still loads.
+    pub armor: Option<DiceRoll>,
     /// Its side, which the faction matrix reads.
     pub faction: Option<FactionId>,
     /// Percent of normal speed; absent, the hundred every [`Actor`](crate::components::Actor) is
@@ -929,7 +937,7 @@ mod tests {
         Arc::new(ItemParts {
             attacks: Attacks { melee: Some(melee), throw: Some(throw), ..Attacks::default() },
             charges: Some(Charges { charges: 1, when_empty: atglyph_rules::WhenEmpty::Kept, recharge: Some(400), while_worn: false }),
-            armor: 1,
+            armor: DiceRoll::flat(1),
             level: Some(level),
             ..ItemParts::default()
         })
@@ -960,7 +968,7 @@ mod tests {
         (
             world.get::<ItemLevel>(e).map(|l| l.0),
             blow.map_or(0, |b| b.dice.bonus),
-            world.get::<Armor>(e).map_or(0, |a| a.0),
+            world.get::<Armor>(e).map_or(0, |a| a.0.bonus),
             world.get::<Throwable>(e).and_then(|t| t.strike).map(|(_, roll)| roll.bonus),
             world.get::<Consumable>(e).map_or(0, |c| c.max),
             world.get::<Bestows>(e).map(|b| b.0.clone()).unwrap_or_default(),
@@ -978,6 +986,38 @@ mod tests {
         assert_eq!(read(&world, plain), (Some(0), 0, 1, Some(0), 1, vec![]), "a stat at nought is no stat");
         let (below, at) = spawned(&mut world, &blade(), -9);
         assert_eq!((at, read(&world, below).1), (-2, -2), "held at the lowest the line allows");
+    }
+
+    /// A game's own definition reads its armor with `flat_or_dice`, so a
+    /// file written with integers loads as flat armor and one written with
+    /// dice as dice, for an item and for an actor's hide alike; a level adds
+    /// its armor to the piece's bonus.
+    #[test]
+    fn a_flat_integer_or_dice_reads_as_armor() {
+        #[derive(serde::Deserialize)]
+        struct Def {
+            #[serde(deserialize_with = "atglyph_core::dice::flat_or_dice")]
+            armor: DiceRoll,
+            #[serde(default, deserialize_with = "atglyph_core::dice::flat_or_dice")]
+            hide: Option<DiceRoll>,
+        }
+        let mut world = World::new();
+        let level = Level { armor: Some(1), max: Some(5), ..Level::default() };
+        for (text, worn, at_two, hide) in [
+            ("(armor: 2, hide: 1)", DiceRoll::flat(2), DiceRoll::flat(4), DiceRoll::flat(1)),
+            (r#"(armor: "1d6", hide: "2d4")"#, DiceRoll::new(1, 6), DiceRoll { num: 1, sides: 6, bonus: 2 }, DiceRoll::new(2, 4)),
+        ] {
+            let def: Def = ron::from_str(text).unwrap_or_else(|e| panic!("{text} loads: {e}"));
+            let parts = Arc::new(ItemParts { armor: def.armor, ..ItemParts::default() });
+            let (plain, _) = spawned(&mut world, &parts, 0);
+            assert_eq!(world.get::<Armor>(plain).map(|a| a.0), Some(worn), "{text}: the piece as written");
+            let levelled = Arc::new(ItemParts { armor: def.armor, level: Some(level.clone()), ..ItemParts::default() });
+            let (two, _) = spawned(&mut world, &levelled, 2);
+            assert_eq!(world.get::<Armor>(two).map(|a| a.0), Some(at_two), "{text}: two levels on its bonus");
+            let actor = ActorParts::<()> { armor: def.hide, ..ActorParts::default() };
+            let (world, e, _) = actor_components(&actor, &Registries::default());
+            assert_eq!(world.get::<Armor>(e).map(|a| a.0), Some(hide), "{text}: the hide as written");
+        }
     }
 
     /// A level's damage is on a versatile blow's bigger roll as on its own,
@@ -1160,7 +1200,7 @@ mod tests {
         let registries = Registries { statuses, ..Registries::default() };
         let parts: ActorParts<()> = ActorParts {
             hp: Some(9),
-            armor: Some(0),
+            armor: Some(DiceRoll::flat(0)),
             notice: Some(NoticeStats::default()),
             statuses: vec![registries.statuses.expect("regenerating")],
             leaves_remains: Some(true),
@@ -1168,7 +1208,7 @@ mod tests {
         };
         let (world, e, names) = actor_components(&parts, &registries);
         assert!(names.iter().any(|n| n == "LeavesRemains") && names.iter().any(|n| n == "Notice"), "{names:?}");
-        assert_eq!(world.get::<Armor>(e).map(|a| a.0), Some(0), "a nought written is a nought inserted");
+        assert_eq!(world.get::<Armor>(e).map(|a| a.0), Some(DiceRoll::flat(0)), "a nought written is a nought inserted");
         assert_eq!(world.get::<Health>(e).map(|h| (h.current, h.max)), Some((9, 9)));
         let held = &world.get::<ActiveStatuses>(e).expect("what it holds").0;
         assert!(held.has(registries.statuses.expect("regenerating")), "held from its first turn");

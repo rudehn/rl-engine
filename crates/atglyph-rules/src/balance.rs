@@ -20,7 +20,8 @@ use crate::content::BandedTable;
 pub trait ThreatSubject {
     /// Hit points.
     fn hp(&self) -> i32;
-    /// Flat damage removed from each hit taken.
+    /// Damage removed from each hit taken: for armor that is rolled, the
+    /// [`average`](crate::arms::ArmorRoll::average) of the roll.
     fn armor(&self) -> i32;
     /// Average damage of one attack.
     fn damage_per_hit(&self) -> f32;

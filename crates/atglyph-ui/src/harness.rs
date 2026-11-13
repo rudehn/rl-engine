@@ -50,7 +50,7 @@ impl Stage {
                 (Actor, Player, Blocks, Position(at), Viewshed::new(10), RevealsMap),
                 (
                     Health::full(30),
-                    Armor(0),
+                    Armor::flat(0),
                     Faction(ours),
                     MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 6)),
                     Name::new("you"),
@@ -83,7 +83,7 @@ impl Stage {
                 Blocks,
                 Position(at),
                 Health::full(10),
-                Armor(0),
+                Armor::flat(0),
                 Faction(theirs),
                 MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 4)),
                 Name::new(name.to_string()),

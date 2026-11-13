@@ -318,7 +318,8 @@ pub struct Level {
     /// The highest level it may be at; absent, no ceiling.
     #[serde(default)]
     pub max: Option<i32>,
-    /// Armor a level adds.
+    /// Armor a level adds, to the flat part of the thing's armor roll, so
+    /// a coat of `1d8` two levels up rolls `1d8+2`.
     #[serde(default)]
     pub armor: Option<i32>,
     /// Added a level to every damage roll it makes: its blow, its shot and

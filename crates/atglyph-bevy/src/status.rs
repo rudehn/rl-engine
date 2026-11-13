@@ -865,7 +865,7 @@ mod tests {
                 Viewshed::new(6),
                 RevealsMap,
                 Health::full(30),
-                Armor(0),
+                Armor::flat(0),
                 // No `ActiveStatuses` and no `StatBlock`: the plugin gives every
                 // actor both, and the statuses below must still land.
             ))
@@ -1003,8 +1003,10 @@ mod tests {
         app.insert_resource(CombatRules::new());
         app.insert_resource(crate::seed::Seed(RunSeed(5)));
         app.insert_resource(Registries { factions: facs, statuses: defs, ..Default::default() });
-        let player =
-            app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, Health { current: 21, max: 30 }, Armor(50))).id();
+        let player = app
+            .world_mut()
+            .spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, Health { current: 21, max: 30 }, Armor::flat(50)))
+            .id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
         app.update();

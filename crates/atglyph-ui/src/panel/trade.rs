@@ -503,6 +503,7 @@ mod tests {
     use super::*;
     use crate::harness::Stage;
     use atglyph_bevy::testing::TEST_SEED;
+    use atglyph_core::DiceRoll;
     use atglyph_rules::{Registry, TagDef};
 
     /// A trader beside the player with two files worth 10, buying tools at
@@ -674,8 +675,8 @@ mod tests {
         let glyph = atglyph_render::Glyph::new('[', Color::WHITE);
         let shape = atglyph_rules::EquipShape::in_slot(head);
         let w = stage.app.world_mut();
-        let helm = w.spawn((Item, Name::new("helm"), glyph, Tagged(vec![armor]), Wearable(shape.clone()), Armor(2), Worth(20))).id();
-        let cap = w.spawn((Item, Name::new("cap"), glyph, Tagged(vec![armor]), Wearable(shape.clone()), Armor(1), Worth(4))).id();
+        let helm = w.spawn((Item, Name::new("helm"), glyph, Tagged(vec![armor]), Wearable(shape.clone()), Armor(DiceRoll::new(1, 8)), Worth(20))).id();
+        let cap = w.spawn((Item, Name::new("cap"), glyph, Tagged(vec![armor]), Wearable(shape.clone()), Armor(DiceRoll::new(1, 3)), Worth(4))).id();
         let at = stage.at.offset(1, 0);
         let trader = w.spawn((Actor, Name::new("Odda"), Position(at), Inventory { items: vec![helm] }, Trader { buys: vec![armor], pays_pct: 50 })).id();
         let mut worn = Equipped(atglyph_rules::Equipment::with_slot_count(1));
@@ -702,7 +703,7 @@ mod tests {
         );
         assert_eq!(
             shown[1..],
-            ["armor +2".to_string(), "goes on the head".into(), "replaces: cap".into(), "  armor 1 -> 2 (+1)".into()],
+            ["armor 1d8".to_string(), "goes on the head".into(), "replaces: cap".into(), "  armor 1d3 -> 1d8 (+2.5 avg)".into()],
             "the pane as tall as the longest description on the screen, and no taller:\n{text}"
         );
 
@@ -710,7 +711,7 @@ mod tests {
         let rows = stage.rows();
         let pane = pane(&rows);
         assert!(pane[0].contains(" cap "), "{}", rows.join("\n"));
-        assert_eq!(pane[1..3], ["armor +1".to_string(), "worn on the head".to_string()], "{}", rows.join("\n"));
+        assert_eq!(pane[1..3], ["armor 1d3".to_string(), "worn on the head".to_string()], "{}", rows.join("\n"));
         assert_eq!(pane.len(), 5, "the pane keeps its height across the sides:\n{}", rows.join("\n"));
 
         // A game annotates what the pane describes, as it annotates a bag's

@@ -175,7 +175,7 @@ pub(crate) fn draw_sheet(
     if let Some((hp, max)) = view.health {
         vitals.push(format!("health {hp}/{max}"));
     }
-    if let Some(armor) = view.armor {
+    if let Some(armor) = &view.armor {
         vitals.push(format!("armor {armor}"));
     }
     if let Some(speed) = view.speed {
@@ -325,6 +325,19 @@ mod tests {
 
         stage.press(KeyCode::Escape);
         assert!(!stage.app.world().resource::<Modals>().any_open());
+    }
+
+    /// Armor with dice in it is said on the sheet as the dice it rolls, the
+    /// hide's and the gear's together, where the rail has only room for
+    /// its average.
+    #[test]
+    fn the_sheet_says_rolled_armor_as_its_dice() {
+        let mut stage = stage();
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Armor(atglyph_core::DiceRoll { num: 2, sides: 4, bonus: 1 }));
+        stage.tick();
+        stage.press(KeyCode::KeyC);
+        assert!(stage.rows()[1].contains("armor 2d4+1   speed"), "{:?}", stage.rows()[1]);
     }
 
     /// The sheet closes on the cursors' close key, as every other screen
