@@ -123,17 +123,27 @@ pub struct Hit<A: Copy> {
     /// The status whose tick this is, when it is one, so a narrator can
     /// say what hurt rather than that something did.
     pub status: Option<StatusId>,
+    /// The share of the defender's armor roll this hit ignores, in
+    /// percent: 0, the default, ignores none, and 100 or more ignores
+    /// all. Only [`SubtractArmor`] reads it.
+    pub penetration: u32,
 }
 
 impl<A: Copy> Hit<A> {
     /// A hit by `attacker` who also gets credit.
     pub fn by(attacker: A, kind: DamageKindId, amount: i32) -> Self {
-        Self { attacker: Some(attacker), credit: Some(attacker), kind, amount, critical: false, status: None }
+        Self { attacker: Some(attacker), credit: Some(attacker), kind, amount, critical: false, status: None, penetration: 0 }
+    }
+
+    /// The same hit ignoring `pct` percent of the armor it meets.
+    pub fn piercing(mut self, pct: u32) -> Self {
+        self.penetration = pct;
+        self
     }
 
     /// Damage with no attacker to trigger riders, crediting `credit`.
     pub fn from_source(credit: Option<A>, kind: DamageKindId, amount: i32) -> Self {
-        Self { attacker: None, credit, kind, amount, critical: false, status: None }
+        Self { attacker: None, credit, kind, amount, critical: false, status: None, penetration: 0 }
     }
 
     /// One tick of `status`, crediting whoever applied it.
@@ -220,7 +230,20 @@ impl<A: Copy> DamageStage<A> for TieredResistance {
     }
 }
 
-/// Subtracts the defender's armor from armored kinds, never below zero.
+/// The part of `armor` that still stands in the way of a hit with
+/// `penetration` percent: the armor less its ignored share, rounded down
+/// from the share so a sliver of penetration never costs the armor more
+/// than it should.
+fn held_off(armor: i32, penetration: u32) -> i32 {
+    if armor <= 0 {
+        return armor;
+    }
+    let ignored = (i64::from(armor) * i64::from(penetration.min(100)) / 100) as i32;
+    armor - ignored
+}
+
+/// Subtracts the defender's armor from armored kinds, never below zero,
+/// less the share the hit's [`penetration`](Hit::penetration) ignores.
 pub struct SubtractArmor;
 
 impl<A: Copy> DamageStage<A> for SubtractArmor {
@@ -228,7 +251,7 @@ impl<A: Copy> DamageStage<A> for SubtractArmor {
         if amount <= 0 || !kinds.get(hit.kind).armored {
             return amount;
         }
-        (amount - defender.armor).max(0)
+        (amount - held_off(defender.armor, hit.penetration)).max(0)
     }
 }
 
@@ -432,5 +455,19 @@ mod tests {
         assert_eq!(mitigate(-3, true, false), -3);
         assert_eq!(mitigate(7, false, true), 0);
         assert_eq!(mitigate(-3, false, true), 0);
+    }
+
+    /// Penetration ignores its share of the armor roll: armor 8 at half
+    /// takes 4 off a hit of 10, all of it takes none, and none takes 8.
+    #[test]
+    fn penetration_ignores_its_share_of_the_armor_roll() {
+        let k = kinds();
+        let kinetic = k.expect("kinetic");
+        let r = Resistances::new();
+        let defender = Defender { armor: 8, blocked: false };
+        let dealt = |pct: u32| resolve(&Hit::by(1u32, kinetic, 10).piercing(pct), &defender, &r, &k, &[&SubtractArmor]);
+        assert_eq!(dealt(50), 6, "half of eight armor is ignored, so four comes off");
+        assert_eq!(dealt(100), 10, "all of it ignored, so none comes off");
+        assert_eq!(dealt(0), 2, "none ignored, so all eight comes off");
     }
 }

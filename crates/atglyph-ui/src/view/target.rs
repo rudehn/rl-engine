@@ -1166,7 +1166,7 @@ mod tests {
         stage.app.world_mut().resource_mut::<atglyph_bevy::CombatRules>().reach = Some(atglyph_bevy::ThrowReach { base: 4, stat: None });
         let ammo = atglyph_rules::TagId::from_raw(0);
         let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-        let launcher = atglyph_bevy::Launcher { ammo, effective: 2, range: 7, strike: (kind, atglyph_core::DiceRoll::flat(1)) };
+        let launcher = atglyph_bevy::Launcher { ammo, effective: 2, range: 7, strike: (kind, atglyph_core::DiceRoll::flat(1)), penetration: 0 };
         let launcher_item = stage.app.world_mut().spawn((Item, Name::new("launcher"), launcher, Wearable(shape.clone()))).id();
         let pellet = stage
             .app

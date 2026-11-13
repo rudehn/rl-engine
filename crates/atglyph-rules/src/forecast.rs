@@ -85,12 +85,15 @@ pub struct Combatant<'a> {
     /// `None` for none, so a forecast built without one reads as it always
     /// did. See [`Combatant::guarding`].
     pub guard: Option<ShieldDef>,
+    /// The share of the defender's armor its blows ignore, in percent: 0
+    /// for none, as [`Hit::penetration`]. See [`Combatant::piercing`].
+    pub penetration: u32,
 }
 
 impl Combatant<'_> {
     /// A combatant that neither strikes nor resists anything.
     pub fn unarmed(health: i32, armor: i32, speed: u32, resists: &Resistances) -> Combatant<'_> {
-        Combatant { health, armor, speed, blow_cost: None, resists, strikes: &[], also: None, chance_pct: 100, guard: None }
+        Combatant { health, armor, speed, blow_cost: None, resists, strikes: &[], also: None, chance_pct: 100, guard: None, penetration: 0 }
     }
 
     /// A combatant fighting whatever `arms` gives it at `distance`.
@@ -99,7 +102,7 @@ impl Combatant<'_> {
     /// panel cannot pick differently from the resolver.
     pub fn armed<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
         let (strikes, blow_cost, also) = arms.wielding(arms.reach(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None }
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration: 0 }
     }
 
     /// A combatant fighting what `arms` gives it at `distance`, or, when
@@ -110,13 +113,21 @@ impl Combatant<'_> {
     /// `Arms::closing`; `armed` is the fight as it stands.
     pub fn closing<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
         let (strikes, blow_cost, also) = arms.wielding(arms.closing(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None }
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration: 0 }
     }
 
     /// The same combatant landing `chance_pct` percent of its attacks, so a
     /// forecast counts the misses: half the hits is twice the blows.
     pub fn hitting(mut self, chance_pct: u32) -> Self {
         self.chance_pct = chance_pct.min(100);
+        self
+    }
+
+    /// The same combatant whose blows ignore `pct` percent of the armor
+    /// they meet, so a forecast counts the armor a piercing weapon
+    /// walks through.
+    pub fn piercing(mut self, pct: u32) -> Self {
+        self.penetration = pct;
         self
     }
 
@@ -255,7 +266,7 @@ pub(crate) fn expected_damage<A: Copy>(
             let low = avg.floor() as i32;
             let share = avg - low as f32;
             let at = |amount: i32| {
-                let hit: Hit<A> = Hit { attacker: None, credit: None, kind: *kind, amount, critical: false, status: None };
+                let hit: Hit<A> = Hit { attacker: None, credit: None, kind: *kind, amount, critical: false, status: None, penetration: attacker.penetration };
                 resolve(&hit, &shield, defender.resists, kinds, stages).max(0) as f32
             };
             at(low) * (1.0 - share) + at(low + 1) * share
@@ -418,8 +429,18 @@ mod tests {
         let stages = stage_refs(&boxed);
         let none = Resistances::new();
         let strikes = [(kinds.expect("kinetic"), DiceRoll::new(1, 4))];
-        let attacker =
-            Combatant { health: 10, armor: 0, speed: 100, blow_cost: None, resists: &none, strikes: &strikes, also: None, chance_pct: 100, guard: None };
+        let attacker = Combatant {
+            health: 10,
+            armor: 0,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &strikes,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
         let bare = Combatant::unarmed(10, 0, 100, &none);
         let armored = Combatant::unarmed(10, 1, 100, &none);
         let open = expected_damage::<u32>(&attacker, &bare, &kinds, &stages);
@@ -450,15 +471,35 @@ mod tests {
         let stages = stage_refs(&boxed);
         let none = Resistances::new();
         let strikes = [(kinds.expect("kinetic"), DiceRoll::new(1, 2))];
-        let biter =
-            Combatant { health: 30, armor: 0, speed: 100, blow_cost: None, resists: &none, strikes: &strikes, also: None, chance_pct: 100, guard: None };
+        let biter = Combatant {
+            health: 30,
+            armor: 0,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &strikes,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
         let plated = Combatant::unarmed(30, 10, 100, &none);
         assert_eq!(blows_to_fell::<u32>(&biter, &plated, &kinds, &stages), None);
         let stalemate = duel::<u32>(&plated, &biter, &kinds, &stages);
         assert_eq!(stalemate.turns_to_fall, None, "the plated one is never felled");
         assert_eq!(stalemate.outlook, Outlook::Even, "neither side can end it, which is even and not a win");
-        let armed =
-            Combatant { health: 30, armor: 10, speed: 100, blow_cost: None, resists: &none, strikes: &strikes, also: None, chance_pct: 100, guard: None };
+        let armed = Combatant {
+            health: 30,
+            armor: 10,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &strikes,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
         assert_eq!(duel::<u32>(&armed, &biter, &kinds, &stages).outlook, Outlook::Easy, "armor it cannot pierce and a blow that lands");
     }
 
@@ -514,10 +555,30 @@ mod tests {
         let none = Resistances::new();
         let strikes = [(kinds.expect("kinetic"), DiceRoll::new(1, 4))];
         let target = Combatant::unarmed(30, 0, 100, &none);
-        let quick =
-            Combatant { health: 10, armor: 0, speed: 100, blow_cost: Some(70), resists: &none, strikes: &strikes, also: None, chance_pct: 100, guard: None };
-        let ordinary =
-            Combatant { health: 10, armor: 0, speed: 100, blow_cost: None, resists: &none, strikes: &strikes, also: None, chance_pct: 100, guard: None };
+        let quick = Combatant {
+            health: 10,
+            armor: 0,
+            speed: 100,
+            blow_cost: Some(70),
+            resists: &none,
+            strikes: &strikes,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
+        let ordinary = Combatant {
+            health: 10,
+            armor: 0,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &strikes,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
         let cheaper = duel::<u32>(&quick, &target, &kinds, &stages);
         let plain = duel::<u32>(&ordinary, &target, &kinds, &stages);
         assert!(cheaper.turns_to_fell.is_some() && plain.turns_to_fell.is_some(), "both land the same blows and fell the target");
@@ -532,8 +593,30 @@ mod tests {
         let none = Resistances::new();
         let hard = [(kinds.expect("kinetic"), DiceRoll { num: 1, sides: 8, bonus: 4 })];
         let soft = [(kinds.expect("kinetic"), DiceRoll::new(1, 2))];
-        let strong = Combatant { health: 40, armor: 0, speed: 100, blow_cost: None, resists: &none, strikes: &hard, also: None, chance_pct: 100, guard: None };
-        let weak = Combatant { health: 40, armor: 0, speed: 100, blow_cost: None, resists: &none, strikes: &soft, also: None, chance_pct: 100, guard: None };
+        let strong = Combatant {
+            health: 40,
+            armor: 0,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &hard,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
+        let weak = Combatant {
+            health: 40,
+            armor: 0,
+            speed: 100,
+            blow_cost: None,
+            resists: &none,
+            strikes: &soft,
+            also: None,
+            chance_pct: 100,
+            guard: None,
+            penetration: 0,
+        };
         assert_eq!(duel::<u32>(&strong, &weak, &kinds, &stages).outlook, Outlook::Easy);
         assert_eq!(duel::<u32>(&weak, &strong, &kinds, &stages).outlook, Outlook::Deadly);
         assert_eq!(duel::<u32>(&strong, &strong, &kinds, &stages).outlook, Outlook::Even);
@@ -556,6 +639,7 @@ mod tests {
             also: None,
             chance_pct: 100,
             guard: None,
+            penetration: 0,
         };
         let stopped = duel::<u32>(&at(0, None), &at(100, None), &kinds, &stages);
         assert_eq!(stopped, duel::<u32>(&at(1, None), &at(100, None), &kinds, &stages));
@@ -692,5 +776,23 @@ mod tests {
         let (open, _) = landed_behind(None, 200);
         let (guarded, _) = landed_behind(Some(ShieldDef { chance: 50, blocks: 3 }), 200);
         assert!((guarded / open - 0.5).abs() < 0.001, "all met, half turned aside, got {}", guarded / open);
+    }
+
+    /// A flat ten at half penetration against armor averaging eight is
+    /// six: the forecast ignores the same share the resolver does.
+    #[test]
+    fn the_forecast_counts_penetration() {
+        let kinds = kinds();
+        let kinetic = kinds.expect("kinetic");
+        let boxed = armor_only();
+        let stages = stage_refs(&boxed);
+        let none = Resistances::new();
+        let strikes = [(kinetic, DiceRoll::flat(10))];
+        let armored = Combatant::unarmed(20, 8, 100, &none);
+        let attacker = Combatant { strikes: &strikes, ..Combatant::unarmed(20, 0, 100, &none) };
+        assert!((expected_damage::<u32>(&attacker, &armored, &kinds, &stages) - 2.0).abs() < 0.01, "no penetration, eight comes off");
+        let piercing = attacker.piercing(50);
+        let got = expected_damage::<u32>(&piercing, &armored, &kinds, &stages);
+        assert!((got - 6.0).abs() < 0.01, "half the armor ignored, got {got}");
     }
 }

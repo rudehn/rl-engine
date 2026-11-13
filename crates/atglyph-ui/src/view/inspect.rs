@@ -1165,7 +1165,7 @@ mod tests {
         let kind = stage.kind;
         let ammo = atglyph_rules::TagId::from_raw(0);
         let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-        let launcher = atglyph_bevy::Launcher { ammo, effective: 8, range: 20, strike: (kind, atglyph_core::DiceRoll::flat(roll)) };
+        let launcher = atglyph_bevy::Launcher { ammo, effective: 8, range: 20, strike: (kind, atglyph_core::DiceRoll::flat(roll)), penetration: 0 };
         let w = stage.app.world_mut();
         let bow = w.spawn((Item, Name::new("bow"), launcher, Wearable(shape.clone()))).id();
         let mut bag = vec![bow];

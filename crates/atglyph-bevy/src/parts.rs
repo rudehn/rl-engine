@@ -79,6 +79,11 @@ pub struct Attacks {
     /// What one blow or shot costs, in hundredths of a step; `None` is an
     /// ordinary turn.
     pub cost: Option<u32>,
+    /// The share of its target's armor roll every one of them ignores, in
+    /// percent: [`ItemParts::penetration`], carried by the attacks
+    /// [`attacks_at`](ItemParts::attacks_at) builds, so inserting them sets
+    /// it on the blow, the shot, the throw and the launch alike.
+    pub penetration: u32,
 }
 
 impl Attacks {
@@ -87,16 +92,16 @@ impl Attacks {
     /// [`Launcher`], each only where its part is written.
     pub fn insert(&self, e: &mut EntityCommands) {
         if let Some(melee) = &self.melee {
-            e.insert(MeleeAttack::from_part(melee, self.cost));
+            e.insert(MeleeAttack::from_part(melee, self.cost).piercing(self.penetration));
         }
         if let Some(ranged) = &self.ranged {
-            e.insert(RangedAttack::from_part(ranged, self.cost));
+            e.insert(RangedAttack::from_part(ranged, self.cost).piercing(self.penetration));
         }
         if let Some(throw) = &self.throw {
-            e.insert(Throwable::from_part(throw));
+            e.insert(Throwable::from_part(throw).piercing(self.penetration));
         }
         if let Some(launch) = &self.launch {
-            e.insert(Launcher::from_part(launch));
+            e.insert(Launcher::from_part(launch).piercing(self.penetration));
         }
     }
 }
@@ -135,6 +140,11 @@ pub struct ItemParts {
     /// Its blow, its shot, its throw and what a blow or a shot costs, at
     /// level nought.
     pub attacks: Attacks,
+    /// The share of its target's armor roll every attack it makes ignores,
+    /// in percent: its blow, its shot from it as a launcher, and its throw
+    /// by hand. 0 ignores none; above 100 is refused by
+    /// [`check`](Self::check).
+    pub penetration: u32,
     /// How quickly its wearer strikes, shoots and throws while it is worn, in
     /// percent with a hundred ordinary. `None` changes nothing.
     pub attack_speed: Option<u32>,
@@ -238,6 +248,9 @@ impl ItemParts {
         if self.shield.is_some_and(|s| s.chance > 100) {
             wrong.push("a shield whose chance is over a hundred percent, which is not a share".to_string());
         }
+        if self.penetration > 100 {
+            wrong.push("a penetration above a hundred percent, which ignores more armor than there is".to_string());
+        }
         if self.attack_speed == Some(0) {
             wrong.push("an attack speed of nothing: every blow would cost a turn that never ends".to_string());
         }
@@ -298,6 +311,7 @@ impl ItemParts {
             throw: self.attacks.throw.map(|t| ThrowDef { strike: t.strike.map(|(roll, kind)| (plus(roll), kind)), ..t }),
             launch: self.attacks.launch.map(|l| LaunchDef { damage: plus(l.damage), ..l }),
             cost: self.attacks.cost,
+            penetration: self.penetration,
         }
     }
 
@@ -470,21 +484,21 @@ pub fn level_up(world: &mut World, item: Entity, by: i32) -> Option<i32> {
     let attacks = parts.attacks_at(level);
     let mut e = world.entity_mut(item);
     e.insert(ItemLevel(level));
-    match (attacks.melee.map(|m| MeleeAttack::from_part(&m, attacks.cost)), stowed) {
+    match (attacks.melee.map(|m| MeleeAttack::from_part(&m, attacks.cost).piercing(attacks.penetration)), stowed) {
         (Some(blow), Some(BenchedAttack::Melee(_))) => e.insert(BenchedAttack::Melee(blow)),
         (Some(blow), _) => e.insert(blow),
         (None, _) => e.remove::<MeleeAttack>(),
     };
-    match (attacks.ranged.map(|r| RangedAttack::from_part(&r, attacks.cost)), stowed) {
+    match (attacks.ranged.map(|r| RangedAttack::from_part(&r, attacks.cost).piercing(attacks.penetration)), stowed) {
         (Some(shot), Some(BenchedAttack::Ranged(_))) => e.insert(BenchedAttack::Ranged(shot)),
         (Some(shot), _) => e.insert(shot),
         (None, _) => e.remove::<RangedAttack>(),
     };
     if let Some(throw) = attacks.throw {
-        e.insert(Throwable::from_part(&throw));
+        e.insert(Throwable::from_part(&throw).piercing(attacks.penetration));
     }
     if let Some(launch) = attacks.launch {
-        e.insert(Launcher::from_part(&launch));
+        e.insert(Launcher::from_part(&launch).piercing(attacks.penetration));
     }
     match parts.armor_at(level) {
         armor if armor == DiceRoll::flat(0) => e.remove::<Armor>(),
@@ -737,6 +751,7 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
                 throw: self.attacks.throw.or(under.attacks.throw),
                 launch: self.attacks.launch.or(under.attacks.launch),
                 cost: self.attacks.cost.or(under.attacks.cost),
+                penetration: if self.attacks.penetration == 0 { under.attacks.penetration } else { self.attacks.penetration },
             },
             keep_away: self.keep_away.or(under.keep_away),
             light: self.light.or(under.light),
@@ -1047,6 +1062,34 @@ mod tests {
         assert_eq!(level_up(&mut world, e, 1), None, "and none is added to it");
     }
 
+    /// One penetration on an item is every attack it makes: the blow, the
+    /// shot, the throw by hand and the shot it launches, and a level
+    /// refits them with it kept.
+    #[test]
+    fn a_piercing_item_carries_its_penetration_to_blow_shot_and_throw() {
+        let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
+        let launch = LaunchDef { ammo: atglyph_rules::TagId::from_raw(0).into(), effective: 3, range: 10, damage: DiceRoll::new(1, 4), kind: kind.into() };
+        let ranged = Ranged { roll: DiceRoll::new(1, 4), kind: kind.into(), range: 6, effective: None, look: None };
+        let parts =
+            Arc::new(ItemParts { attacks: Attacks { ranged: Some(ranged), launch: Some(launch), ..blade().attacks }, penetration: 50, ..(*blade()).clone() });
+        let mut world = World::new();
+        let (e, _) = spawned(&mut world, &parts, 0);
+        let pierced = |world: &World| {
+            (
+                world.get::<MeleeAttack>(e).map(|m| m.penetration),
+                world.get::<RangedAttack>(e).map(|r| r.penetration),
+                world.get::<Throwable>(e).map(|t| t.penetration),
+                world.get::<Launcher>(e).map(|l| l.penetration),
+            )
+        };
+        assert_eq!(pierced(&world), (Some(50), Some(50), Some(50), Some(50)), "blow, shot, throw and launch");
+        level_up(&mut world, e, 1);
+        assert_eq!(pierced(&world), (Some(50), Some(50), Some(50), Some(50)), "kept through a level");
+        assert!(ItemParts { penetration: 100, ..ItemParts::default() }.check().is_empty(), "all of the armor is as much as there is");
+        assert_eq!(ItemParts { penetration: 101, ..ItemParts::default() }.check().len(), 1, "more than all of it is refused");
+        assert_eq!(ItemParts::default().penetration, 0, "none by default");
+    }
+
     #[test]
     fn levelling_up_a_launcher_fits_its_roll_as_spawning_at_that_level_does() {
         let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
@@ -1108,7 +1151,7 @@ mod tests {
         assert!(worn.check().is_empty(), "{:?}", worn.check());
         let mut world = World::new();
         let (e, _) = spawned(&mut world, &worn, 0);
-        assert_eq!(world.get::<Launcher>(e), Some(&Launcher { ammo, effective: 3, range: 10, strike: (kind, DiceRoll::new(1, 4)) }));
+        assert_eq!(world.get::<Launcher>(e), Some(&Launcher { ammo, effective: 3, range: 10, strike: (kind, DiceRoll::new(1, 4)), penetration: 0 }));
     }
 
     /// A versatile blow that needs free a slot its own thing always takes

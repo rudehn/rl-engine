@@ -148,6 +148,10 @@ pub struct MeleeAttack {
     /// a blow written on an actor or an item leaves it `None`, and what is
     /// written there is not read.
     pub also: Option<DiceRoll>,
+    /// The share of its target's armor roll a blow ignores, in percent:
+    /// 0 ignores none, 100 ignores all of it. Every strike of the blow,
+    /// the extra ones a wearer's [`BonusDamage`] adds included, carries it.
+    pub penetration: u32,
 }
 
 impl MeleeAttack {
@@ -158,7 +162,7 @@ impl MeleeAttack {
     /// A constructor rather than a literal, so a field that is only ever
     /// wanted by some games is added without touching every call site.
     pub const fn new(kind: DamageKindId, dice: DiceRoll) -> Self {
-        Self { kind, dice, cost: None, look: None, shape: None, unaware: None, versatile: None, also: None }
+        Self { kind, dice, cost: None, look: None, shape: None, unaware: None, versatile: None, also: None, penetration: 0 }
     }
 
     /// The blow `part` describes, costing `cost` hundredths of a step, or
@@ -191,6 +195,12 @@ impl MeleeAttack {
     /// hundred too, for a blow that gains nothing by surprise.
     pub const fn unaware(mut self, percent: u32) -> Self {
         self.unaware = Some(percent);
+        self
+    }
+
+    /// A blow ignores `percent` percent of its target's armor roll.
+    pub const fn piercing(mut self, percent: u32) -> Self {
+        self.penetration = percent;
         self
     }
 
@@ -246,13 +256,16 @@ pub struct RangedAttack {
     /// multiplied for surprise, for the reason [`CombatRules::unaware`]
     /// gives.
     pub shape: Option<AttackShape>,
+    /// The share of its target's armor roll a shot ignores, in percent:
+    /// 0 ignores none, 100 ignores all of it.
+    pub penetration: u32,
 }
 
 impl RangedAttack {
     /// A shot of `kind` rolling `dice` out to `range`, costing an ordinary
     /// turn, flying nothing and striking its target alone.
     pub const fn new(kind: DamageKindId, dice: DiceRoll, range: i32) -> Self {
-        Self { kind, dice, range, effective: None, cost: None, look: None, shape: None }
+        Self { kind, dice, range, effective: None, cost: None, look: None, shape: None, penetration: 0 }
     }
 
     /// The shot `part` describes, costing `cost` hundredths of a step, or
@@ -276,6 +289,12 @@ impl RangedAttack {
     /// No range penalty out to `cells`.
     pub const fn effective_to(mut self, cells: i32) -> Self {
         self.effective = Some(cells);
+        self
+    }
+
+    /// A shot ignores `percent` percent of its target's armor roll.
+    pub const fn piercing(mut self, percent: u32) -> Self {
+        self.penetration = percent;
         self
     }
 
@@ -1205,6 +1224,8 @@ struct ChosenAttack {
     /// What a blow on the unaware is worth, in percent: the blow's own or
     /// the house's, and never anything for a shot.
     unaware: Option<u32>,
+    /// The percent of the target's armor roll it ignores.
+    penetration: u32,
 }
 
 /// Turns attack intents into damage events: a melee strike on an
@@ -1294,6 +1315,7 @@ pub(crate) fn resolve_attacks(
                 look: m.look,
                 shape: m.shape,
                 unaware: m.unaware.or(house),
+                penetration: m.penetration,
             }),
             Some(atglyph_rules::arms::Reach::Ranged) => gun.map(|(from, r)| ChosenAttack {
                 from,
@@ -1305,10 +1327,11 @@ pub(crate) fn resolve_attacks(
                 look: r.look,
                 shape: r.shape,
                 unaware: None,
+                penetration: r.penetration,
             }),
             None => None,
         };
-        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware }) = chosen else {
+        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware, penetration }) = chosen else {
             resolution.done(actor, atglyph_core::turn::BASE_ACTION_COST);
             continue;
         };
@@ -1367,8 +1390,8 @@ pub(crate) fn resolve_attacks(
                     Some(also) => (dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
                     None => dice.roll_at_least(&mut **rng, 0),
                 };
-                hits.push(Hit::by(actor, kind, rolled));
-                hits.extend(strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0))));
+                hits.push(Hit::by(actor, kind, rolled).piercing(penetration));
+                hits.extend(strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(penetration)));
                 for hit in &mut hits {
                     hit.amount = atglyph_rules::arms::scale_unaware(hit.amount, worth);
                 }
@@ -2338,6 +2361,23 @@ mod tests {
         let blows = strikes_dealt(&mut app, player, target, 20);
         assert!(blows.iter().all(|b| b.len() == 2), "a blow and its extra strike each time: {blows:?}");
         assert!(blows.iter().any(|b| b[0] != b[1]), "the two strikes of a blow meet two rolls: {blows:?}");
+    }
+
+    /// A piercing blow ignores its share of the armor roll, and the extra
+    /// strike beside it, the same weapon striking, ignores the same: armor
+    /// of four against two fives is one off each at half, nothing at none
+    /// and nothing held at all.
+    #[test]
+    fn a_piercing_blow_and_its_extra_strike_both_ignore_their_share_of_the_armor() {
+        let dealt = |pct: u32| {
+            let arm = move |kind| (MeleeAttack::new(kind, DiceRoll::flat(5)).piercing(pct), BonusDamage(vec![(kind, DiceRoll::flat(5))]));
+            let (mut app, _, player, target) = duel(1, false, arm);
+            app.world_mut().entity_mut(target).insert(Armor::flat(4));
+            strikes_dealt(&mut app, player, target, 1).remove(0)
+        };
+        assert_eq!(dealt(0), vec![1, 1], "no penetration, all four comes off each");
+        assert_eq!(dealt(50), vec![3, 3], "half of four ignored, so two comes off each");
+        assert_eq!(dealt(100), vec![5, 5], "all of it ignored");
     }
 
     /// Armor of a die is rolled on `CombatRng` for every hit: what a run of
