@@ -209,6 +209,15 @@ pub fn scale_unaware(amount: i32, pct: u32) -> i32 {
     (i64::from(amount) * i64::from(pct) / 100).try_into().unwrap_or(i32::MAX)
 }
 
+/// `amount` grown by `pct` percent, or shrunk by a negative one, never
+/// below nought: a hit scaled by the stat its attack names.
+///
+/// Computed wide and saturating, as [`scale_unaware`] is, and truncating
+/// toward zero.
+pub fn scale_pct(amount: i32, pct: i32) -> i32 {
+    (i64::from(amount) * (100 + i64::from(pct)) / 100).clamp(0, i64::from(i32::MAX)) as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -347,5 +356,16 @@ mod tests {
         assert_eq!(scale_unaware(7, 150), 10, "truncated, not rounded");
         assert_eq!(scale_unaware(0, 300), 0);
         assert_eq!(scale_unaware(i32::MAX, 300), i32::MAX, "saturates rather than wrapping");
+    }
+
+    /// A scaled amount grows by its percent, shrinks by a negative one and
+    /// is never taken below nought.
+    #[test]
+    fn scale_pct_grows_and_shrinks_and_never_goes_below_nought() {
+        assert_eq!(scale_pct(10, 50), 15);
+        assert_eq!(scale_pct(10, -20), 8);
+        assert_eq!(scale_pct(10, -150), 0);
+        assert_eq!(scale_pct(10, 0), 10, "nought percent changes nothing");
+        assert_eq!(scale_pct(i32::MAX, 100), i32::MAX, "saturates rather than wrapping");
     }
 }

@@ -58,6 +58,20 @@ use crate::stealth::Notice;
 use crate::throwing::{Launcher, Throwable};
 use crate::turn::Passes;
 
+/// The stat each attack of a thing grows with, set in code by a game:
+/// [`ItemParts::scale_blow`], [`scale_shot`](ItemParts::scale_shot) and
+/// [`scale_throw`](ItemParts::scale_throw). `None` for an attack is not
+/// scaled. A launcher's shot grows with the shot's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scaling {
+    /// What the blow grows with.
+    pub blow: Option<StatId>,
+    /// What the shot, and the launch an item makes of ammunition, grows with.
+    pub shot: Option<StatId>,
+    /// What the throw by hand grows with.
+    pub throw: Option<StatId>,
+}
+
 /// What something strikes, shoots and is thrown as: the attack parts of
 /// one definition, a weapon's or a monster's, with what one blow or shot
 /// costs.
@@ -84,24 +98,52 @@ pub struct Attacks {
     /// [`attacks_at`](ItemParts::attacks_at) builds, so inserting them sets
     /// it on the blow, the shot, the throw and the launch alike.
     pub penetration: u32,
+    /// The stat each of them grows with: [`ItemParts::scales_with`],
+    /// carried by the attacks [`attacks_at`](ItemParts::attacks_at) builds.
+    pub scales_with: Scaling,
 }
 
 impl Attacks {
+    /// The blow `part` describes, costing what these cost, with what these
+    /// penetrate and scale by.
+    fn blow(&self, part: &Melee) -> MeleeAttack {
+        let blow = MeleeAttack::from_part(part, self.cost).piercing(self.penetration);
+        self.scales_with.blow.map_or(blow, |stat| blow.scaled_by(stat))
+    }
+
+    /// The shot `part` describes, as [`blow`](Self::blow) is.
+    fn shot(&self, part: &Ranged) -> RangedAttack {
+        let shot = RangedAttack::from_part(part, self.cost).piercing(self.penetration);
+        self.scales_with.shot.map_or(shot, |stat| shot.scaled_by(stat))
+    }
+
+    /// The throw `part` describes, as [`blow`](Self::blow) is.
+    fn thrown(&self, part: &ThrowDef) -> Throwable {
+        let throw = Throwable::from_part(part).piercing(self.penetration);
+        self.scales_with.throw.map_or(throw, |stat| throw.scaled_by(stat))
+    }
+
+    /// The launcher `part` describes, its shot scaled as the shot is.
+    fn launcher(&self, part: &LaunchDef) -> Launcher {
+        let launch = Launcher::from_part(part).piercing(self.penetration);
+        self.scales_with.shot.map_or(launch, |stat| launch.scaled_by(stat))
+    }
+
     /// Inserts on `e` the components these parts describe: a
     /// [`MeleeAttack`], a [`RangedAttack`], a [`Throwable`] and a
     /// [`Launcher`], each only where its part is written.
     pub fn insert(&self, e: &mut EntityCommands) {
         if let Some(melee) = &self.melee {
-            e.insert(MeleeAttack::from_part(melee, self.cost).piercing(self.penetration));
+            e.insert(self.blow(melee));
         }
         if let Some(ranged) = &self.ranged {
-            e.insert(RangedAttack::from_part(ranged, self.cost).piercing(self.penetration));
+            e.insert(self.shot(ranged));
         }
         if let Some(throw) = &self.throw {
-            e.insert(Throwable::from_part(throw).piercing(self.penetration));
+            e.insert(self.thrown(throw));
         }
         if let Some(launch) = &self.launch {
-            e.insert(Launcher::from_part(launch).piercing(self.penetration));
+            e.insert(self.launcher(launch));
         }
     }
 }
@@ -145,6 +187,10 @@ pub struct ItemParts {
     /// by hand. 0 ignores none; above 100 is refused by
     /// [`check`](Self::check).
     pub penetration: u32,
+    /// The stat each of its attacks grows with, set in code by the game
+    /// with [`scale_blow`](Self::scale_blow), [`scale_shot`](Self::scale_shot)
+    /// and [`scale_throw`](Self::scale_throw): none by default.
+    pub scales_with: Scaling,
     /// How quickly its wearer strikes, shoots and throws while it is worn, in
     /// percent with a hundred ordinary. `None` changes nothing.
     pub attack_speed: Option<u32>,
@@ -191,6 +237,26 @@ pub enum LightWhen {
 }
 
 impl ItemParts {
+    /// Its blow grows with `stat`: the whole hit, by the percent its wielder
+    /// has of it. A game sets this in code, since a stat is a name it
+    /// registered.
+    pub fn scale_blow(mut self, stat: StatId) -> Self {
+        self.scales_with.blow = Some(stat);
+        self
+    }
+
+    /// Its shot grows with `stat`, the shot it launches too.
+    pub fn scale_shot(mut self, stat: StatId) -> Self {
+        self.scales_with.shot = Some(stat);
+        self
+    }
+
+    /// Its throw by hand grows with `stat`.
+    pub fn scale_throw(mut self, stat: StatId) -> Self {
+        self.scales_with.throw = Some(stat);
+        self
+    }
+
     /// Every way these parts contradict each other or the engine, each a
     /// sentence a game puts under the item's name: what nothing in the
     /// engine would ever play, a stack that takes levels or a pulse on a
@@ -312,6 +378,7 @@ impl ItemParts {
             launch: self.attacks.launch.map(|l| LaunchDef { damage: plus(l.damage), ..l }),
             cost: self.attacks.cost,
             penetration: self.penetration,
+            scales_with: self.scales_with,
         }
     }
 
@@ -484,21 +551,21 @@ pub fn level_up(world: &mut World, item: Entity, by: i32) -> Option<i32> {
     let attacks = parts.attacks_at(level);
     let mut e = world.entity_mut(item);
     e.insert(ItemLevel(level));
-    match (attacks.melee.map(|m| MeleeAttack::from_part(&m, attacks.cost).piercing(attacks.penetration)), stowed) {
+    match (attacks.melee.map(|m| attacks.blow(&m)), stowed) {
         (Some(blow), Some(BenchedAttack::Melee(_))) => e.insert(BenchedAttack::Melee(blow)),
         (Some(blow), _) => e.insert(blow),
         (None, _) => e.remove::<MeleeAttack>(),
     };
-    match (attacks.ranged.map(|r| RangedAttack::from_part(&r, attacks.cost).piercing(attacks.penetration)), stowed) {
+    match (attacks.ranged.map(|r| attacks.shot(&r)), stowed) {
         (Some(shot), Some(BenchedAttack::Ranged(_))) => e.insert(BenchedAttack::Ranged(shot)),
         (Some(shot), _) => e.insert(shot),
         (None, _) => e.remove::<RangedAttack>(),
     };
     if let Some(throw) = attacks.throw {
-        e.insert(Throwable::from_part(&throw).piercing(attacks.penetration));
+        e.insert(attacks.thrown(&throw));
     }
     if let Some(launch) = attacks.launch {
-        e.insert(Launcher::from_part(&launch).piercing(attacks.penetration));
+        e.insert(attacks.launcher(&launch));
     }
     match parts.armor_at(level) {
         armor if armor == DiceRoll::flat(0) => e.remove::<Armor>(),
@@ -752,6 +819,11 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
                 launch: self.attacks.launch.or(under.attacks.launch),
                 cost: self.attacks.cost.or(under.attacks.cost),
                 penetration: if self.attacks.penetration == 0 { under.attacks.penetration } else { self.attacks.penetration },
+                scales_with: Scaling {
+                    blow: self.attacks.scales_with.blow.or(under.attacks.scales_with.blow),
+                    shot: self.attacks.scales_with.shot.or(under.attacks.scales_with.shot),
+                    throw: self.attacks.scales_with.throw.or(under.attacks.scales_with.throw),
+                },
             },
             keep_away: self.keep_away.or(under.keep_away),
             light: self.light.or(under.light),
@@ -1062,6 +1134,39 @@ mod tests {
         assert_eq!(level_up(&mut world, e, 1), None, "and none is added to it");
     }
 
+    /// A stat named for the blow, the shot and the throw of an item scales
+    /// only that attack: the blow's on the blow, the shot's on the shot and
+    /// on the launch it makes of ammunition, the throw's on the throw, and a
+    /// level refits them with it kept.
+    #[test]
+    fn an_item_scales_its_blow_its_shot_and_its_throw_each_by_its_own_stat() {
+        let (might, aim, heft) = (StatId::from_raw(0), StatId::from_raw(1), StatId::from_raw(2));
+        let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
+        let launch = LaunchDef { ammo: atglyph_rules::TagId::from_raw(0).into(), effective: 3, range: 10, damage: DiceRoll::new(1, 4), kind: kind.into() };
+        let ranged = Ranged { roll: DiceRoll::new(1, 4), kind: kind.into(), range: 6, effective: None, look: None };
+        let parts = Arc::new(
+            ItemParts { attacks: Attacks { ranged: Some(ranged), launch: Some(launch), ..blade().attacks }, ..(*blade()).clone() }
+                .scale_blow(might)
+                .scale_shot(aim)
+                .scale_throw(heft),
+        );
+        let mut world = World::new();
+        let (e, _) = spawned(&mut world, &parts, 0);
+        let scaled = |world: &World| {
+            (
+                world.get::<MeleeAttack>(e).map(|m| m.scales_with),
+                world.get::<RangedAttack>(e).map(|r| r.scales_with),
+                world.get::<Throwable>(e).map(|t| t.scales_with),
+                world.get::<Launcher>(e).map(|l| l.scales_with),
+            )
+        };
+        let each = (Some(Some(might)), Some(Some(aim)), Some(Some(heft)), Some(Some(aim)));
+        assert_eq!(scaled(&world), each, "blow, shot, throw and launch");
+        level_up(&mut world, e, 1);
+        assert_eq!(scaled(&world), each, "kept through a level");
+        assert_eq!(ItemParts::default().scales_with, Default::default(), "none by default");
+    }
+
     /// One penetration on an item is every attack it makes: the blow, the
     /// shot, the throw by hand and the shot it launches, and a level
     /// refits them with it kept.
@@ -1151,7 +1256,10 @@ mod tests {
         assert!(worn.check().is_empty(), "{:?}", worn.check());
         let mut world = World::new();
         let (e, _) = spawned(&mut world, &worn, 0);
-        assert_eq!(world.get::<Launcher>(e), Some(&Launcher { ammo, effective: 3, range: 10, strike: (kind, DiceRoll::new(1, 4)), penetration: 0 }));
+        assert_eq!(
+            world.get::<Launcher>(e),
+            Some(&Launcher { ammo, effective: 3, range: 10, strike: (kind, DiceRoll::new(1, 4)), penetration: 0, scales_with: None })
+        );
     }
 
     /// A versatile blow that needs free a slot its own thing always takes

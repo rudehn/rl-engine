@@ -88,12 +88,16 @@ pub struct Combatant<'a> {
     /// The share of the defender's armor its blows ignore, in percent: 0
     /// for none, as [`Hit::penetration`]. See [`Combatant::piercing`].
     pub penetration: u32,
+    /// The percent its blows grow by, or shrink by when negative, scaled
+    /// by the stat their attack names: 0 for an attack that names none.
+    /// See [`Combatant::scaled`].
+    pub scale_pct: i32,
 }
 
 impl Combatant<'_> {
     /// A combatant that neither strikes nor resists anything.
     pub fn unarmed(health: i32, armor: i32, speed: u32, resists: &Resistances) -> Combatant<'_> {
-        Combatant { health, armor, speed, blow_cost: None, resists, strikes: &[], also: None, chance_pct: 100, guard: None, penetration: 0 }
+        Combatant { health, armor, speed, blow_cost: None, resists, strikes: &[], also: None, chance_pct: 100, guard: None, penetration: 0, scale_pct: 0 }
     }
 
     /// A combatant fighting whatever `arms` gives it at `distance`.
@@ -101,8 +105,8 @@ impl Combatant<'_> {
     /// The one place the melee-or-shot choice is made for a forecast, so a
     /// panel cannot pick differently from the resolver.
     pub fn armed<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
-        let (strikes, blow_cost, also, penetration) = arms.wielding(arms.reach(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration }
+        let (strikes, blow_cost, also, penetration, scale_pct) = arms.wielding(arms.reach(distance));
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration, scale_pct }
     }
 
     /// A combatant fighting what `arms` gives it at `distance`, or, when
@@ -112,8 +116,8 @@ impl Combatant<'_> {
     /// a brawler across the room still says how many blows it needs. See
     /// `Arms::closing`; `armed` is the fight as it stands.
     pub fn closing<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
-        let (strikes, blow_cost, also, penetration) = arms.wielding(arms.closing(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration }
+        let (strikes, blow_cost, also, penetration, scale_pct) = arms.wielding(arms.closing(distance));
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration, scale_pct }
     }
 
     /// The same combatant landing `chance_pct` percent of its attacks, so a
@@ -128,6 +132,14 @@ impl Combatant<'_> {
     /// walks through.
     pub fn piercing(mut self, pct: u32) -> Self {
         self.penetration = pct;
+        self
+    }
+
+    /// The same combatant whose blows are scaled by `pct` percent, so a
+    /// forecast counts the stat a weapon grows with: the whole hit, before
+    /// the armor it meets, as the resolver scales it.
+    pub fn scaled(mut self, pct: i32) -> Self {
+        self.scale_pct = pct;
         self
     }
 
@@ -170,19 +182,23 @@ pub struct Arms<'a> {
     /// The percent of the target's armor a melee blow ignores,
     /// [`Combatant::penetration`].
     pub melee_penetration: u32,
+    /// The percent a melee blow is scaled by, [`Combatant::scale_pct`].
+    pub melee_scale_pct: i32,
     /// Every roll one shot lands.
     pub ranged: &'a [(DamageKindId, DiceRoll)],
     /// What one shot costs, `None` for the ordinary turn.
     pub ranged_cost: Option<u32>,
     /// The percent of the target's armor a shot ignores.
     pub ranged_penetration: u32,
+    /// The percent a shot is scaled by.
+    pub ranged_scale_pct: i32,
     /// The furthest cell the shot reaches. Zero with no shot.
     pub range: i32,
 }
 
 /// What one arm fights with: its rolls, its cost, the roll added to the
-/// first and the percent of armor it ignores.
-type Wielded<'a> = (&'a [(DamageKindId, DiceRoll)], Option<u32>, Option<DiceRoll>, u32);
+/// first, the percent of armor it ignores and the percent its hit is scaled by.
+type Wielded<'a> = (&'a [(DamageKindId, DiceRoll)], Option<u32>, Option<DiceRoll>, u32, i32);
 
 impl<'a> Arms<'a> {
     /// Nothing: an actor that cannot attack at any distance.
@@ -220,9 +236,9 @@ impl<'a> Arms<'a> {
     /// `reach` names, and nothing at all for `None`.
     fn wielding(&self, reach: Option<crate::arms::Reach>) -> Wielded<'a> {
         match reach {
-            Some(crate::arms::Reach::Melee) => (self.melee, self.melee_cost, self.melee_also, self.melee_penetration),
-            Some(crate::arms::Reach::Ranged) => (self.ranged, self.ranged_cost, None, self.ranged_penetration),
-            None => (&[], None, None, 0),
+            Some(crate::arms::Reach::Melee) => (self.melee, self.melee_cost, self.melee_also, self.melee_penetration, self.melee_scale_pct),
+            Some(crate::arms::Reach::Ranged) => (self.ranged, self.ranged_cost, None, self.ranged_penetration, self.ranged_scale_pct),
+            None => (&[], None, None, 0, 0),
         }
     }
 
@@ -275,6 +291,7 @@ pub(crate) fn expected_damage<A: Copy>(
             let low = avg.floor() as i32;
             let share = avg - low as f32;
             let at = |amount: i32| {
+                let amount = if attacker.scale_pct == 0 { amount } else { crate::arms::scale_pct(amount, attacker.scale_pct) };
                 let hit: Hit<A> = Hit { attacker: None, credit: None, kind: *kind, amount, critical: false, status: None, penetration: attacker.penetration };
                 resolve(&hit, &shield, defender.resists, kinds, stages).max(0) as f32
             };
@@ -449,6 +466,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let bare = Combatant::unarmed(10, 0, 100, &none);
         let armored = Combatant::unarmed(10, 1, 100, &none);
@@ -491,6 +509,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let plated = Combatant::unarmed(30, 10, 100, &none);
         assert_eq!(blows_to_fell::<u32>(&biter, &plated, &kinds, &stages), None);
@@ -508,6 +527,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         assert_eq!(duel::<u32>(&armed, &biter, &kinds, &stages).outlook, Outlook::Easy, "armor it cannot pierce and a blow that lands");
     }
@@ -575,6 +595,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let ordinary = Combatant {
             health: 10,
@@ -587,6 +608,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let cheaper = duel::<u32>(&quick, &target, &kinds, &stages);
         let plain = duel::<u32>(&ordinary, &target, &kinds, &stages);
@@ -613,6 +635,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let weak = Combatant {
             health: 40,
@@ -625,6 +648,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         assert_eq!(duel::<u32>(&strong, &weak, &kinds, &stages).outlook, Outlook::Easy);
         assert_eq!(duel::<u32>(&weak, &strong, &kinds, &stages).outlook, Outlook::Deadly);
@@ -649,6 +673,7 @@ mod tests {
             chance_pct: 100,
             guard: None,
             penetration: 0,
+            scale_pct: 0,
         };
         let stopped = duel::<u32>(&at(0, None), &at(100, None), &kinds, &stages);
         assert_eq!(stopped, duel::<u32>(&at(1, None), &at(100, None), &kinds, &stages));
@@ -672,9 +697,11 @@ mod tests {
             melee_also: None,
             melee_cost: Some(50),
             melee_penetration: 0,
+            melee_scale_pct: 0,
             ranged: &ranged,
             ranged_cost: Some(200),
             ranged_penetration: 0,
+            ranged_scale_pct: 0,
             range: 6,
         };
 
@@ -696,11 +723,31 @@ mod tests {
         let stages: [&dyn DamageStage<u32>; 0] = [];
 
         let shot = [(kind, DiceRoll::flat(5))];
-        let gunner =
-            Arms { melee: &[], melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &shot, ranged_cost: None, ranged_penetration: 0, range: 8 };
+        let gunner = Arms {
+            melee: &[],
+            melee_also: None,
+            melee_cost: None,
+            melee_penetration: 0,
+            melee_scale_pct: 0,
+            ranged: &shot,
+            ranged_cost: None,
+            ranged_penetration: 0,
+            ranged_scale_pct: 0,
+            range: 8,
+        };
         let swing = [(kind, DiceRoll::flat(5))];
-        let brawler =
-            Arms { melee: &swing, melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &[], ranged_cost: None, ranged_penetration: 0, range: 0 };
+        let brawler = Arms {
+            melee: &swing,
+            melee_also: None,
+            melee_cost: None,
+            melee_penetration: 0,
+            melee_scale_pct: 0,
+            ranged: &[],
+            ranged_cost: None,
+            ranged_penetration: 0,
+            ranged_scale_pct: 0,
+            range: 0,
+        };
 
         fn at<'a>(arms: &Arms<'a>, none: &'a Resistances, d: i32) -> Combatant<'a> {
             Combatant::armed(20, 0, 100, none, arms, d)
@@ -729,11 +776,31 @@ mod tests {
         let none = Resistances::new();
         let stages: [&dyn DamageStage<u32>; 0] = [];
         let shot = [(kind, DiceRoll::flat(5))];
-        let gunner =
-            Arms { melee: &[], melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &shot, ranged_cost: None, ranged_penetration: 0, range: 8 };
+        let gunner = Arms {
+            melee: &[],
+            melee_also: None,
+            melee_cost: None,
+            melee_penetration: 0,
+            melee_scale_pct: 0,
+            ranged: &shot,
+            ranged_cost: None,
+            ranged_penetration: 0,
+            ranged_scale_pct: 0,
+            range: 8,
+        };
         let swing = [(kind, DiceRoll::flat(10))];
-        let brawler =
-            Arms { melee: &swing, melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &[], ranged_cost: None, ranged_penetration: 0, range: 0 };
+        let brawler = Arms {
+            melee: &swing,
+            melee_also: None,
+            melee_cost: None,
+            melee_penetration: 0,
+            melee_scale_pct: 0,
+            ranged: &[],
+            ranged_cost: None,
+            ranged_penetration: 0,
+            ranged_scale_pct: 0,
+            range: 0,
+        };
         let closing = |arms: &Arms<'_>, d: i32| {
             duel(&Combatant::closing(20, 0, 100, &none, arms, d), &Combatant::unarmed(20, 0, 100, &none), &kinds, &stages).turns_to_fell
         };
@@ -761,9 +828,11 @@ mod tests {
             melee_also: Some(DiceRoll::flat(2)),
             melee_cost: None,
             melee_penetration: 0,
+            melee_scale_pct: 0,
             ranged: &shot,
             ranged_cost: None,
             ranged_penetration: 0,
+            ranged_scale_pct: 0,
             range: 8,
         };
         let armored = Combatant::unarmed(20, 3, 100, &none);
@@ -840,5 +909,33 @@ mod tests {
         let piercing = attacker.piercing(50);
         let got = expected_damage::<u32>(&piercing, &armored, &kinds, &stages);
         assert!((got - 6.0).abs() < 0.01, "half the armor ignored, got {got}");
+    }
+
+    /// The forecast scales a hit by the percent its combatant fights with,
+    /// as the resolver does: a flat ten at fifty percent more is fifteen,
+    /// and arms carry a percent for the blow and another for the shot.
+    #[test]
+    fn the_forecast_scales_like_the_blow() {
+        let kinds = kinds();
+        let kinetic = kinds.expect("kinetic");
+        let boxed = armor_only();
+        let stages = stage_refs(&boxed);
+        let none = Resistances::new();
+        let strikes = [(kinetic, DiceRoll::flat(10))];
+        let armored = Combatant::unarmed(20, 4, 100, &none);
+        let attacker = || Combatant { strikes: &strikes, ..Combatant::unarmed(20, 0, 100, &none) };
+        assert!((expected_damage::<u32>(&attacker(), &armored, &kinds, &stages) - 6.0).abs() < 0.01, "ten less four armor");
+        let stronger = attacker().scaled(50);
+        let got = expected_damage::<u32>(&stronger, &armored, &kinds, &stages);
+        assert!((got - 11.0).abs() < 0.01, "ten grown to fifteen before four comes off, got {got}");
+        let weaker = attacker().scaled(-150);
+        assert!(expected_damage::<u32>(&weaker, &armored, &kinds, &stages).abs() < 0.01, "never below nought");
+
+        let swing = [(kinetic, DiceRoll::flat(10))];
+        let shot = [(kinetic, DiceRoll::flat(10))];
+        let arms = Arms { melee: &swing, melee_scale_pct: 50, ranged: &shot, ranged_scale_pct: -20, range: 8, ..Arms::default() };
+        assert_eq!(Combatant::armed(10, 0, 100, &none, &arms, 1).scale_pct, 50, "beside it, the blow's");
+        assert_eq!(Combatant::armed(10, 0, 100, &none, &arms, 5).scale_pct, -20, "at range, the shot's");
+        assert_eq!(Combatant::closing(10, 0, 100, &none, &arms, 5).scale_pct, -20, "closing reads the arm it would fight with");
     }
 }

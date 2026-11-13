@@ -29,7 +29,7 @@ use crate::items::{Equipped, Inventory, Item, ItemEvent, Stack, Tagged};
 use crate::places::{MapId, OnMap};
 use crate::turn::{Action, Intent, Occupancy, Resolution};
 use crate::world::WorldMap;
-use atglyph_rules::{Equipment, TagId};
+use atglyph_rules::{Equipment, StatId, TagId};
 
 /// An item made to be thrown: how far it goes, and what it does to whoever
 /// it strikes.
@@ -51,6 +51,8 @@ pub struct Throwable {
     pub effective: Option<i32>,
     /// The share of its target's armor roll it ignores, in percent.
     pub penetration: u32,
+    /// The stat its throw grows with, as [`MeleeAttack::scales_with`](crate::combat::MeleeAttack::scales_with).
+    pub scales_with: Option<StatId>,
 }
 
 impl Throwable {
@@ -59,7 +61,7 @@ impl Throwable {
     /// constructor rather than a literal, so a field only some games want
     /// is added without touching every call site.
     pub const fn new(range: Option<i32>, strike: Option<(DamageKindId, DiceRoll)>) -> Self {
-        Self { range, strike, effective: None, penetration: 0 }
+        Self { range, strike, effective: None, penetration: 0, scales_with: None }
     }
 
     /// The throw `part` describes: the authored throw made a component.
@@ -76,6 +78,12 @@ impl Throwable {
     /// It ignores `percent` percent of its target's armor roll.
     pub const fn piercing(mut self, percent: u32) -> Self {
         self.penetration = percent;
+        self
+    }
+
+    /// Its throw grows by the percent its thrower has of `stat`.
+    pub const fn scaled_by(mut self, stat: StatId) -> Self {
+        self.scales_with = Some(stat);
         self
     }
 }
@@ -103,9 +111,17 @@ pub struct Launcher {
     pub strike: (DamageKindId, DiceRoll),
     /// The share of its target's armor roll its shot ignores, in percent.
     pub penetration: u32,
+    /// The stat its shot grows with, as [`MeleeAttack::scales_with`](crate::combat::MeleeAttack::scales_with).
+    pub scales_with: Option<StatId>,
 }
 
 impl Launcher {
+    /// Its shot grows by the percent its shooter has of `stat`.
+    pub const fn scaled_by(mut self, stat: StatId) -> Self {
+        self.scales_with = Some(stat);
+        self
+    }
+
     /// Its shot ignores `percent` percent of its target's armor roll.
     pub const fn piercing(mut self, percent: u32) -> Self {
         self.penetration = percent;
@@ -114,7 +130,7 @@ impl Launcher {
 
     /// The launcher `part` describes: the authored launcher made a component.
     pub fn from_part(part: &atglyph_rules::parts::LaunchDef) -> Self {
-        Self { ammo: part.ammo.id(), effective: part.effective, range: part.range, strike: (part.kind.id(), part.damage), penetration: 0 }
+        Self { ammo: part.ammo.id(), effective: part.effective, range: part.range, strike: (part.kind.id(), part.damage), penetration: 0, scales_with: None }
     }
 }
 
@@ -150,6 +166,9 @@ pub struct ThrowAs {
     /// The share of its target's armor roll it ignores, in percent: the
     /// launcher's for a shot, its own for a throw by hand.
     pub penetration: u32,
+    /// The stat it grows with: the launcher's for a shot, its own for a
+    /// throw by hand.
+    pub scales_with: Option<StatId>,
 }
 
 /// How `own` flies from a thrower who reaches `reach`, launched by
@@ -163,10 +182,24 @@ pub struct ThrowAs {
 /// reach, which nobody can throw.
 pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &Launcher)>) -> Option<ThrowAs> {
     if let Some((e, l)) = launcher {
-        return Some(ThrowAs { range: l.range, effective: l.effective, strike: Some(l.strike), launched: Some(e), penetration: l.penetration });
+        return Some(ThrowAs {
+            range: l.range,
+            effective: l.effective,
+            strike: Some(l.strike),
+            launched: Some(e),
+            penetration: l.penetration,
+            scales_with: l.scales_with,
+        });
     }
     let range = own.range.or(reach)?;
-    Some(ThrowAs { range, effective: own.effective.unwrap_or(range / 3), strike: own.strike, launched: None, penetration: own.penetration })
+    Some(ThrowAs {
+        range,
+        effective: own.effective.unwrap_or(range / 3),
+        strike: own.strike,
+        launched: None,
+        penetration: own.penetration,
+        scales_with: own.scales_with,
+    })
 }
 
 /// How a thrower throws a thing, given what it wears: the rules
@@ -183,6 +216,12 @@ pub struct ThrowRules<'w, 's> {
 }
 
 impl ThrowRules<'_, '_> {
+    /// The percent a hit by `thrower` is scaled by for `stat`, as
+    /// [`attack_scale_pct`](crate::combat::attack_scale_pct) reads it.
+    fn scale_pct(&self, thrower: Entity, stat: Option<StatId>) -> i32 {
+        crate::combat::attack_scale_pct(self.stats.get(thrower).ok().map(|s| &s.0), self.registries.as_deref(), stat)
+    }
+
     /// Whether the game rolls a throw to hit before its target's shield is asked.
     fn dodge_first(&self) -> bool {
         self.combat.as_deref().is_some_and(|c| c.dodge_first)
@@ -333,6 +372,9 @@ pub(crate) struct ThrowLanding {
     odds: Option<atglyph_rules::Odds>,
     /// The percent of its target's armor roll it ignores.
     penetration: u32,
+    /// The percent its hit is scaled by, read as it left the hand, `None`
+    /// for a throw that scales with no stat.
+    scale: Option<i32>,
 }
 
 impl crate::cue::Lands for ThrowLanding {}
@@ -393,7 +435,7 @@ pub(crate) fn resolve_throws(
         let pace = crate::combat::AttackSpeed::combined(
             paces.get(actor).into_iter().chain(worn.iter().flat_map(|w| w.worn()).filter_map(|(_, e)| paces.get(e).ok())).copied(),
         );
-        let ThrowAs { range, strike, launched, penetration, .. } = thrown_as;
+        let ThrowAs { range, strike, launched, penetration, scales_with, .. } = thrown_as;
         let spares = |who: Entity| crate::combat::spared(throws.combat.as_deref(), &sides, actor, who);
         let Flight { struck, rests, .. } = flight(&map, &occupancy, pos.0, at, range, spares);
 
@@ -417,7 +459,8 @@ pub(crate) fn resolve_throws(
         let odds = struck.and_then(|who| marks.odds(actor, who, crate::accuracy::Attempt::Throw(&thrown_as), 0));
         let to = struck.map(|who| Anchor::on(who, rests)).unwrap_or(Anchor::cell(rests));
         cues.write(Cued { actor, cue: Cue::Flight { from: Anchor::on(actor, pos.0), to, look: LookOf::Item(thrown) } });
-        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, launched, odds, penetration };
+        let scale = scales_with.map(|stat| throws.scale_pct(actor, Some(stat)));
+        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, launched, odds, penetration, scale };
         resolution.done(actor, atglyph_core::turn::scaled_cost(BASE_ACTION_COST, pace));
         // The turn is spent on the throw. With something watching, the
         // knife is in the air until its flight has been seen, and lies
@@ -475,7 +518,7 @@ impl Defenders<'_, '_, '_> {
 /// by that moment and gone before anyone could pick it up; anything else
 /// lies where it came to rest.
 fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut CombatRng, on: &mut Defenders, reports: &mut ThrowReports) {
-    let ThrowLanding { actor, item, rests, struck, strike, launched, odds, penetration } = landing;
+    let ThrowLanding { actor, item, rests, struck, strike, launched, odds, penetration, scale } = landing;
     commands.entity(item).insert((Position(rests), OnMap(map)));
     let target = struck.filter(|who| on.alive.contains(*who));
     // Rolled where the damage is rolled, as it lands, so a watched throw
@@ -503,6 +546,7 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
         // Floored where it is rolled, as a blow is: a throw that rolls
         // below nothing has missed, not healed.
         let amount = dice.roll(&mut **rng).max(0);
+        let amount = scale.map_or(amount, |pct| atglyph_rules::arms::scale_pct(amount, pct));
         reports.damage.write(DamageEvent::arriving(target, Hit::by(actor, kind, amount).piercing(penetration), crate::combat::DamageRoute::Thrown));
     }
     reports.events.write(ItemEvent::Thrown { actor, item, at: Position(rests), struck });
@@ -640,8 +684,14 @@ mod tests {
         /// for 3, worn by the player, or only carried.
         fn launcher(&mut self, tag: u32, worn: bool) -> Entity {
             let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-            let launcher =
-                Launcher { ammo: atglyph_rules::TagId::from_raw(tag), effective: 3, range: 9, strike: (self.sides.kind, DiceRoll::flat(3)), penetration: 0 };
+            let launcher = Launcher {
+                ammo: atglyph_rules::TagId::from_raw(tag),
+                effective: 3,
+                range: 9,
+                strike: (self.sides.kind, DiceRoll::flat(3)),
+                penetration: 0,
+                scales_with: None,
+            };
             let e = self.app.world_mut().spawn((Item, launcher, crate::items::Wearable(shape.clone()), Name::new("launcher"))).id();
             self.app.world_mut().get_mut::<Inventory>(self.player).unwrap().items.push(e);
             let mut equipment = atglyph_rules::Equipment::with_slot_count(1);
@@ -726,11 +776,11 @@ mod tests {
         let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
         let strike = Some((kind, DiceRoll::flat(1)));
         let rangeless = Throwable::new(None, strike);
-        assert_eq!(resolve(&rangeless, Some(6), None), Some(ThrowAs { range: 6, effective: 2, strike, launched: None, penetration: 0 }));
+        assert_eq!(resolve(&rangeless, Some(6), None), Some(ThrowAs { range: 6, effective: 2, strike, launched: None, penetration: 0, scales_with: None }));
         assert_eq!(resolve(&rangeless, None, None), None, "no range and no reach: it cannot be thrown");
         let ranged = Throwable::new(Some(9), strike).effective_to(4);
-        assert_eq!(resolve(&ranged, Some(6), None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0 }));
-        assert_eq!(resolve(&ranged, None, None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0 }));
+        assert_eq!(resolve(&ranged, Some(6), None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
+        assert_eq!(resolve(&ranged, None, None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
     }
 
     #[test]
@@ -774,15 +824,22 @@ mod tests {
     fn a_launched_thing_flies_and_strikes_as_its_launcher_says_not_as_it_would_by_hand() {
         let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
         let arrow = Throwable::new(Some(6), Some((kind, DiceRoll::new(1, 2)))).effective_to(2);
-        let launcher = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 4, range: 10, strike: (kind, DiceRoll::new(1, 6)), penetration: 0 };
+        let launcher = Launcher {
+            ammo: atglyph_rules::TagId::from_raw(0),
+            effective: 4,
+            range: 10,
+            strike: (kind, DiceRoll::new(1, 6)),
+            penetration: 0,
+            scales_with: None,
+        };
         let bow = Entity::from_bits(7);
         assert_eq!(
             resolve(&arrow, None, Some((bow, &launcher))),
-            Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 6))), launched: Some(bow), penetration: 0 })
+            Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 6))), launched: Some(bow), penetration: 0, scales_with: None })
         );
         assert_eq!(
             resolve(&arrow, None, None),
-            Some(ThrowAs { range: 6, effective: 2, strike: Some((kind, DiceRoll::new(1, 2))), launched: None, penetration: 0 })
+            Some(ThrowAs { range: 6, effective: 2, strike: Some((kind, DiceRoll::new(1, 2))), launched: None, penetration: 0, scales_with: None })
         );
     }
 
@@ -793,9 +850,16 @@ mod tests {
     #[test]
     fn a_launcher_gives_its_range_and_roll_whatever_the_thing_launched_and_the_throwers_reach() {
         let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
-        let launcher = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 4, range: 10, strike: (kind, DiceRoll::new(1, 4)), penetration: 0 };
+        let launcher = Launcher {
+            ammo: atglyph_rules::TagId::from_raw(0),
+            effective: 4,
+            range: 10,
+            strike: (kind, DiceRoll::new(1, 4)),
+            penetration: 0,
+            scales_with: None,
+        };
         let e = Entity::from_bits(7);
-        let shot = Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 4))), launched: Some(e), penetration: 0 });
+        let shot = Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 4))), launched: Some(e), penetration: 0, scales_with: None });
         let rangeless = Throwable::new(None, Some((kind, DiceRoll::flat(2))));
         assert_eq!(resolve(&rangeless, Some(5), Some((e, &launcher))), shot, "not the reach added to");
         assert_eq!(resolve(&rangeless, None, Some((e, &launcher))), shot, "nor wanting one");
@@ -845,7 +909,7 @@ mod tests {
         rig.throw(knife, 4);
         assert_eq!(rig.hp(target), 19 - 8 + 1, "half of four ignored, so two comes off ten");
         let bow = rig.launcher(0, true);
-        let five = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 3, range: 9, strike: (kind, ten), penetration: 100 };
+        let five = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 3, range: 9, strike: (kind, ten), penetration: 100, scales_with: None };
         rig.app.world_mut().entity_mut(bow).insert(five);
         let arrow = Throwable::new(Some(6), Some((kind, ten))).piercing(0);
         let missile = rig.app.world_mut().spawn((Item, arrow, crate::items::Tagged(vec![atglyph_rules::TagId::from_raw(0)]), Name::new("arrow"))).id();
@@ -853,6 +917,40 @@ mod tests {
         let before = rig.hp(target);
         rig.throw(missile, 4);
         assert_eq!(rig.hp(target), before - 10, "the launcher ignores all of it, the arrow's own none");
+    }
+
+    /// A throw is scaled by the stat its own scaling names and a shot by
+    /// the launcher's, each a percent of the whole hit: a flat ten thrown
+    /// at twenty on one stat deals twelve, and shot at minus twenty on
+    /// another deals eight.
+    #[test]
+    fn a_throw_and_a_shot_scale_by_their_own_stats() {
+        let mut rig = Rig::new();
+        let kind = rig.sides.kind;
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("vigor", 0), atglyph_rules::StatDef::new("aim", 0)]).unwrap();
+        let (vigor, aim) = (stats.expect("vigor"), stats.expect("aim"));
+        rig.app.world_mut().resource_mut::<crate::registries::Registries>().stats = stats;
+        let mut block = atglyph_rules::stats::Stats::new();
+        block.set_base(vigor, 20);
+        block.set_base(aim, -20);
+        rig.app.world_mut().entity_mut(rig.player).insert(crate::status::StatBlock(block));
+        let ten = DiceRoll::flat(10);
+        let target = rig.mark(4);
+        rig.app.world_mut().entity_mut(target).insert(Health::full(100));
+        let knife = rig.app.world_mut().spawn((Item, Throwable::new(Some(6), Some((kind, ten))).scaled_by(vigor), Name::new("knife"))).id();
+        rig.app.world_mut().get_mut::<Inventory>(rig.player).unwrap().items.push(knife);
+        rig.throw(knife, 4);
+        assert_eq!(rig.hp(target), 100 - 12, "ten, twenty percent more");
+
+        let bow = rig.launcher(0, true);
+        let shot = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 3, range: 9, strike: (kind, ten), penetration: 0, scales_with: Some(aim) };
+        rig.app.world_mut().entity_mut(bow).insert(shot);
+        let arrow = Throwable::new(Some(6), Some((kind, ten))).scaled_by(vigor);
+        let missile = rig.app.world_mut().spawn((Item, arrow, crate::items::Tagged(vec![atglyph_rules::TagId::from_raw(0)]), Name::new("arrow"))).id();
+        rig.app.world_mut().get_mut::<Inventory>(rig.player).unwrap().items.push(missile);
+        let before = rig.hp(target);
+        rig.throw(missile, 4);
+        assert_eq!(rig.hp(target), before - 8, "the launcher's stat, not the arrow's: ten, twenty percent less");
     }
 
     /// A launched thing strikes for the launcher's roll alone: its own,
@@ -868,6 +966,7 @@ mod tests {
             range: 9,
             strike: (kind, DiceRoll { num: 0, sides: 0, bonus: 5 }),
             penetration: 0,
+            scales_with: None,
         };
         rig.app.world_mut().entity_mut(bow).insert(five);
         let target = rig.mark(4);

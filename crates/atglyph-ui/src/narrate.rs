@@ -2224,7 +2224,7 @@ mod tests {
         let (player, kind) = (stage.player, stage.kind);
         let ammo = atglyph_rules::TagId::from_raw(0);
         let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-        let launcher = Launcher { ammo, effective: 3, range: 10, strike: (kind, atglyph_core::DiceRoll::flat(1)), penetration: 0 };
+        let launcher = Launcher { ammo, effective: 3, range: 10, strike: (kind, atglyph_core::DiceRoll::flat(1)), penetration: 0, scales_with: None };
         let launcher_item = stage.app.world_mut().spawn((Item, Name::new("launcher"), launcher, Wearable(shape.clone()))).id();
         let pellet = stage
             .app
@@ -2250,7 +2250,7 @@ mod tests {
         let (player, kind) = (stage.player, stage.kind);
         let ammo = atglyph_rules::TagId::from_raw(0);
         let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-        let launcher = Launcher { ammo, effective: 3, range: 10, strike: (kind, atglyph_core::DiceRoll::flat(1)), penetration: 0 };
+        let launcher = Launcher { ammo, effective: 3, range: 10, strike: (kind, atglyph_core::DiceRoll::flat(1)), penetration: 0, scales_with: None };
         let launcher_item = stage.app.world_mut().spawn((Item, Name::new("launcher"), launcher, Wearable(shape.clone()))).id();
         let strike = Some((kind, atglyph_core::DiceRoll::flat(1)));
         let pellet = stage.app.world_mut().spawn((Item, Name::new("pellet"), Tagged(vec![ammo]), Throwable::new(Some(6), strike))).id();

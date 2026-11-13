@@ -380,7 +380,13 @@ impl Duelists<'_, '_> {
     ) -> atglyph_rules::forecast::Arms<'a> {
         let arms = self.loadout.arms(who, blows, shots);
         match launched {
-            Some(shot) => atglyph_rules::forecast::Arms { ranged_cost: None, ranged_penetration: shot.penetration, range: shot.range, ..arms },
+            Some(shot) => atglyph_rules::forecast::Arms {
+                ranged_cost: None,
+                ranged_penetration: shot.penetration,
+                ranged_scale_pct: self.loadout.scale_pct(who, shot.scales_with),
+                range: shot.range,
+                ..arms
+            },
             None => arms,
         }
     }
@@ -998,6 +1004,33 @@ mod tests {
         assert_eq!(blows_to_fell(100), Some(2), "10 health, a blow of 5 with all the armor ignored is 5");
     }
 
+    /// The look panel's forecast scales the player's blow by the stat it
+    /// is scaled with, as the fight does: a blow of five at plus fifty
+    /// percent is seven and fells ten health in two, against five at none.
+    #[test]
+    fn the_forecast_scales_the_players_blow_by_its_stat() {
+        let blows_to_fell = |scaled: bool| {
+            let mut stage = stage();
+            let might = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("might", 50)]).unwrap();
+            let id = might.expect("might");
+            stage.app.world_mut().resource_mut::<atglyph_bevy::registries::Registries>().stats = might;
+            let weakling = stage.actor("a weakling", 'w', 1, 0);
+            stage.app.world_mut().entity_mut(weakling).insert(Armor::flat(0));
+            {
+                let mut blow = stage.app.world_mut().get_mut::<MeleeAttack>(stage.player).unwrap();
+                blow.dice = atglyph_core::DiceRoll::flat(4);
+                if scaled {
+                    blow.scales_with = Some(id);
+                }
+            }
+            stage.tick();
+            stage.press(CursorKeys::default().look);
+            stage.app.world().resource::<InspectView>().duel.expect("a duel").turns_to_fell
+        };
+        assert_eq!(blows_to_fell(false), Some(3), "10 health, a blow of 4");
+        assert_eq!(blows_to_fell(true), Some(2), "10 health, a blow of 4 grown by 50 percent is 6");
+    }
+
     /// A subject that adds its own blow to the blade it wears is forecast
     /// to strike for both, as the fight strikes: a flat six and its own
     /// 1d4 is 8.5 a blow, four into the player's thirty, where the blade
@@ -1187,7 +1220,8 @@ mod tests {
         let kind = stage.kind;
         let ammo = atglyph_rules::TagId::from_raw(0);
         let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
-        let launcher = atglyph_bevy::Launcher { ammo, effective: 8, range: 20, strike: (kind, atglyph_core::DiceRoll::flat(roll)), penetration: 0 };
+        let launcher =
+            atglyph_bevy::Launcher { ammo, effective: 8, range: 20, strike: (kind, atglyph_core::DiceRoll::flat(roll)), penetration: 0, scales_with: None };
         let w = stage.app.world_mut();
         let bow = w.spawn((Item, Name::new("bow"), launcher, Wearable(shape.clone()))).id();
         let mut bag = vec![bow];

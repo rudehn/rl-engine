@@ -152,6 +152,11 @@ pub struct MeleeAttack {
     /// 0 ignores none, 100 ignores all of it. Every strike of the blow,
     /// the extra ones a wearer's [`BonusDamage`] adds included, carries it.
     pub penetration: u32,
+    /// The stat a blow grows with: the whole hit, the extra strikes beside
+    /// it too, is scaled by that percent of the attacker's, after the
+    /// unaware multiplier and before armor. `None` is not scaled. See
+    /// [`attack_scale_pct`].
+    pub scales_with: Option<StatId>,
 }
 
 impl MeleeAttack {
@@ -162,7 +167,7 @@ impl MeleeAttack {
     /// A constructor rather than a literal, so a field that is only ever
     /// wanted by some games is added without touching every call site.
     pub const fn new(kind: DamageKindId, dice: DiceRoll) -> Self {
-        Self { kind, dice, cost: None, look: None, shape: None, unaware: None, versatile: None, also: None, penetration: 0 }
+        Self { kind, dice, cost: None, look: None, shape: None, unaware: None, versatile: None, also: None, penetration: 0, scales_with: None }
     }
 
     /// The blow `part` describes, costing `cost` hundredths of a step, or
@@ -201,6 +206,13 @@ impl MeleeAttack {
     /// A blow ignores `percent` percent of its target's armor roll.
     pub const fn piercing(mut self, percent: u32) -> Self {
         self.penetration = percent;
+        self
+    }
+
+    /// A blow grows by the percent its wielder has of `stat`, or shrinks by
+    /// a negative one, a hit never below nought.
+    pub const fn scaled_by(mut self, stat: StatId) -> Self {
+        self.scales_with = Some(stat);
         self
     }
 
@@ -259,13 +271,15 @@ pub struct RangedAttack {
     /// The share of its target's armor roll a shot ignores, in percent:
     /// 0 ignores none, 100 ignores all of it.
     pub penetration: u32,
+    /// The stat a shot grows with, as [`MeleeAttack::scales_with`].
+    pub scales_with: Option<StatId>,
 }
 
 impl RangedAttack {
     /// A shot of `kind` rolling `dice` out to `range`, costing an ordinary
     /// turn, flying nothing and striking its target alone.
     pub const fn new(kind: DamageKindId, dice: DiceRoll, range: i32) -> Self {
-        Self { kind, dice, range, effective: None, cost: None, look: None, shape: None, penetration: 0 }
+        Self { kind, dice, range, effective: None, cost: None, look: None, shape: None, penetration: 0, scales_with: None }
     }
 
     /// The shot `part` describes, costing `cost` hundredths of a step, or
@@ -295,6 +309,13 @@ impl RangedAttack {
     /// A shot ignores `percent` percent of its target's armor roll.
     pub const fn piercing(mut self, percent: u32) -> Self {
         self.penetration = percent;
+        self
+    }
+
+    /// A shot grows by the percent its shooter has of `stat`, as
+    /// [`MeleeAttack::scaled_by`].
+    pub const fn scaled_by(mut self, stat: StatId) -> Self {
+        self.scales_with = Some(stat);
         self
     }
 
@@ -952,6 +973,12 @@ impl Loadout<'_, '_> {
         self.stats.get(who).map_or(0, |s| s.0.value(stat, &registries.stats))
     }
 
+    /// The percent a hit by `who` is scaled by for `stat`: its value of the
+    /// stat, or nought for an attack that names none. See [`attack_scale_pct`].
+    pub fn scale_pct(&self, who: Entity, stat: Option<StatId>) -> i32 {
+        attack_scale_pct(self.stats.get(who).ok().map(|s| &s.0), self.registries.as_deref(), stat)
+    }
+
     /// The armor a blow on `who` meets, as the pieces it is rolled from:
     /// its own, every worn item's at its level, and the armor stat as a
     /// flat piece. Rolled once for each hit that lands; a panel shows its
@@ -1100,9 +1127,11 @@ impl Loadout<'_, '_> {
             melee_also: self.melee(who).and_then(|m| m.also),
             melee_cost: self.melee(who).and_then(|m| m.cost),
             melee_penetration: self.melee(who).map_or(0, |m| m.penetration),
+            melee_scale_pct: self.scale_pct(who, self.melee(who).and_then(|m| m.scales_with)),
             ranged: shots,
             ranged_cost: shot.and_then(|r| r.cost),
             ranged_penetration: shot.map_or(0, |r| r.penetration),
+            ranged_scale_pct: self.scale_pct(who, shot.and_then(|r| r.scales_with)),
             range: shot.map_or(0, |r| r.range),
         }
     }
@@ -1211,6 +1240,22 @@ impl ShotLanding {
 
 impl crate::cue::Lands for ShotLanding {}
 
+/// The percent a hit grows by for an attack that scales with `stat`: the
+/// attacker's value of it, so the hit is multiplied by a hundred and that
+/// percent over a hundred. Nought for an attack that names no stat, and when
+/// there is no registry to read it against. An attacker with no stats, or
+/// without the stat set, reads the stat's registry base, as every stat does.
+///
+/// The one reading the resolvers and the fight forecast share, so a panel
+/// scales as the blow does.
+pub fn attack_scale_pct(stats: Option<&atglyph_rules::Stats>, registries: Option<&crate::registries::Registries>, stat: Option<StatId>) -> i32 {
+    let (Some(stat), Some(registries)) = (stat, registries) else { return 0 };
+    match stats {
+        Some(stats) => stats.value(stat, &registries.stats),
+        None => atglyph_rules::Stats::new().value(stat, &registries.stats),
+    }
+}
+
 /// The attack one blow or shot is made with, as [`Loadout`] chose it.
 struct ChosenAttack {
     from: Option<Entity>,
@@ -1228,6 +1273,9 @@ struct ChosenAttack {
     unaware: Option<u32>,
     /// The percent of the target's armor roll it ignores.
     penetration: u32,
+    /// The percent its whole hit is scaled by, `None` for an attack that
+    /// scales with no stat.
+    scale: Option<i32>,
 }
 
 /// Turns attack intents into damage events: a melee strike on an
@@ -1318,6 +1366,7 @@ pub(crate) fn resolve_attacks(
                 shape: m.shape,
                 unaware: m.unaware.or(house),
                 penetration: m.penetration,
+                scale: m.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
             }),
             Some(atglyph_rules::arms::Reach::Ranged) => gun.map(|(from, r)| ChosenAttack {
                 from,
@@ -1330,10 +1379,11 @@ pub(crate) fn resolve_attacks(
                 shape: r.shape,
                 unaware: None,
                 penetration: r.penetration,
+                scale: r.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
             }),
             None => None,
         };
-        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware, penetration }) = chosen else {
+        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware, penetration, scale }) = chosen else {
             resolution.done(actor, atglyph_core::turn::BASE_ACTION_COST);
             continue;
         };
@@ -1396,6 +1446,9 @@ pub(crate) fn resolve_attacks(
                 hits.extend(strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(penetration)));
                 for hit in &mut hits {
                     hit.amount = atglyph_rules::arms::scale_unaware(hit.amount, worth);
+                    if let Some(pct) = scale {
+                        hit.amount = atglyph_rules::arms::scale_pct(hit.amount, pct);
+                    }
                 }
             }
             let shot = ShotLanding {
@@ -2380,6 +2433,32 @@ mod tests {
         assert_eq!(dealt(0), vec![1, 1], "no penetration, all four comes off each");
         assert_eq!(dealt(50), vec![3, 3], "half of four ignored, so two comes off each");
         assert_eq!(dealt(100), vec![5, 5], "all of it ignored");
+    }
+
+    /// A blow scaled by a stat grows by that percent of the whole hit, the
+    /// extra strike beside it too: an attacker with fifty on the stat deals
+    /// fifteen for a flat ten, and a blow with no stat named is not scaled.
+    #[test]
+    fn a_blow_scaled_by_a_stat_grows_by_its_percent() {
+        use atglyph_rules::{Modifier, Op, StatDef};
+        let dealt = |scale: bool, has: Option<i32>| {
+            let arm = move |kind| {
+                let blow = MeleeAttack::new(kind, DiceRoll::flat(10));
+                (if scale { blow.scaled_by(atglyph_rules::StatId::from_raw(0)) } else { blow }, BonusDamage(vec![(kind, DiceRoll::flat(4))]))
+            };
+            let (mut app, _, player, target) = duel(1, false, arm);
+            app.world_mut().resource_mut::<Registries>().stats = atglyph_rules::Registry::from_defs(vec![StatDef::new("might", 20)]).unwrap();
+            if let Some(extra) = has {
+                let mut block = StatBlock::default();
+                block.0.add(Modifier::new(atglyph_rules::StatId::from_raw(0), Op::Add(extra), atglyph_rules::stats::ModifierSource::Game(7)));
+                app.world_mut().entity_mut(player).insert(block);
+            }
+            strikes_dealt(&mut app, player, target, 1).remove(0)
+        };
+        assert_eq!(dealt(true, Some(30)), vec![15, 6], "fifty percent of the whole hit, each strike");
+        assert_eq!(dealt(false, Some(30)), vec![10, 4], "no stat named, no scaling");
+        assert_eq!(dealt(true, Some(-170)), vec![0, 0], "never below nought");
+        assert_eq!(dealt(true, None), vec![12, 4], "an attacker with no stats reads the registry's base, twenty");
     }
 
     /// Armor of a die is rolled on `CombatRng` for every hit: what a run of

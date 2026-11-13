@@ -1345,7 +1345,7 @@ mod tests {
         let cap = w.spawn((Item, Name::new("cap"), Wearable(EquipShape::in_slot(head)), Armor::flat(1))).id();
         let dagger = w.spawn((Item, Name::new("dagger"), Wearable(EquipShape::in_slot(left)), MeleeAttack::new(kind, DiceRoll::new(1, 4)))).id();
         let helm = w.spawn((Item, Name::new("helm"), Wearable(EquipShape::in_slot(head)), Armor::flat(2))).id();
-        let launcher = atglyph_bevy::Launcher { ammo: arrow, effective: 2, range: 4, strike: (kind, DiceRoll::new(1, 4)), penetration: 0 };
+        let launcher = atglyph_bevy::Launcher { ammo: arrow, effective: 2, range: 4, strike: (kind, DiceRoll::new(1, 4)), penetration: 0, scales_with: None };
         let bow = w.spawn((Item, Name::new("bow"), Wearable(EquipShape::in_slot(right).and_claims(left)), launcher)).id();
         let scarf = w.spawn((Item, Name::new("scarf"), Wearable(EquipShape::in_slot(neck)), Armor::flat(1))).id();
         let pebble = w.spawn((Item, Name::new("pebble"))).id();
@@ -1767,7 +1767,7 @@ mod tests {
                 Item,
                 Name::new("sling"),
                 Wearable(EquipShape::in_slot(right)),
-                atglyph_bevy::Launcher { ammo: stone, effective: 1, range: 2, strike: (kind, DiceRoll::new(1, 2)), penetration: 0 },
+                atglyph_bevy::Launcher { ammo: stone, effective: 1, range: 2, strike: (kind, DiceRoll::new(1, 2)), penetration: 0, scales_with: None },
             ))
             .id();
         let bow = w
@@ -1775,7 +1775,7 @@ mod tests {
                 Item,
                 Name::new("bow"),
                 Wearable(EquipShape::in_slot(right).and_claims(left)),
-                atglyph_bevy::Launcher { ammo: arrow, effective: 2, range: 4, strike: (kind, DiceRoll::new(1, 4)), penetration: 0 },
+                atglyph_bevy::Launcher { ammo: arrow, effective: 2, range: 4, strike: (kind, DiceRoll::new(1, 4)), penetration: 0, scales_with: None },
             ))
             .id();
         dress(&mut stage, vec![sling, bow], &[(sling, EquipShape::in_slot(right))], bow);
