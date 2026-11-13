@@ -101,8 +101,8 @@ impl Combatant<'_> {
     /// The one place the melee-or-shot choice is made for a forecast, so a
     /// panel cannot pick differently from the resolver.
     pub fn armed<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
-        let (strikes, blow_cost, also) = arms.wielding(arms.reach(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration: 0 }
+        let (strikes, blow_cost, also, penetration) = arms.wielding(arms.reach(distance));
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration }
     }
 
     /// A combatant fighting what `arms` gives it at `distance`, or, when
@@ -112,8 +112,8 @@ impl Combatant<'_> {
     /// a brawler across the room still says how many blows it needs. See
     /// `Arms::closing`; `armed` is the fight as it stands.
     pub fn closing<'a>(health: i32, armor: i32, speed: u32, resists: &'a Resistances, arms: &Arms<'a>, distance: i32) -> Combatant<'a> {
-        let (strikes, blow_cost, also) = arms.wielding(arms.closing(distance));
-        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration: 0 }
+        let (strikes, blow_cost, also, penetration) = arms.wielding(arms.closing(distance));
+        Combatant { health, armor, speed, blow_cost, resists, strikes, also, chance_pct: 100, guard: None, penetration }
     }
 
     /// The same combatant landing `chance_pct` percent of its attacks, so a
@@ -167,13 +167,22 @@ pub struct Arms<'a> {
     pub melee_also: Option<DiceRoll>,
     /// What one melee blow costs, `None` for the ordinary turn.
     pub melee_cost: Option<u32>,
+    /// The percent of the target's armor a melee blow ignores,
+    /// [`Combatant::penetration`].
+    pub melee_penetration: u32,
     /// Every roll one shot lands.
     pub ranged: &'a [(DamageKindId, DiceRoll)],
     /// What one shot costs, `None` for the ordinary turn.
     pub ranged_cost: Option<u32>,
+    /// The percent of the target's armor a shot ignores.
+    pub ranged_penetration: u32,
     /// The furthest cell the shot reaches. Zero with no shot.
     pub range: i32,
 }
+
+/// What one arm fights with: its rolls, its cost, the roll added to the
+/// first and the percent of armor it ignores.
+type Wielded<'a> = (&'a [(DamageKindId, DiceRoll)], Option<u32>, Option<DiceRoll>, u32);
 
 impl<'a> Arms<'a> {
     /// Nothing: an actor that cannot attack at any distance.
@@ -195,7 +204,7 @@ impl<'a> Arms<'a> {
     /// map, and a forecast that a wall may yet block is still the right
     /// forecast for the fight the two would have.
     pub fn at(&self, distance: i32) -> (&'a [(DamageKindId, DiceRoll)], Option<u32>) {
-        let (rolls, cost, _) = self.wielding(self.reach(distance));
+        let (rolls, cost, ..) = self.wielding(self.reach(distance));
         (rolls, cost)
     }
 
@@ -209,11 +218,11 @@ impl<'a> Arms<'a> {
 
     /// The rolls, the cost and the roll added to the main one of the arm
     /// `reach` names, and nothing at all for `None`.
-    fn wielding(&self, reach: Option<crate::arms::Reach>) -> (&'a [(DamageKindId, DiceRoll)], Option<u32>, Option<DiceRoll>) {
+    fn wielding(&self, reach: Option<crate::arms::Reach>) -> Wielded<'a> {
         match reach {
-            Some(crate::arms::Reach::Melee) => (self.melee, self.melee_cost, self.melee_also),
-            Some(crate::arms::Reach::Ranged) => (self.ranged, self.ranged_cost, None),
-            None => (&[], None, None),
+            Some(crate::arms::Reach::Melee) => (self.melee, self.melee_cost, self.melee_also, self.melee_penetration),
+            Some(crate::arms::Reach::Ranged) => (self.ranged, self.ranged_cost, None, self.ranged_penetration),
+            None => (&[], None, None, 0),
         }
     }
 
@@ -658,7 +667,16 @@ mod tests {
         let kind = kinds.expect("kinetic");
         let melee = [(kind, DiceRoll::flat(3))];
         let ranged = [(kind, DiceRoll::flat(7))];
-        let arms = Arms { melee: &melee, melee_also: None, melee_cost: Some(50), ranged: &ranged, ranged_cost: Some(200), range: 6 };
+        let arms = Arms {
+            melee: &melee,
+            melee_also: None,
+            melee_cost: Some(50),
+            melee_penetration: 0,
+            ranged: &ranged,
+            ranged_cost: Some(200),
+            ranged_penetration: 0,
+            range: 6,
+        };
 
         assert_eq!(arms.at(1), (&melee[..], Some(50)), "beside it, the blow");
         assert_eq!(arms.at(0), (&melee[..], Some(50)), "and a thing measured against itself reads as adjacent");
@@ -678,9 +696,11 @@ mod tests {
         let stages: [&dyn DamageStage<u32>; 0] = [];
 
         let shot = [(kind, DiceRoll::flat(5))];
-        let gunner = Arms { melee: &[], melee_also: None, melee_cost: None, ranged: &shot, ranged_cost: None, range: 8 };
+        let gunner =
+            Arms { melee: &[], melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &shot, ranged_cost: None, ranged_penetration: 0, range: 8 };
         let swing = [(kind, DiceRoll::flat(5))];
-        let brawler = Arms { melee: &swing, melee_also: None, melee_cost: None, ranged: &[], ranged_cost: None, range: 0 };
+        let brawler =
+            Arms { melee: &swing, melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &[], ranged_cost: None, ranged_penetration: 0, range: 0 };
 
         fn at<'a>(arms: &Arms<'a>, none: &'a Resistances, d: i32) -> Combatant<'a> {
             Combatant::armed(20, 0, 100, none, arms, d)
@@ -709,9 +729,11 @@ mod tests {
         let none = Resistances::new();
         let stages: [&dyn DamageStage<u32>; 0] = [];
         let shot = [(kind, DiceRoll::flat(5))];
-        let gunner = Arms { melee: &[], melee_also: None, melee_cost: None, ranged: &shot, ranged_cost: None, range: 8 };
+        let gunner =
+            Arms { melee: &[], melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &shot, ranged_cost: None, ranged_penetration: 0, range: 8 };
         let swing = [(kind, DiceRoll::flat(10))];
-        let brawler = Arms { melee: &swing, melee_also: None, melee_cost: None, ranged: &[], ranged_cost: None, range: 0 };
+        let brawler =
+            Arms { melee: &swing, melee_also: None, melee_cost: None, melee_penetration: 0, ranged: &[], ranged_cost: None, ranged_penetration: 0, range: 0 };
         let closing = |arms: &Arms<'_>, d: i32| {
             duel(&Combatant::closing(20, 0, 100, &none, arms, d), &Combatant::unarmed(20, 0, 100, &none), &kinds, &stages).turns_to_fell
         };
@@ -734,7 +756,16 @@ mod tests {
         let none = Resistances::new();
         let kind = kinds.expect("kinetic");
         let (swing, shot) = ([(kind, DiceRoll::flat(5))], [(kind, DiceRoll::flat(5))]);
-        let arms = Arms { melee: &swing, melee_also: Some(DiceRoll::flat(2)), melee_cost: None, ranged: &shot, ranged_cost: None, range: 8 };
+        let arms = Arms {
+            melee: &swing,
+            melee_also: Some(DiceRoll::flat(2)),
+            melee_cost: None,
+            melee_penetration: 0,
+            ranged: &shot,
+            ranged_cost: None,
+            ranged_penetration: 0,
+            range: 8,
+        };
         let armored = Combatant::unarmed(20, 3, 100, &none);
         let per_blow = |d: i32| expected_damage::<u32>(&Combatant::armed(20, 0, 100, &none, &arms, d), &armored, &kinds, &stages);
         assert!((per_blow(1) - 4.0).abs() < 0.01, "five and two in one hit, less three, got {}", per_blow(1));
@@ -776,6 +807,21 @@ mod tests {
         let (open, _) = landed_behind(None, 200);
         let (guarded, _) = landed_behind(Some(ShieldDef { chance: 50, blocks: 3 }), 200);
         assert!((guarded / open - 0.5).abs() < 0.001, "all met, half turned aside, got {}", guarded / open);
+    }
+
+    /// A combatant built from arms takes the penetration of the arm it
+    /// fights with: the blow's beside it, the shot's at range.
+    #[test]
+    fn a_combatant_armed_from_arms_takes_the_penetration_of_the_arm_it_fights_with() {
+        let kinds = kinds();
+        let kinetic = kinds.expect("kinetic");
+        let none = Resistances::new();
+        let swing = [(kinetic, DiceRoll::flat(5))];
+        let shot = [(kinetic, DiceRoll::flat(5))];
+        let arms = Arms { melee: &swing, melee_penetration: 25, ranged: &shot, ranged_penetration: 75, range: 8, ..Arms::default() };
+        assert_eq!(Combatant::armed(10, 0, 100, &none, &arms, 1).penetration, 25, "beside it, the blow's");
+        assert_eq!(Combatant::armed(10, 0, 100, &none, &arms, 5).penetration, 75, "at range, the shot's");
+        assert_eq!(Combatant::closing(10, 0, 100, &none, &arms, 5).penetration, 75, "closing reads the arm it would fight with");
     }
 
     /// A flat ten at half penetration against armor averaging eight is

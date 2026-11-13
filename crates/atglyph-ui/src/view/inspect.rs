@@ -380,7 +380,7 @@ impl Duelists<'_, '_> {
     ) -> atglyph_rules::forecast::Arms<'a> {
         let arms = self.loadout.arms(who, blows, shots);
         match launched {
-            Some(shot) => atglyph_rules::forecast::Arms { ranged_cost: None, range: shot.range, ..arms },
+            Some(shot) => atglyph_rules::forecast::Arms { ranged_cost: None, ranged_penetration: shot.penetration, range: shot.range, ..arms },
             None => arms,
         }
     }
@@ -974,6 +974,28 @@ mod tests {
         let (truly, said) = forecast(2, 3, false);
         assert!(!said, "nothing taken off, nothing said");
         assert_ne!(truly, seemed, "the true fight is another one");
+    }
+
+    /// The look panel's forecast counts the player's weapon penetration:
+    /// the same blow into the same armor fells a foe in fewer blows when
+    /// it pierces, as the fight itself plays it.
+    #[test]
+    fn the_forecast_counts_the_penetration_of_the_players_blow() {
+        let blows_to_fell = |pierce: u32| {
+            let mut stage = stage();
+            let weakling = stage.actor("a weakling", 'w', 1, 0);
+            stage.app.world_mut().entity_mut(weakling).insert(Armor::flat(4));
+            {
+                let mut blow = stage.app.world_mut().get_mut::<MeleeAttack>(stage.player).unwrap();
+                blow.dice = atglyph_core::DiceRoll::flat(5);
+                blow.penetration = pierce;
+            }
+            stage.tick();
+            stage.press(CursorKeys::default().look);
+            stage.app.world().resource::<InspectView>().duel.expect("a duel").turns_to_fell
+        };
+        assert_eq!(blows_to_fell(0), Some(10), "10 health, a blow of 5 less 4 armor is 1");
+        assert_eq!(blows_to_fell(100), Some(2), "10 health, a blow of 5 with all the armor ignored is 5");
     }
 
     /// A subject that adds its own blow to the blade it wears is forecast

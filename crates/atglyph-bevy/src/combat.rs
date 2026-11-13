@@ -1099,8 +1099,10 @@ impl Loadout<'_, '_> {
             melee: blows,
             melee_also: self.melee(who).and_then(|m| m.also),
             melee_cost: self.melee(who).and_then(|m| m.cost),
+            melee_penetration: self.melee(who).map_or(0, |m| m.penetration),
             ranged: shots,
             ranged_cost: shot.and_then(|r| r.cost),
+            ranged_penetration: shot.map_or(0, |r| r.penetration),
             range: shot.map_or(0, |r| r.range),
         }
     }
