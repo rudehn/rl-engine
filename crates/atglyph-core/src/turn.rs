@@ -77,16 +77,19 @@ pub enum Pace {
 }
 
 /// The speed one pace comes to when paces are split: `base`, in percent of
-/// the common hundred, with `added` percent added, held to `bounds`.
+/// the common hundred, with `added` percent added, the sum scaled by `pct`
+/// percent, held to `bounds`.
 ///
-/// Every modifier is a percent of the common hundred and they add before
-/// they apply, so haste of fifty, a ring of twenty and a slow kind's minus
-/// ten make 160, not a product of the three; only the total is held to the
-/// bounds, so a modifier past one end is still worth something against one
-/// past the other. Integer throughout, and a total too large for a `u32`
-/// is its upper bound.
-pub fn paced(base: i64, added: i64, bounds: RangeInclusive<u32>) -> u32 {
-    let total = base.saturating_add(added);
+/// Every added modifier is a percent of the common hundred and they add
+/// before they apply, so haste of fifty, a ring of twenty and a slow kind's
+/// minus ten make 160, not a product of the three. A multiplier scales the
+/// whole pace after the adds, so one of fifty halves a quick actor and a
+/// slow one alike, where minus fifty would take the same points off each.
+/// Only the total is held to the bounds, so a modifier past one end is
+/// still worth something against one past the other. Integer throughout,
+/// rounded down, and a total too large for a `u32` is its upper bound.
+pub fn paced(base: i64, added: i64, pct: i64, bounds: RangeInclusive<u32>) -> u32 {
+    let total = base.saturating_add(added).saturating_mul(pct) / 100;
     total.clamp(i64::from(*bounds.start()), i64::from(*bounds.end())) as u32
 }
 
@@ -461,14 +464,18 @@ mod tests {
     /// Modifiers add before the bounds hold the total, so a slowing past
     /// the slowest end still meets a quickening at full worth.
     #[test]
-    fn a_pace_adds_every_modifier_to_its_base_and_holds_only_the_total_to_its_bounds() {
-        assert_eq!(paced(100, 60, 20..=300), 160, "haste 50, a ring 20 and a slow kind's minus 10 make 160");
-        assert_eq!(paced(200, 0, 20..=300), 200);
-        assert_eq!(paced(100, 500, 20..=300), 300, "held to the fastest");
-        assert_eq!(paced(10, 0, 25..=400), 25, "held to the slowest");
-        assert_eq!(paced(-50, 100, 25..=400), 50, "a total under nothing before the haste still counts the haste whole");
-        assert_eq!(paced(100, -1000, 1..=u32::MAX), 1, "never below the slowest a turn is dealt at");
-        assert_eq!(paced(i64::from(u32::MAX), 100, 1..=u32::MAX), u32::MAX, "and nothing wraps");
+    fn a_pace_adds_its_modifiers_then_scales_by_its_multipliers_and_holds_only_the_total_to_its_bounds() {
+        assert_eq!(paced(100, 60, 100, 20..=300), 160, "haste 50, a ring 20 and a slow kind's minus 10 make 160");
+        assert_eq!(paced(200, 0, 100, 20..=300), 200);
+        assert_eq!(paced(100, 500, 100, 20..=300), 300, "held to the fastest");
+        assert_eq!(paced(10, 0, 100, 25..=400), 25, "held to the slowest");
+        assert_eq!(paced(-50, 100, 100, 25..=400), 50, "a total under nothing before the haste still counts the haste whole");
+        assert_eq!(paced(100, -1000, 100, 1..=u32::MAX), 1, "never below the slowest a turn is dealt at");
+        assert_eq!(paced(i64::from(u32::MAX), 100, 100, 1..=u32::MAX), u32::MAX, "and nothing wraps");
+        assert_eq!(paced(120, 0, 50, 20..=500), 60, "a multiplier of fifty halves the whole pace");
+        assert_eq!(paced(200, 0, 50, 20..=500), 100, "whatever the pace it meets");
+        assert_eq!(paced(100, 20, 50, 20..=500), 60, "the adds join before it");
+        assert_eq!(paced(100, 0, 10, 20..=500), 20, "and the total is still held to the bounds");
     }
 
     #[test]

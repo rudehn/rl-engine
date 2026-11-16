@@ -18,7 +18,7 @@ pub use atglyph_core::turn::Pace;
 use atglyph_core::turn::{BASE_ACTION_COST, paced, scaled_cost, step_cost};
 use atglyph_core::{Direction, Point, TurnQueue};
 use atglyph_grid::SpatialGrid;
-use atglyph_rules::StatId;
+use atglyph_rules::{StatChange, StatId};
 use bevy::prelude::*;
 use std::ops::RangeInclusive;
 
@@ -788,7 +788,9 @@ impl TurnRules {
     }
 
     /// Times each [`Pace`] at a speed of its own, every modifier a percent
-    /// of the common hundred added before the total is held to its bounds:
+    /// of the common hundred added, then the sum scaled by the `MulPct`
+    /// multipliers on the pace's stats, before the total is held to its
+    /// bounds:
     ///
     /// - [`Pace::Move`], a step or a change of places: the actor's own
     ///   [`Speed`], plus the [`move_speed_stat`](Self::move_speed_stat) and
@@ -802,6 +804,12 @@ impl TurnRules {
     /// - [`Pace::Other`], everything else: a hundred plus the haste, at
     ///   least one, so `Speed` makes no use of a thing quicker.
     ///
+    /// A pace stat is read with [`Stats::change`](atglyph_rules::Stats::change):
+    /// its `Add`s count in points and its `MulPct`s scale the whole pace, so
+    /// a status with `MulPct(50)` on the movement stat halves a walker of
+    /// 120 to 60 and one of 200 to 100, where `Add(-50)` would leave 70 and
+    /// 150.
+    ///
     /// Panics on bounds that hold nothing or reach nought, since a pace of
     /// nought deals no turn.
     pub fn split_paces(mut self, moving: RangeInclusive<u32>, attacking: RangeInclusive<u32>) -> Self {
@@ -812,15 +820,17 @@ impl TurnRules {
         self
     }
 
-    /// Reads `stat` as a percent added to the movement pace when paces are
-    /// split.
+    /// Reads `stat` as a change to the movement pace when paces are split:
+    /// its adds a percent of the common hundred added, its multipliers
+    /// scaling the whole pace.
     pub fn move_speed_stat(mut self, stat: StatId) -> Self {
         self.move_speed = Some(stat);
         self
     }
 
-    /// Reads `stat` as a percent added to the attack pace when paces are
-    /// split.
+    /// Reads `stat` as a change to the attack pace when paces are split:
+    /// its adds a percent of the common hundred added, its multipliers
+    /// scaling the whole pace.
     pub fn attack_speed_stat(mut self, stat: StatId) -> Self {
         self.attack_speed = Some(stat);
         self
@@ -837,8 +847,9 @@ impl TurnRules {
     /// own speed. A stat whose base is nought, then, so an actor with
     /// nothing on it is as fast as it always was; the stat's own bounds are
     /// where a game says how fast is fastest and how slow is slowest. With
-    /// paces split it is added to every pace's total instead, the same
-    /// percent of the common hundred each.
+    /// paces split its adds are added to every pace's total instead, the
+    /// same percent of the common hundred each, and its multipliers scale
+    /// every pace.
     pub fn speed_stat(mut self, stat: StatId) -> Self {
         self.speed = Some(stat);
         self
@@ -886,18 +897,32 @@ impl Speeds<'_, '_> {
     pub fn pace(&self, who: Entity, pace: Pace) -> u32 {
         let Some(rules) = self.rules.as_deref() else { return self.of(who) };
         let Some(bounds) = &rules.paces else { return self.of(who) };
-        let haste = i64::from(self.stat(who, rules.speed));
+        let haste = self.change(who, rules.speed);
+        let at = |base: i64, change: StatChange, bounds: RangeInclusive<u32>| paced(base, i64::from(change.add), i64::from(change.pct), bounds);
         match pace {
             Pace::Move => {
                 let own = self.actors.get(who).ok().and_then(|(speed, _)| speed).map_or(Speed::default().0, |s| s.0);
-                paced(i64::from(own), i64::from(self.stat(who, rules.move_speed)) + haste, bounds.moving.clone())
+                at(i64::from(own), self.change(who, rules.move_speed).and(haste), bounds.moving.clone())
             }
             Pace::Attack => {
                 let worn = self.worn.get(who).ok().into_iter().flat_map(|e| e.0.worn()).filter_map(|(_, item)| self.attack_speeds.get(item).ok());
                 let gear = AttackSpeed::added(self.attack_speeds.get(who).ok().into_iter().chain(worn).copied());
-                paced(gear, i64::from(self.stat(who, rules.attack_speed)) + haste, bounds.attacking.clone())
+                at(gear, self.change(who, rules.attack_speed).and(haste), bounds.attacking.clone())
             }
-            Pace::Other => paced(i64::from(BASE_ACTION_COST), haste, 1..=u32::MAX),
+            Pace::Other => at(i64::from(BASE_ACTION_COST), haste, 1..=u32::MAX),
+        }
+    }
+
+    /// What `stat` does to a pace on `who`, read with
+    /// [`Stats::change`](atglyph_rules::Stats::change): its adds in percent
+    /// of the common hundred and its multipliers on the whole pace; no
+    /// change when no stat is named, there is no registry, or `who` has no
+    /// stats.
+    fn change(&self, who: Entity, stat: Option<StatId>) -> StatChange {
+        let stats = self.actors.get(who).ok().and_then(|(_, stats)| stats);
+        match (stat, self.registries.as_deref(), stats) {
+            (Some(stat), Some(registries), Some(stats)) => stats.change(stat, &registries.stats),
+            _ => StatChange::NONE,
         }
     }
 
@@ -1196,6 +1221,45 @@ mod tests {
             assert_eq!(act_cost(false, 200, false, act), 50, "{act:?} at a speed of 200");
             assert_eq!(act_cost(false, 200, true, act), 34, "{act:?} at 200 hasted by half again, 300");
         }
+    }
+
+    /// What a step east costs a player of movement `speed` holding a status
+    /// that puts `op` on the movement speed stat, with the paces split.
+    fn slowed_step(speed: u32, op: Op) -> u32 {
+        let mut app = headless_app();
+        let start = crate::testing::ground(&mut app);
+        let stats = Registry::from_defs(vec![StatDef::new("move speed", 0)]).unwrap();
+        let moving = stats.expect("move speed");
+        let statuses = Registry::from_defs(vec![StatusDef::new("held").modifies(moving, op)]).unwrap();
+        let held = statuses.expect("held");
+        app.init_resource::<Registries>();
+        {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.stats = stats;
+            registries.statuses = statuses;
+        }
+        app.insert_resource(TurnRules::new().move_speed_stat(moving).split_paces(20..=500, 25..=400));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), Health::full(30), Speed(speed))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        afflict(&mut app, player, held);
+        app.update();
+        let before = app.world().resource::<Turns>().now();
+        app.world_mut().write_message(Intent::new(player, Step(Direction::East)));
+        app.update();
+        assert!(app.world().get::<MyTurn>(player).is_some(), "the step was spent and the player holds its next turn");
+        app.world().resource::<Turns>().now() - before
+    }
+
+    /// A multiplier on the movement speed stat scales the whole pace, so a
+    /// status that halves it halves a quick walker and a slow one alike,
+    /// where an add takes the same points off each.
+    #[test]
+    fn a_multiplier_on_a_pace_stat_scales_the_whole_pace() {
+        assert_eq!(slowed_step(120, Op::MulPct(50)), scaled_cost(BASE_ACTION_COST, 60), "120 halved is 60");
+        assert_eq!(slowed_step(200, Op::MulPct(50)), scaled_cost(BASE_ACTION_COST, 100), "200 halved is 100");
+        assert_eq!(slowed_step(120, Op::Add(-50)), scaled_cost(BASE_ACTION_COST, 70), "fifty points off 120 is 70");
     }
 
     /// A turn nobody spends is charged a wait at the common pace, so with

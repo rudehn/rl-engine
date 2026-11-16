@@ -211,6 +211,73 @@ impl Stats {
         }
         total.clamp(i32::MIN as i64, i32::MAX as i64) as i32
     }
+
+    /// `stat` read as a change to something else rather than a value of
+    /// its own: what it adds, its base and adds held to its floors, caps
+    /// and bounds as [`value`](Self::value) holds them, and the percent its
+    /// multipliers compound to, a hundred for none.
+    ///
+    /// For a stat that modifies a number kept elsewhere, an actor's pace
+    /// among them: its multipliers scale that number, so a `MulPct(50)`
+    /// halves whatever it meets, where folded into a stat whose base is
+    /// nought it would halve nothing. A stat with no multiplier changes
+    /// what it always did, by its value.
+    pub fn change(&self, stat: StatId, defs: &Registry<StatDef>) -> StatChange {
+        let mine = || self.modifiers.iter().filter(move |m| m.stat == stat);
+        let mut add = self.base(stat, defs) as i64;
+        let mut pct: i64 = 100;
+        for m in mine() {
+            match m.op {
+                Op::Add(n) => add += n as i64,
+                Op::MulPct(p) => pct = pct * p as i64 / 100,
+                _ => {}
+            }
+        }
+        for m in mine() {
+            match m.op {
+                Op::AtLeast(n) => add = add.max(n as i64),
+                Op::AtMost(n) => add = add.min(n as i64),
+                _ => {}
+            }
+        }
+        let def = defs.get(stat);
+        if let Some(min) = def.min {
+            add = add.max(min as i64);
+        }
+        if let Some(max) = def.max {
+            add = add.min(max as i64);
+        }
+        let narrow = |n: i64| n.clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        StatChange { add: narrow(add), pct: narrow(pct) }
+    }
+}
+
+/// What a stat does to a number kept elsewhere, as [`Stats::change`] reads
+/// it: `add` added, then the sum scaled by `pct` percent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StatChange {
+    /// Added before the multiplier.
+    pub add: i32,
+    /// The percent the sum is scaled by, a hundred for no change.
+    pub pct: i32,
+}
+
+impl StatChange {
+    /// No change: nothing added, scaled by a hundred.
+    pub const NONE: StatChange = StatChange { add: 0, pct: 100 };
+
+    /// This change and `other` together: their adds summed and their
+    /// multipliers compounded, rounded down, as two stats on one number.
+    pub fn and(self, other: StatChange) -> StatChange {
+        let pct = (i64::from(self.pct) * i64::from(other.pct) / 100).clamp(i32::MIN as i64, i32::MAX as i64) as i32;
+        StatChange { add: self.add.saturating_add(other.add), pct }
+    }
+}
+
+impl Default for StatChange {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 #[cfg(test)]
@@ -235,6 +302,27 @@ mod tests {
         assert_eq!(s.value(hp, &d), 20);
         assert_eq!(s.remove_source(ModifierSource::Game(2)), 1);
         assert_eq!(s.value(hp, &d), 12);
+    }
+
+    /// A stat read as a change to something else keeps what it adds apart
+    /// from what it multiplies by: the adds held to the stat's floors, caps
+    /// and bounds as its value is, and the multipliers compounded into one
+    /// percent, a hundred for none.
+    #[test]
+    fn a_stat_read_as_a_change_keeps_its_adds_apart_from_its_multipliers() {
+        let d = defs();
+        let (hp, armor) = (d.expect("hp"), d.expect("armor"));
+        let mut s = Stats::new();
+        assert_eq!(s.change(hp, &d), StatChange { add: 10, pct: 100 }, "the base, and no multiplier");
+        s.add(Modifier::new(hp, Op::Add(-3), ModifierSource::Game(1)));
+        s.add(Modifier::new(hp, Op::MulPct(50), ModifierSource::Game(2)));
+        s.add(Modifier::new(hp, Op::MulPct(50), ModifierSource::Game(3)));
+        assert_eq!(s.change(hp, &d), StatChange { add: 7, pct: 25 }, "two halvings compound to a quarter");
+        s.add(Modifier::new(armor, Op::Add(200), ModifierSource::Game(4)));
+        assert_eq!(s.change(armor, &d).add, 90, "the adds held to the stat's bounds");
+        let haste = StatChange { add: 50, pct: 200 };
+        assert_eq!(StatChange { add: -10, pct: 50 }.and(haste), StatChange { add: 40, pct: 100 }, "adds sum and multipliers compound");
+        assert_eq!(StatChange::NONE.and(haste), haste, "nothing changes nothing");
     }
 
     /// The gear fold strips every item's modifier and leaves the rest, so
