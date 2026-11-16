@@ -1906,6 +1906,8 @@ pub(crate) fn perceive_reach(mut thinking: ResMut<crate::minds::Thinking>, loado
 /// Tells the mind holding the turn what it and everyone it sees resist
 /// and wear as armor: what their [`Loadout`] puts in a blow's way, gear
 /// included, so an effect foreseeing a hit reads what the hit would meet.
+/// Armor is told as its roll's average, what the fight forecast reckons
+/// with too, since a mind weighing a bolt ranks it, not rolls it.
 ///
 /// Combat's contribution to the views, in
 /// [`PerceiveSet::Annotate`](crate::plugin::PerceiveSet::Annotate), after
@@ -1913,7 +1915,7 @@ pub(crate) fn perceive_reach(mut thinking: ResMut<crate::minds::Thinking>, loado
 pub(crate) fn perceive_defences(mut thinking: ResMut<crate::minds::Thinking>, loadout: Loadout) {
     let Some(snapshot) = thinking.snapshot_mut() else { return };
     for view in snapshot.views_mut() {
-        view.armor = loadout.armor(view.id);
+        view.armor = loadout.armor(view.id).average();
         view.resists = loadout.resistances(view.id);
     }
 }

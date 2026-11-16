@@ -3,15 +3,14 @@
 //! [`DiceRoll`] is the parsed form of `NdS+B` (`"2d6"`, `"1d4+1"`, `"1d3-1"`,
 //! or a flat `"3"`). Parsing happens once, at content load, through the
 //! `Deserialize` impl, so a typo is a load-time error rather than a silent
-//! zero at the point of use. [`flat_or_dice`] reads a field that was a
-//! plain number before it became a roll, so a file written with integers
-//! still loads.
+//! zero at the point of use. A bare number reads as a fixed
+//! roll, so a field that was a plain number before it became a roll still
+//! loads.
 
 use std::fmt;
 use std::str::FromStr;
 
 use rand::Rng;
-use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// A parsed `NdS+B` dice expression.
@@ -172,62 +171,6 @@ impl<'de> Deserialize<'de> for DiceRoll {
     }
 }
 
-/// Reads a [`DiceRoll`] written as dice notation, `"1d8"`, or as a bare
-/// integer, `2`, which is flat, for `#[serde(deserialize_with = ...)]` on
-/// a field that was a plain number before it became a roll: content
-/// written with integers loads as it always did, and dice beside it.
-///
-/// A field of its own rather than the `Deserialize` of every roll, so a
-/// damage roll written as `2` is still the typo it was. It reads into
-/// anything a roll converts into, `DiceRoll` and `Option<DiceRoll>` alike,
-/// and an optional field takes `#[serde(default)]` beside it for when it
-/// is not written; `Some(2)` reads as `2` does.
-///
-/// ```
-/// use atglyph_core::DiceRoll;
-/// use atglyph_core::dice::flat_or_dice;
-///
-/// #[derive(serde::Deserialize)]
-/// struct Coat {
-///     #[serde(deserialize_with = "flat_or_dice")]
-///     armor: DiceRoll,
-/// }
-/// let flat: Coat = ron::from_str("(armor: 2)").unwrap();
-/// let rolled: Coat = ron::from_str(r#"(armor: "1d8")"#).unwrap();
-/// assert_eq!((flat.armor, rolled.armor), (DiceRoll::flat(2), DiceRoll::new(1, 8)));
-/// ```
-pub fn flat_or_dice<'de, D: Deserializer<'de>, T: From<DiceRoll>>(d: D) -> Result<T, D::Error> {
-    d.deserialize_any(FlatOrDice).map(T::from)
-}
-
-/// What [`flat_or_dice`] accepts: a whole number, a string of notation, or
-/// either inside a `Some`.
-struct FlatOrDice;
-
-impl<'de> Visitor<'de> for FlatOrDice {
-    type Value = DiceRoll;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a whole number or dice notation such as \"1d8\"")
-    }
-
-    fn visit_i64<E: de::Error>(self, v: i64) -> Result<DiceRoll, E> {
-        i32::try_from(v).map(DiceRoll::flat).map_err(|_| E::invalid_value(Unexpected::Signed(v), &self))
-    }
-
-    fn visit_u64<E: de::Error>(self, v: u64) -> Result<DiceRoll, E> {
-        i32::try_from(v).map(DiceRoll::flat).map_err(|_| E::invalid_value(Unexpected::Unsigned(v), &self))
-    }
-
-    fn visit_str<E: de::Error>(self, v: &str) -> Result<DiceRoll, E> {
-        v.parse().map_err(E::custom)
-    }
-
-    fn visit_some<D: Deserializer<'de>>(self, d: D) -> Result<DiceRoll, D::Error> {
-        d.deserialize_any(self)
-    }
-}
-
 impl Serialize for DiceRoll {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.collect_str(self)
@@ -311,29 +254,6 @@ mod tests {
         for _ in 0..100 {
             assert!(d.roll_at_least(&mut rng, 1) >= 1);
         }
-    }
-
-    /// A field read with `flat_or_dice` takes a bare integer as a flat
-    /// value and a string as dice notation, so content written before a
-    /// number became a roll still loads; a bad string is still refused.
-    #[test]
-    fn a_flat_or_dice_field_reads_an_integer_as_flat_and_a_string_as_dice() {
-        #[derive(Deserialize)]
-        struct Piece {
-            #[serde(deserialize_with = "flat_or_dice")]
-            armor: DiceRoll,
-            #[serde(default, deserialize_with = "flat_or_dice")]
-            hide: Option<DiceRoll>,
-        }
-        let read = |text: &str| ron::from_str::<Piece>(text).map(|p| (p.armor, p.hide));
-        assert_eq!(read("(armor: 2)").unwrap(), (DiceRoll::flat(2), None));
-        assert_eq!(read("(armor: -1)").unwrap(), (DiceRoll::flat(-1), None));
-        assert_eq!(read(r#"(armor: "1d8+1")"#).unwrap(), (DiceRoll { num: 1, sides: 8, bonus: 1 }, None));
-        assert_eq!(read(r#"(armor: "3")"#).unwrap(), (DiceRoll::flat(3), None), "a flat number written as a string");
-        assert_eq!(read(r#"(armor: 0, hide: "2d4")"#).unwrap(), (DiceRoll::flat(0), Some(DiceRoll::new(2, 4))), "an optional field");
-        assert_eq!(read("(armor: 0, hide: Some(1))").unwrap(), (DiceRoll::flat(0), Some(DiceRoll::flat(1))), "written as Some");
-        assert!(read(r#"(armor: "1d")"#).is_err(), "bad notation is refused");
-        assert!(read("(armor: 1.5)").is_err(), "and so is a fraction");
     }
 
     #[test]

@@ -49,7 +49,8 @@ pub struct ActorView<A: Copy> {
     pub faction: Option<FactionId>,
     /// What it resists, kind by kind.
     pub resists: Resistances,
-    /// Its flat armor.
+    /// Its armor's average roll, gear included, rounded half up: what a
+    /// prediction reckons a hit meets.
     pub armor: i32,
     /// The statuses it holds.
     pub statuses: Vec<StatusId>,

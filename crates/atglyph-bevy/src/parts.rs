@@ -169,9 +169,7 @@ pub struct ItemParts {
     /// What a use, a landing or a shot costs it.
     pub charges: Option<Charges>,
     /// The armor it rolls while worn, at level nought; flat armor is
-    /// [`DiceRoll::flat`]. A game's own definition reads it with
-    /// [`flat_or_dice`](atglyph_core::dice::flat_or_dice), so a file
-    /// written with integers still loads.
+    /// [`DiceRoll::flat`], which a file writes as a bare number.
     pub armor: DiceRoll,
     /// Percent removed per damage kind, while worn.
     pub resists: Resistances,
@@ -626,10 +624,8 @@ pub struct ActorParts<I: Send + Sync + 'static> {
     /// Its health, full; absent, it has no [`Health`] and nothing strikes
     /// it down.
     pub hp: Option<i32>,
-    /// The armor its hide rolls; flat armor is [`DiceRoll::flat`]. A
-    /// game's own definition reads it with
-    /// [`flat_or_dice`](atglyph_core::dice::flat_or_dice), so a file
-    /// written with integers still loads.
+    /// The armor its hide rolls; flat armor is [`DiceRoll::flat`], which a
+    /// file writes as a bare number.
     pub armor: Option<DiceRoll>,
     /// Its side, which the faction matrix reads.
     pub faction: Option<FactionId>,
@@ -1075,24 +1071,23 @@ mod tests {
         assert_eq!((at, read(&world, below).1), (-2, -2), "held at the lowest the line allows");
     }
 
-    /// A game's own definition reads its armor with `flat_or_dice`, so a
-    /// file written with integers loads as flat armor and one written with
-    /// dice as dice, for an item and for an actor's hide alike; a level adds
-    /// its armor to the piece's bonus.
+    /// A game's own definition reads its armor as a `DiceRoll`, so a file
+    /// written with integers loads as flat armor and one written with dice
+    /// as dice, for an item and for an actor's hide alike; a level adds its
+    /// armor to the piece's bonus.
     #[test]
     fn a_flat_integer_or_dice_reads_as_armor() {
         #[derive(serde::Deserialize)]
         struct Def {
-            #[serde(deserialize_with = "atglyph_core::dice::flat_or_dice")]
             armor: DiceRoll,
-            #[serde(default, deserialize_with = "atglyph_core::dice::flat_or_dice")]
+            #[serde(default)]
             hide: Option<DiceRoll>,
         }
         let mut world = World::new();
         let level = Level { armor: Some(1), max: Some(5), ..Level::default() };
         for (text, worn, at_two, hide) in [
-            ("(armor: 2, hide: 1)", DiceRoll::flat(2), DiceRoll::flat(4), DiceRoll::flat(1)),
-            (r#"(armor: "1d6", hide: "2d4")"#, DiceRoll::new(1, 6), DiceRoll { num: 1, sides: 6, bonus: 2 }, DiceRoll::new(2, 4)),
+            ("(armor: 2, hide: Some(1))", DiceRoll::flat(2), DiceRoll::flat(4), DiceRoll::flat(1)),
+            (r#"(armor: "1d6", hide: Some("2d4"))"#, DiceRoll::new(1, 6), DiceRoll { num: 1, sides: 6, bonus: 2 }, DiceRoll::new(2, 4)),
         ] {
             let def: Def = ron::from_str(text).unwrap_or_else(|e| panic!("{text} loads: {e}"));
             let parts = Arc::new(ItemParts { armor: def.armor, ..ItemParts::default() });

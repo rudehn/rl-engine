@@ -26,8 +26,8 @@
 //! - [`RunSeed`] and [`SeedDomain`]: every random stream in a run derives
 //!   from one root seed through a named domain, so subsystems cannot
 //!   reshuffle one another; [`PlaceSeed`] is one place's share of it.
-//! - [`DiceRoll`]: `NdS+B` notation parsed once at load, and
-//!   [`dice::flat_or_dice`] for a field that reads a bare integer as flat.
+//! - [`DiceRoll`]: `NdS+B` notation parsed once at load, or a bare number
+//!   read as a fixed roll.
 //! - [`Id<T>`] and [`Interner<T>`]: cheap typed ids for content.
 //! - [`noun`]: a thing's name said of one or of several, `a pebble` or
 //!   `5 pebbles`, from the one name a game gives it.

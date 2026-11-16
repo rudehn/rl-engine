@@ -2131,7 +2131,7 @@ mod tests {
         resists.set(fire, 50);
         app.world_mut().entity_mut(me).insert((
             crate::combat::Resists(resists.clone()),
-            crate::combat::Armor(2),
+            crate::combat::Armor(atglyph_core::DiceRoll::new(1, 4)),
             crate::status::StatusImmunities(vec![braced]),
         ));
         for (target, status) in [(me, scorched), (them, braced)] {
@@ -2140,7 +2140,7 @@ mod tests {
         waits_out(&mut app, me, them);
         let foresaw = app.world().resource::<Foresaw>();
         let player = foresaw.0.iter().map(|(_, v)| v).find(|v| v.id == me).expect("the player was in sight");
-        assert_eq!((&player.resists, player.armor), (&resists, 2), "what it resists and its armor");
+        assert_eq!((&player.resists, player.armor), (&resists, 3), "what it resists, and its armor at 1d4's average, 2.5 rounded up");
         assert_eq!(
             (player.statuses.as_slice(), player.immune_to.as_slice()),
             ([scorched].as_slice(), [braced].as_slice()),

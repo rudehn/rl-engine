@@ -253,7 +253,8 @@ pub mod prelude {
     pub use crate::trade::{Buy, Currency, Deal, Parties, Sell, TRADE, TradePlugin, TradeRefusal, TradeRefused, Traded, Trader, Trading, Ware, Worth};
 
     pub use crate::turn::{
-        Acting, Action, ActionDone, ActionRefused, Intent, Occupancy, Pace, PaceBounds, Passes, Resolution, Speeds, Step, Stepped, TurnEnd, TurnRules, Turns, Wait,
+        Acting, Action, ActionDone, ActionRefused, Intent, Occupancy, Pace, PaceBounds, Passes, Resolution, Speeds, Step, Stepped, TurnEnd, TurnRules, Turns,
+        Wait,
     };
 
     pub use crate::work::{WorkDone, WorkKinds, WorkPace, Working};
