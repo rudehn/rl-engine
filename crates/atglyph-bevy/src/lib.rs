@@ -115,7 +115,7 @@ pub use combat::{
 pub use components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
 pub use consumable::{Attuned, Consumable, Recharge, SpendingMoments, Spent, WhenEmpty};
 pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
-pub use doors::{Close, DoorEvent, Open};
+pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
     Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FromArgs, Harm, Ignite, Inflict, Landing,
     LandsAsItself, Mend, Noise, PredictCtx, Pull, Remnant, RemnantKeeps, Shove, Source, Trigger, TriggerKind, TriggerKindId, TriggerKinds, Triggers,
@@ -196,7 +196,7 @@ pub mod prelude {
     pub use crate::components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
     pub use crate::consumable::{Attuned, Consumable, WhenEmpty};
     pub use crate::cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
-    pub use crate::doors::{Close, DoorEvent, Open};
+    pub use crate::doors::{Close, DoorEvent, DoorRules, Open};
 
     pub use crate::effects::{Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, TriggerKinds, Triggers};
     pub use crate::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};

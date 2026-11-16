@@ -69,6 +69,27 @@ pub enum DoorEvent {
     },
 }
 
+/// What working a door costs, where a game wants it other than a turn.
+///
+/// Optional: with no `DoorRules` in the world an opening costs
+/// [`BASE_ACTION_COST`], the same as `DoorRules::default()`. The cost is
+/// the opening's own, before speed, and it is charged at the common pace
+/// ([`Pace::Other`](crate::turn::Pace::Other)), so a game that splits its
+/// paces cannot reach it through a mover's `Speed`: this is the one place to
+/// make an opening part of the step through. A refused opening stays free
+/// for the player and closing a door keeps its common cost.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DoorRules {
+    /// Hundredths of a step an opened door costs, before speed.
+    pub open_cost: u32,
+}
+
+impl Default for DoorRules {
+    fn default() -> Self {
+        Self { open_cost: BASE_ACTION_COST }
+    }
+}
+
 /// Whether an actor with `intelligence` may open and close doors: when it
 /// has the wits, or carries none.
 pub(crate) fn works_doors(intelligence: Option<&Intelligence>) -> bool {
@@ -95,7 +116,9 @@ pub(crate) fn resolve_opens(
     openers: Openers,
     tagged: Query<&Tagged>,
     mut doors: MessageWriter<DoorEvent>,
+    rules: Option<Res<DoorRules>>,
 ) {
+    let open_cost = rules.map_or(BASE_ACTION_COST, |r| r.open_cost);
     for intent in intents.read() {
         let actor = intent.actor;
         if !resolution.claim(actor) {
@@ -116,7 +139,7 @@ pub(crate) fn resolve_opens(
                 }
                 map.set_tile(at, open);
                 doors.write(DoorEvent::Opened { actor, at });
-                resolution.done(actor, BASE_ACTION_COST);
+                resolution.done(actor, open_cost);
             }
             _ => resolution.failed(actor, BASE_ACTION_COST),
         }
@@ -305,6 +328,32 @@ mod tests {
         rig.set(rig.door(), "door_open");
         rig.act(Close(Direction::East));
         assert!(rig.is(rig.door(), "door_open"), "nor close one");
+    }
+
+    #[test]
+    fn an_opening_costs_what_the_door_rules_say() {
+        use crate::components::Speed;
+        use crate::turn::TurnRules;
+        // (rules, split paces, speed, what the opening costs)
+        let cases = [
+            (Some(DoorRules { open_cost: 1 }), false, 50, atglyph_core::turn::scaled_cost(1, 50)),
+            (None, false, 100, BASE_ACTION_COST),
+            (Some(DoorRules::default()), false, 100, BASE_ACTION_COST),
+            (Some(DoorRules { open_cost: 1 }), true, 200, 1),
+        ];
+        for (rules, split, speed, cost) in cases {
+            let mut rig = Rig::new("door_closed");
+            if let Some(rules) = rules {
+                rig.app.insert_resource(rules);
+            }
+            if split {
+                rig.app.insert_resource(TurnRules::new().split_paces(20..=500, 25..=400));
+            }
+            rig.app.world_mut().entity_mut(rig.player).insert(Speed(speed));
+            rig.act(Open(Direction::East));
+            assert!(rig.is(rig.door(), "door_open"));
+            assert_eq!(rig.now(), cost, "{rules:?}, split {split}, speed {speed}");
+        }
     }
 
     /// A place with one door, joined `join` as growth joins a piece, and a
