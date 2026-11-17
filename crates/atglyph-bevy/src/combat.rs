@@ -535,8 +535,8 @@ impl CombatRules {
     /// Reads `stat` as an attack bonus for attacks delivered as `delivery`
     /// alone, in place of [`attack_stat`](Self::attack_stat) for that
     /// delivery. A delivery with none named falls back to the all-delivery
-    /// stat. Only a blow and a shot roll a bonus onto their damage, so a
-    /// `Thrown` entry is kept for a game that asks, and no roll reads it.
+    /// stat. A blow, a shot and a throw each add
+    /// the value for their own delivery to the roll of their damage.
     pub fn attack_stat_for(mut self, delivery: Delivery, stat: StatId) -> Self {
         self.attack_by.retain(|(d, _)| *d != delivery);
         self.attack_by.push((delivery, stat));
@@ -1042,6 +1042,12 @@ impl Loadout<'_, '_> {
         self.stats.get(who).map_or(0, |s| s.0.value(stat, &registries.stats))
     }
 
+    /// The attack stat's value on `who` for `delivery`, as added to the
+    /// roll of a blow or a shot: see [`attack_bonus`].
+    fn attack_bonus(&self, who: Entity, delivery: Delivery) -> i32 {
+        attack_bonus(self.rules.as_deref(), self.stats.get(who).ok().map(|s| &s.0), self.registries.as_deref(), delivery)
+    }
+
     /// The percent a hit by `who` is scaled by for `stat`: its value of the
     /// stat, or nought for an attack that names none. See [`attack_scale_pct`].
     pub fn scale_pct(&self, who: Entity, stat: Option<StatId>) -> i32 {
@@ -1122,7 +1128,7 @@ impl Loadout<'_, '_> {
         let worn = self.worn(who).map(|(item, _, melee, ..)| (item, melee.copied(), self.charged(item)));
         let own = self.own.get(who).ok().and_then(|(_, melee, ..)| melee.copied());
         let (from, base) = atglyph_rules::arms::first_charged(worn, own)?;
-        let bonus = self.stat(who, |r| r.attack_for(Delivery::Melee));
+        let bonus = self.attack_bonus(who, Delivery::Melee);
         let equipped = self.equipped.get(who).ok();
         let dice = atglyph_rules::arms::versatile_roll(base.dice, base.versatile.as_ref(), |slot| equipped.is_none_or(|e| e.0.is_free(slot)));
         let also = atglyph_rules::arms::own_blow_added(self.adds.contains(who), from.is_some(), own.map(|o| o.dice));
@@ -1145,7 +1151,7 @@ impl Loadout<'_, '_> {
         let worn = self.worn(who).map(|(item, _, _, ranged, _)| (item, ranged.copied(), self.charged(item)));
         let own = self.own.get(who).ok().and_then(|(_, _, ranged, _)| ranged.copied());
         let (from, base) = atglyph_rules::arms::first_charged(worn, own)?;
-        let bonus = self.stat(who, |r| r.attack_for(Delivery::Shot));
+        let bonus = self.attack_bonus(who, Delivery::Shot);
         Some((from, RangedAttack { dice: DiceRoll { bonus: base.dice.bonus + bonus, ..base.dice }, ..base }))
     }
 
@@ -1333,6 +1339,24 @@ pub fn attack_scale_pct(stats: Option<&atglyph_rules::Stats>, registries: Option
         Some(stats) => stats.value(stat, &registries.stats),
         None => atglyph_rules::Stats::new().value(stat, &registries.stats),
     }
+}
+
+/// The value of the attack stat `rules` names for `delivery` on an attacker
+/// with `stats`, to add to the bonus of the roll it strikes with; zero when
+/// the game names none, the attacker has no stats, or there is no registry.
+/// Added to the roll's bonus rather than to its total, so the roll floors
+/// the result at nothing as it does for every blow, shot and throw.
+///
+/// The one reading a blow, a shot and a throw share.
+pub(crate) fn attack_bonus(
+    rules: Option<&CombatRules>,
+    stats: Option<&atglyph_rules::Stats>,
+    registries: Option<&crate::registries::Registries>,
+    delivery: Delivery,
+) -> i32 {
+    let (Some(rules), Some(registries)) = (rules, registries) else { return 0 };
+    let Some(stat) = rules.attack_for(delivery) else { return 0 };
+    stats.map_or(0, |s| s.value(stat, &registries.stats))
 }
 
 /// The attack one blow or shot is made with, as [`Loadout`] chose it.

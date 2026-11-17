@@ -222,6 +222,18 @@ impl ThrowRules<'_, '_> {
         crate::combat::attack_scale_pct(self.stats.get(thrower).ok().map(|s| &s.0), self.registries.as_deref(), stat)
     }
 
+    /// The attack stat `thrower` adds to the roll of a throw: the value
+    /// of the stat the game names for a throw, as
+    /// [`attack_bonus`](crate::combat::attack_bonus) reads it.
+    fn attack_bonus(&self, thrower: Entity) -> i32 {
+        crate::combat::attack_bonus(
+            self.combat.as_deref(),
+            self.stats.get(thrower).ok().map(|s| &s.0),
+            self.registries.as_deref(),
+            atglyph_rules::accuracy::Delivery::Thrown,
+        )
+    }
+
     /// Whether the game rolls a throw to hit before its target's shield is asked.
     fn dodge_first(&self) -> bool {
         self.combat.as_deref().is_some_and(|c| c.dodge_first)
@@ -470,6 +482,9 @@ pub(crate) fn resolve_throws(
         let to = struck.map(|who| Anchor::on(who, rests)).unwrap_or(Anchor::cell(rests));
         cues.write(Cued { actor, cue: Cue::Flight { from: Anchor::on(actor, pos.0), to, look: LookOf::Item(thrown) } });
         let scale = scales_with.map(|stat| throws.scale_pct(actor, Some(stat)));
+        // On the roll's bonus, as a blow's is, so it is floored where it is rolled.
+        let bonus = throws.attack_bonus(actor);
+        let strike = strike.map(|(kind, dice)| (kind, DiceRoll { bonus: dice.bonus + bonus, ..dice }));
         let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, launched, odds, penetration, scale };
         resolution.done_as(actor, cost, crate::turn::Pace::Attack);
         // The turn is spent on the throw. With something watching, the
@@ -812,6 +827,37 @@ mod tests {
         let ranged = Throwable::new(Some(9), strike).effective_to(4);
         assert_eq!(resolve(&ranged, Some(6), None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
         assert_eq!(resolve(&ranged, None, None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
+    }
+
+    /// A stone thrown at a mark three cells off by a thrower whose stats `a`
+    /// and `b` stand at 2 and `b_value`, under `rules`: what the mark loses.
+    fn stone_damage(b_value: i32, rules: impl FnOnce(crate::combat::CombatRules, StatId, StatId) -> crate::combat::CombatRules) -> i32 {
+        let mut rig = Rig::new();
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("a", 0), atglyph_rules::StatDef::new("b", 0)]).unwrap();
+        let (a, b) = (stats.expect("a"), stats.expect("b"));
+        rig.app.world_mut().resource_mut::<crate::registries::Registries>().stats = stats;
+        let mut combat = rig.app.world_mut().resource_mut::<crate::combat::CombatRules>();
+        let named = rules(crate::combat::CombatRules::new(), a, b);
+        combat.reach = Some(crate::combat::ThrowReach { base: 5, stat: None });
+        combat.attack_by = named.attack_by;
+        combat.attack = named.attack;
+        let mut block = atglyph_rules::stats::Stats::new();
+        block.set_base(a, 2);
+        block.set_base(b, b_value);
+        rig.app.world_mut().entity_mut(rig.player).insert(crate::status::StatBlock(block));
+        let stone = rig.stone();
+        let mark = rig.mark(3);
+        rig.throw(stone, 3);
+        20 - rig.hp(mark)
+    }
+
+    #[test]
+    fn a_throw_adds_its_attack_stat_to_its_damage() {
+        use atglyph_rules::accuracy::Delivery;
+        assert_eq!(stone_damage(4, |r, _, b| r.attack_stat_for(Delivery::Thrown, b)), 2 + 4, "its dice and the throw's stat");
+        assert_eq!(stone_damage(4, |r, a, _| r.attack_stat_for(Delivery::Melee, a)), 2, "a stat named for blows alone adds nothing to a throw");
+        assert_eq!(stone_damage(4, |r, _, b| r.attack_stat(b)), 2 + 4, "the all-delivery stat reaches a throw too");
+        assert_eq!(stone_damage(-5, |r, _, b| r.attack_stat_for(Delivery::Thrown, b)), 0, "floored at nothing, as a blow is, never a heal");
     }
 
     #[test]
