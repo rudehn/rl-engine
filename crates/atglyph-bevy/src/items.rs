@@ -151,6 +151,37 @@ pub struct Bestows(pub Vec<(StatId, Op)>);
 #[derive(Component, Debug, Clone, Default, Deref, DerefMut)]
 pub struct Tagged(pub Vec<atglyph_rules::TagId>);
 
+/// What an actor will not put on: a thing carrying any of these tags is
+/// refused it, whichever way it is offered to wear.
+///
+/// The game's rule, not the engine's, so the tags and the words are the
+/// game's: a class that fights in no heavy armor lists the armor's tag and
+/// says why. Read from the wearer, so a monster's bans are its own and an
+/// actor without the component wears anything. The tags are those of the
+/// item's [`Tagged`], the same ones a use is asked by.
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub struct WearBans(pub Vec<WearBan>);
+
+/// One tag a [`WearBans`] bars, and what the player is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WearBan {
+    /// What a barred thing carries.
+    pub tag: atglyph_rules::TagId,
+    /// The line the log gets, a template of the narrator's, in which
+    /// `{item}` is the barred thing's name with no article, so a game
+    /// writes `The {item} chafes.` and is not left to fix a grammar.
+    pub says: String,
+}
+
+/// The first of `bans`, in the order they are listed, whose tag
+/// `item_tags` carries; `None` when the thing may be worn.
+///
+/// The one rule every way of putting a thing on is refused by, public so a
+/// game's own screen can tell the same things apart as the resolver does.
+pub fn banned<'a>(bans: &'a WearBans, item_tags: &[atglyph_rules::TagId]) -> Option<&'a WearBan> {
+    bans.0.iter().find(|ban| item_tags.contains(&ban.tag))
+}
+
 /// Whether an actor carries `tag`, by [`atglyph_rules::tag::carries`]: its own
 /// tags, `own`, or a thing in its `bag` that `tags_of` reads as tagged with
 /// it. `tags_of` reads through whatever query the caller already holds.
@@ -351,6 +382,17 @@ pub enum ItemEvent {
         /// What stayed on.
         item: Entity,
     },
+    /// `actor` would not put `item` on: it carries `tag`, which the
+    /// actor's [`WearBans`] bar. Nothing was moved, the action was refused
+    /// as any impossible one is, and the narrator says the ban's own words.
+    WouldNotWear {
+        /// Who.
+        actor: Entity,
+        /// What stayed off.
+        item: Entity,
+        /// The banned tag it carries.
+        tag: atglyph_rules::TagId,
+    },
     /// `actor` used `item`. The game decides what that means.
     Used {
         /// Who.
@@ -397,8 +439,11 @@ pub struct ItemWorld<'w, 's> {
     bystanders: Bystanders<'w, 's>,
     /// What will not come off while it is worn.
     stuck: Query<'w, 's, (), With<Stuck>>,
-    /// What a thing counts as, for whether a use may be made on it.
+    /// What a thing counts as, for whether a use may be made on it and
+    /// whether it may be worn.
     tagged: Query<'w, 's, &'static Tagged>,
+    /// What each wearer will not put on.
+    bans: Query<'w, 's, &'static WearBans>,
     /// What the player does not know yet, which the player's use is
     /// refused for nothing only what it is would explain.
     unknown: Query<'w, 's, (), With<Unknown>>,
@@ -597,6 +642,23 @@ impl ItemWorld<'_, '_> {
     /// carries is refused for everything the thing truly is.
     fn unknown_to(&self, actor: Entity, item: Entity) -> bool {
         self.unknown.contains(item) && self.players.contains(actor)
+    }
+
+    /// The thing `ask` would put on that `actor`'s [`WearBans`] bar, and the
+    /// tag that bars it; `None` for any other ask and for a wearer with no
+    /// bans. Every way of wearing, [`Equip`], [`EquipBoth`] and
+    /// [`EquipFromGround`], is asked here, so none is a way round.
+    fn barred(&self, actor: Entity, ask: Which) -> Option<(Entity, atglyph_rules::TagId)> {
+        let (first, second) = match ask {
+            ItemAsk::Equip(item) | ItemAsk::EquipFromGround(item) => (item, None),
+            ItemAsk::EquipBoth(first, second) => (first, Some(second)),
+            _ => return None,
+        };
+        let bans = self.bans.get(actor).ok()?;
+        [Some(first), second].into_iter().flatten().find_map(|item| {
+            let tags = self.tagged.get(item).ok()?;
+            Some((item, banned(bans, tags)?.tag))
+        })
     }
 
     /// Whether `item` lies on the current map, on the cell `at`.
@@ -809,6 +871,12 @@ type Holding<'a> = (&'a Position, Mut<'a, Inventory>, Option<Mut<'a, Equipped>>,
 /// was done.
 fn resolve_one(commands: &mut Commands, world: &ItemWorld, carrier: Holding, actor: Entity, ask: Which, count: Option<u32>, writes: &mut ItemWrites) -> bool {
     let (pos, mut bag, mut worn, sight) = carrier;
+    // Refused before anything is looked at or moved, so what is worn, what
+    // is carried and what lies on the ground stay as they were.
+    if let Some((item, tag)) = world.barred(actor, ask) {
+        writes.events.write(ItemEvent::WouldNotWear { actor, item, tag });
+        return false;
+    }
     let (facts, at) = world.gather(actor, ask, pos.0, &bag, worn.as_deref(), sight);
     // Marked changed only when something went on or came off, so a refused
     // equip folds no gear again.
@@ -1944,6 +2012,85 @@ mod tests {
         assert_eq!(r.app.world().get::<LightSource>(lamp), Some(&glow), "lit, worn");
         act(&mut r, Unequip(lamp));
         assert_eq!(r.app.world().get::<LightSource>(lamp), None, "dark again");
+    }
+
+    /// A rig whose player may not wear `heavy` or `medium` things, with
+    /// those tags and one nobody banned, `light`, registered.
+    fn barred_rig() -> (Rig, atglyph_rules::TagId, atglyph_rules::TagId, atglyph_rules::TagId) {
+        let mut r = rig();
+        let tags =
+            Registry::from_defs(vec![atglyph_rules::TagDef::new("medium"), atglyph_rules::TagDef::new("heavy"), atglyph_rules::TagDef::new("light")]).unwrap();
+        let (medium, heavy, light) = (tags.expect("medium"), tags.expect("heavy"), tags.expect("light"));
+        let bans = WearBans(vec![
+            WearBan { tag: heavy, says: "The {item} chafes. You will not fight in it.".into() },
+            WearBan { tag: medium, says: "The {item} chafes. You will not fight in it.".into() },
+        ]);
+        r.app.world_mut().entity_mut(r.player).insert(bans);
+        (r, medium, heavy, light)
+    }
+
+    /// Everything the refused refuses to touch, read as the test sees it.
+    fn refusals(r: &mut Rig) -> usize {
+        r.app.world_mut().resource_mut::<Messages<crate::turn::ActionRefused>>().drain().count()
+    }
+
+    #[test]
+    fn a_banned_tag_refuses_the_wear_and_spends_no_turn() {
+        let (mut r, medium, heavy, _) = barred_rig();
+        let plate = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.main)), Tagged(vec![heavy]))).id();
+        let shield = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.off)))).id();
+        let mail = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.main)), Tagged(vec![medium]))).id();
+        act(&mut r, PickUp);
+        refusals(&mut r);
+        let before = r.app.world().resource::<Turns>().now();
+        let player = r.player;
+        let barred = move |item, tag| vec![ItemEvent::WouldNotWear { actor: player, item, tag }];
+
+        assert_eq!(act(&mut r, Equip(plate)), barred(plate, heavy), "refused, and says which tag");
+        assert_eq!(refusals(&mut r), 1, "the player is told no");
+        assert_eq!(act(&mut r, Equip(mail)), barred(mail, medium), "the other ban too");
+        refusals(&mut r);
+        // Either way round, the shield with it stays off: all or nothing.
+        assert_eq!(act(&mut r, EquipBoth(shield, plate)), barred(plate, heavy));
+        assert_eq!(act(&mut r, EquipBoth(plate, shield)), barred(plate, heavy));
+        assert_eq!(refusals(&mut r), 2);
+        let worn = r.app.world().get::<Equipped>(r.player).unwrap();
+        assert!(worn.is_free(r.main) && worn.is_free(r.off), "nothing went on");
+        assert_eq!(r.app.world().resource::<Turns>().now(), before, "and no turn passed");
+        assert!(r.app.world().get::<MyTurn>(r.player).is_some(), "the turn is still the player's");
+
+        // From the ground the thing is not even picked up.
+        let lying = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.main)), Tagged(vec![heavy]))).id();
+        r.app.update();
+        assert_eq!(act(&mut r, EquipFromGround(lying)), barred(lying, heavy));
+        assert_eq!(refusals(&mut r), 1);
+        assert!(r.app.world().get::<Position>(lying).is_some(), "still on the ground");
+        assert!(!r.app.world().get::<Inventory>(r.player).unwrap().contains(lying), "and not in the pack");
+        assert_eq!(r.app.world().resource::<Turns>().now(), before, "no turn");
+    }
+
+    #[test]
+    fn the_first_ban_in_the_order_given_whose_tag_the_item_carries_is_the_one_found() {
+        let tags = Registry::from_defs(vec![atglyph_rules::TagDef::new("a"), atglyph_rules::TagDef::new("b"), atglyph_rules::TagDef::new("c")]).unwrap();
+        let (a, b, c) = (tags.expect("a"), tags.expect("b"), tags.expect("c"));
+        let bans = WearBans(vec![WearBan { tag: b, says: "b".into() }, WearBan { tag: a, says: "a".into() }]);
+        assert_eq!(banned(&bans, &[a, b]).map(|ban| ban.says.as_str()), Some("b"), "the ban order, not the item's");
+        assert_eq!(banned(&bans, &[c, a]).map(|ban| ban.says.as_str()), Some("a"));
+        assert!(banned(&bans, &[c]).is_none() && banned(&bans, &[]).is_none());
+    }
+
+    #[test]
+    fn an_item_without_a_banned_tag_is_worn_as_before() {
+        let (mut r, _, _, light) = barred_rig();
+        let sword = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.main)))).id();
+        let shield = r.app.world_mut().spawn((Item, Position(r.start), Wearable(EquipShape::in_slot(r.off)), Tagged(vec![light]))).id();
+        act(&mut r, PickUp);
+        let before = r.app.world().resource::<Turns>().now();
+        assert_eq!(act(&mut r, Equip(sword)), vec![ItemEvent::Equipped { actor: r.player, item: sword }]);
+        assert_eq!(act(&mut r, Equip(shield)), vec![ItemEvent::Equipped { actor: r.player, item: shield }], "a tag nobody banned is nothing");
+        assert_eq!(r.app.world().resource::<Turns>().now() - before, 200, "a turn each");
+        let worn = r.app.world().get::<Equipped>(r.player).unwrap();
+        assert_eq!((worn.in_slot(r.main), worn.in_slot(r.off)), (Some(sword), Some(shield)));
     }
 }
 

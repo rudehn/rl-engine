@@ -692,6 +692,8 @@ pub(crate) struct Witness<'w, 's> {
     /// something in its own name.
     remnants: Query<'w, 's, &'static atglyph_bevy::Remnant>,
     wieldable: Wielded<'w, 's>,
+    /// What each wearer will not put on, and the words it is refused in.
+    bans: Query<'w, 's, &'static atglyph_bevy::WearBans>,
     holding: Query<'w, 's, (), With<MyTurn>>,
     props: Query<'w, 's, (), With<atglyph_bevy::Prop>>,
     /// What a thing does at its moments, to tell a use the engine landed
@@ -1033,6 +1035,15 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
             // is a wait nobody needs told.
             ItemEvent::WouldNotComeOff { actor, item } if witness.is_you(actor) => (actor, item, Phrase::WillNotComeOff),
             ItemEvent::WouldNotComeOff { .. } => continue,
+            // In the game's own words, which the ban carries; anyone else's
+            // refusal is a wait nobody needs told.
+            ItemEvent::WouldNotWear { actor, item, tag } => {
+                let ban = witness.bans.get(actor).ok().and_then(|bans| bans.0.iter().find(|ban| ban.tag == tag));
+                if let Some(ban) = ban.filter(|_| witness.is_you(actor)) {
+                    rows.push(Said::told(&Tell::new(ban.says.clone(), Tones::BAD).by(actor).about(item), turn));
+                }
+                continue;
+            }
             ItemEvent::Thrown { actor, item, struck, .. } => {
                 let launched = shot.contains(&(actor, item));
                 flights.push(Flight { row: rows.len(), actor, item, struck, launched });
@@ -1354,8 +1365,9 @@ type Entry = Option<(String, ToneId)>;
 /// `{Who}` and `{Whom}` the same capitalised; `{what}` is the thing's
 /// [`Name`] said with its count, `a pebble` or `5 pebbles`, and with no
 /// `a` for a [`MassNoun`], `chain mail` (see [`atglyph_core::noun`]);
-/// `{your what}` is the same thing as the player's own, `your pebble`, for
-/// a line about something the player held; `{whose what}` is the same
+/// `{item}` is its name alone, with no article or count, for a game's own
+/// words that supply theirs; `{your what}` is the same thing as the
+/// player's own, `your pebble`, for a line about something the player held; `{whose what}` is the same
 /// thing as `{whom}`'s own, `your round shield` or `the bandit's kite
 /// shield`, for a line about something the one it was done to held;
 /// `{whose with}` is the thing `{who}` did it with as `{who}`'s own, one of
@@ -1658,6 +1670,9 @@ pub(crate) fn render(template: &str, said: &Said, names: &Names<'_, '_>, speak_u
             "whom" => Some(one(names.actor(said.whom).or_called(&said.called[1]))),
             "what" => Some(one(names.thing(said.what, &said.called_thing, Called::counted))),
             "your what" => Some(one(names.thing(said.what, &said.called_thing, Called::yours))),
+            // The bare name, one of it, for a game's words that bring their
+            // own article: `The {item} chafes.`
+            "item" => Some(one(names.thing(said.what, &said.called_thing, |called| called.name.clone()))),
             "whose what" => Some(names.owned(said.whom, whom_unseen, &said.called[1], said.what, &said.called_thing)),
             "whose with" => Some(names.owned(said.who, !(said.who_seen || speak_unseen), &said.called[0], said.with, &said.called_with)),
             "with" => Some(one(names.thing(said.with, &said.called_with, Called::counted))),
@@ -2358,6 +2373,25 @@ mod tests {
         stage.tick();
         let said = lines(&stage);
         assert!(said.contains(&("Your ring will not come off.".to_string(), Tones::BAD)), "{said:?}");
+    }
+
+    /// A wear the game barred is said in the game's own words, the item
+    /// named where the words say `{item}`, as bad news; nothing is put on.
+    #[test]
+    fn the_refusal_says_the_game_s_words_naming_the_item() {
+        let mut stage = Stage::new_with(NarratorPlugin::default(), |app| {
+            app.world_mut().resource_mut::<Registries>().tags = atglyph_rules::Registry::from_defs(vec![atglyph_rules::TagDef::new("heavy")]).unwrap();
+        });
+        let (player, heavy) = (stage.player, stage.app.world().resource::<Registries>().tags.expect("heavy"));
+        let body = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
+        let mail = stage.app.world_mut().spawn((Item, Name::new("chain mail"), Wearable(body), Tagged(vec![heavy]))).id();
+        let bans = WearBans(vec![WearBan { tag: heavy, says: "The {item} chafes. You will not fight in it.".into() }]);
+        stage.app.world_mut().entity_mut(player).insert((Inventory { items: vec![mail] }, Equipped(atglyph_rules::Equipment::with_slot_count(1)), bans));
+        stage.tick();
+        stage.app.world_mut().write_message(Intent::new(player, Equip(mail)));
+        stage.tick();
+        assert_eq!(lines(&stage), [("The chain mail chafes. You will not fight in it.".to_string(), Tones::BAD)]);
+        assert!(stage.app.world().get::<Equipped>(player).unwrap().is_free(atglyph_rules::SlotId::from_raw(0)), "and nothing went on");
     }
 
     /// What the player puts on, takes off and drops is said as theirs, and

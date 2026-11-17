@@ -12,7 +12,8 @@
 //! row and `d` on an opened row drops it, and neither is ever a guess.
 //!
 //! Wearing, dropping and using are the engine's own item actions, so the
-//! screen writes their intents itself; throwing opens the targeting cursor
+//! screen writes their intents itself; a thing the player's [`WearBans`]
+//! bar is drawn in the muted tone, since wearing it is refused; throwing opens the targeting cursor
 //! through [`AimThrow`], the way a game's throw key would. A game binds
 //! nothing. Using an item with a `use` trigger uses it where it stands, and
 //! using one whose use is aimed opens the targeting cursor through
@@ -1162,10 +1163,13 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
         let bg = if selected { palette.get(Tones::SELECT) } else { surface };
         // With a row opened, the rest of the list steps back, so the keys
         // along the bottom read as that row's.
-        let tone = match (menu.opened && !selected, row.worn()) {
-            (true, _) => Tones::MUTED,
-            (false, true) => Tones::NOTICE,
-            (false, false) => Tones::TEXT,
+        // What the player may not wear is muted as a row the bag has no use
+        // for.
+        let tone = match (menu.opened && !selected, row.worn(), row.barred) {
+            (true, ..) => Tones::MUTED,
+            (false, true, _) => Tones::NOTICE,
+            (false, false, true) => Tones::MUTED,
+            (false, false, false) => Tones::TEXT,
         };
         let fg = palette.get(tone);
         terminal.fill(GridRect::new(inner.x, y, inner.width, 1), Cell::new(' ', fg).on(bg));
@@ -1322,6 +1326,36 @@ mod tests {
         stage.app.world_mut().get_mut::<Equipped>(player).unwrap().equip(axe, &shape).unwrap();
         stage.tick();
         assert_eq!(inside(&stage, 4), "worn on the main hand and the off hand");
+    }
+
+    /// What the player may not wear is drawn in the muted tone, as a thing
+    /// to leave alone, and what it may is drawn as any other.
+    #[test]
+    fn the_pack_mutes_what_its_owner_may_not_wear() {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
+            registries.tags = Registry::from_defs(vec![atglyph_rules::TagDef::new("heavy"), atglyph_rules::TagDef::new("light")]).unwrap();
+        })
+        .screen(52, 14);
+        let (heavy, light) = {
+            let r = stage.app.world().resource::<Registries>();
+            (r.tags.expect("heavy"), r.tags.expect("light"))
+        };
+        let body = EquipShape::in_slot(stage.app.world().resource::<Registries>().slots.expect("body"));
+        let player = stage.player;
+        let w = stage.app.world_mut();
+        let tunic = w.spawn((Item, Name::new("tunic"), Wearable(body.clone()), Tagged(vec![light]))).id();
+        let plate = w.spawn((Item, Name::new("plate"), Wearable(body.clone()), Tagged(vec![heavy]))).id();
+        let bans = WearBans(vec![WearBan { tag: heavy, says: "The {item} chafes.".into() }]);
+        w.entity_mut(player).insert((Inventory { items: vec![tunic, plate] }, Equipped(Equipment::with_slot_count(1)), bans));
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        let palette = stage.app.world().resource::<Palette>();
+        let terminal = stage.app.world().resource::<Terminal>();
+        let fg = |y| terminal.get(2, y).map(|c| c.fg);
+        assert_eq!(fg(2), Some(palette.get(Tones::MUTED)), "the plate, which it may not wear: {:?}", stage.rows());
+        assert_eq!(fg(1), Some(palette.get(Tones::TEXT)), "the tunic, which it may");
     }
 
     /// A player wearing a cap on the head and a dagger in the left hand,

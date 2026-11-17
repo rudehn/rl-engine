@@ -121,6 +121,11 @@ pub struct ItemRow {
     pub bestows: Vec<Bestowed>,
     /// What it counts as, by the tags' registered names.
     pub tags: Vec<String>,
+    /// Whether the player's [`WearBans`] bar it, by [`banned`], the rule
+    /// the items resolver refuses a wear by: a thing the player will not
+    /// put on, which the pack draws as one to leave alone. Never for a
+    /// thing not yet known, since that would tell what it counts as.
+    pub barred: bool,
     /// What the game added.
     pub facets: Vec<Facet>,
     /// Whether it is a thing not yet known, [`Unknown`]: the row carries
@@ -319,6 +324,7 @@ impl ItemRow {
             attuned: false,
             bestows: Vec::new(),
             tags: Vec::new(),
+            barred: false,
             unknown: true,
             ..self
         }
@@ -495,6 +501,8 @@ pub(crate) struct ItemRows<'w, 's> {
     moments: Option<Res<'w, TriggerKinds>>,
     items: Query<'w, 's, (Looks, Arms, Does, Marks, Lends), With<Item>>,
     tags: Query<'w, 's, &'static Tagged>,
+    /// What each wearer will not put on.
+    bans: Query<'w, 's, &'static atglyph_bevy::WearBans>,
     throws: atglyph_bevy::Throws<'w, 's>,
     wearers: Query<'w, 's, Own, Without<Item>>,
     /// Whether the paces are split, which decides how attack speeds total.
@@ -702,6 +710,7 @@ impl ItemRows<'_, '_> {
                 })
                 .unwrap_or_default(),
             tags: tagged.map(|t| t.0.iter().map(|tag| tag_name(*tag)).collect()).unwrap_or_default(),
+            barred: self.bans.get(holder).is_ok_and(|bans| tagged.is_some_and(|t| atglyph_bevy::banned(bans, &t.0).is_some())),
             facets: Vec::new(),
             seems: Vec::new(),
             ready_in,
