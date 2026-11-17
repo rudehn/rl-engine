@@ -111,7 +111,7 @@ impl Marksmanship<'_, '_> {
             effective,
             range,
             light: band_at(self.lighting.as_deref(), to),
-            accuracy: self.stat(attacker, |r| r.accuracy).map(|a| a + shift),
+            accuracy: self.stat(attacker, |r| r.accuracy_for(delivery)).map(|a| a + shift),
             // A target that has not noticed its attacker cannot dodge it,
             // when the game says so.
             evasion: self.stat(target, |r| r.evasion).filter(|_| !self.unaware_cannot_dodge(attacker, target)),

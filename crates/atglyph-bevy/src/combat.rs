@@ -34,6 +34,7 @@
 use crate::app::EngineApp;
 use atglyph_core::{DiceRoll, Point, geometry};
 use atglyph_rules::ability::ParticleLook;
+use atglyph_rules::accuracy::Delivery;
 use atglyph_rules::arms::{ArmorRoll, Versatile};
 use atglyph_rules::damage::{DamageKindId, Defender, SubtractArmor};
 use atglyph_rules::parts::{Melee, Ranged};
@@ -389,6 +390,15 @@ pub struct CombatRules {
     /// hit model is told there is no accuracy and uses its own default:
     /// 100 for `Percent`.
     pub accuracy: Option<StatId>,
+    /// The stats accuracy is read from for one delivery, which win over
+    /// [`accuracy`](Self::accuracy) for it: see
+    /// [`accuracy_stat_for`](Self::accuracy_stat_for). A list, since there
+    /// are three deliveries.
+    pub accuracy_by: Vec<(Delivery, StatId)>,
+    /// The stats the attack bonus is read from for one delivery, which win
+    /// over [`attack`](Self::attack) for it: see
+    /// [`attack_stat_for`](Self::attack_stat_for).
+    pub attack_by: Vec<(Delivery, StatId)>,
     /// The stat a target's evasion is read from, if any.
     pub evasion: Option<StatId>,
     /// The stat whose value is added, in percent, to the hundred of every
@@ -444,6 +454,8 @@ impl CombatRules {
             armor: None,
             attack: None,
             accuracy: None,
+            accuracy_by: Vec::new(),
+            attack_by: Vec::new(),
             evasion: None,
             mending: None,
             unaware: None,
@@ -507,6 +519,40 @@ impl CombatRules {
     pub fn accuracy_stat(mut self, stat: StatId) -> Self {
         self.accuracy = Some(stat);
         self
+    }
+
+    /// Reads `stat` as accuracy for attacks delivered as `delivery` alone,
+    /// in place of [`accuracy_stat`](Self::accuracy_stat) for that delivery:
+    /// a game whose blows ride one stat and whose throws and shots ride
+    /// another names each. A delivery with none named falls back to the
+    /// all-delivery stat, and to no accuracy when that is unnamed too.
+    pub fn accuracy_stat_for(mut self, delivery: Delivery, stat: StatId) -> Self {
+        self.accuracy_by.retain(|(d, _)| *d != delivery);
+        self.accuracy_by.push((delivery, stat));
+        self
+    }
+
+    /// Reads `stat` as an attack bonus for attacks delivered as `delivery`
+    /// alone, in place of [`attack_stat`](Self::attack_stat) for that
+    /// delivery. A delivery with none named falls back to the all-delivery
+    /// stat. Only a blow and a shot roll a bonus onto their damage, so a
+    /// `Thrown` entry is kept for a game that asks, and no roll reads it.
+    pub fn attack_stat_for(mut self, delivery: Delivery, stat: StatId) -> Self {
+        self.attack_by.retain(|(d, _)| *d != delivery);
+        self.attack_by.push((delivery, stat));
+        self
+    }
+
+    /// The stat accuracy is read from for `delivery`: its own, else the
+    /// all-delivery one.
+    pub fn accuracy_for(&self, delivery: Delivery) -> Option<StatId> {
+        self.accuracy_by.iter().find(|(d, _)| *d == delivery).map(|(_, s)| *s).or(self.accuracy)
+    }
+
+    /// The stat the attack bonus is read from for `delivery`: its own, else
+    /// the all-delivery one.
+    pub fn attack_for(&self, delivery: Delivery) -> Option<StatId> {
+        self.attack_by.iter().find(|(d, _)| *d == delivery).map(|(_, s)| *s).or(self.attack)
     }
 
     /// Reads `stat` as evasion, for the hit model.
@@ -1076,7 +1122,7 @@ impl Loadout<'_, '_> {
         let worn = self.worn(who).map(|(item, _, melee, ..)| (item, melee.copied(), self.charged(item)));
         let own = self.own.get(who).ok().and_then(|(_, melee, ..)| melee.copied());
         let (from, base) = atglyph_rules::arms::first_charged(worn, own)?;
-        let bonus = self.stat(who, |r| r.attack);
+        let bonus = self.stat(who, |r| r.attack_for(Delivery::Melee));
         let equipped = self.equipped.get(who).ok();
         let dice = atglyph_rules::arms::versatile_roll(base.dice, base.versatile.as_ref(), |slot| equipped.is_none_or(|e| e.0.is_free(slot)));
         let also = atglyph_rules::arms::own_blow_added(self.adds.contains(who), from.is_some(), own.map(|o| o.dice));
@@ -1099,7 +1145,7 @@ impl Loadout<'_, '_> {
         let worn = self.worn(who).map(|(item, _, _, ranged, _)| (item, ranged.copied(), self.charged(item)));
         let own = self.own.get(who).ok().and_then(|(_, _, ranged, _)| ranged.copied());
         let (from, base) = atglyph_rules::arms::first_charged(worn, own)?;
-        let bonus = self.stat(who, |r| r.attack);
+        let bonus = self.stat(who, |r| r.attack_for(Delivery::Shot));
         Some((from, RangedAttack { dice: DiceRoll { bonus: base.dice.bonus + bonus, ..base.dice }, ..base }))
     }
 
@@ -4003,5 +4049,96 @@ mod tests {
             .iter(world)
             .count();
         assert_eq!(left, 0, "and no stand-in is left over");
+    }
+
+    /// A stat named for one way of attacking, read by that way alone.
+    mod delivery_stats {
+        use super::*;
+        use atglyph_rules::StatDef;
+        use atglyph_rules::accuracy::{Delivery, Percent};
+
+        /// A game with four stats, each at its base of 0 until set, and one
+        /// attacker with a fist and a gun and the values given by name.
+        fn attacker(set: &[(&str, i32)], rules: impl FnOnce(CombatRules, &Registry<StatDef>) -> CombatRules) -> (App, Entity) {
+            let mut app = headless_app();
+            app.add_plugins((crate::fov::FovPlugin, CombatPlugin));
+            let sides = crate::testing::two_sides(&mut app);
+            let stats = Registry::from_defs(["a", "b", "s", "d"].map(|n| StatDef::new(n, 0)).to_vec()).unwrap();
+            let mut block = atglyph_rules::Stats::new();
+            for (name, value) in set {
+                block.set_base(stats.expect(name), *value);
+            }
+            let configured = rules(CombatRules::new(), &stats);
+            app.world_mut().resource_mut::<Registries>().stats = stats;
+            let mut live = app.world_mut().resource_mut::<CombatRules>();
+            live.attack = configured.attack;
+            live.accuracy = configured.accuracy;
+            live.attack_by = configured.attack_by;
+            live.accuracy_by = configured.accuracy_by;
+            let who = app
+                .world_mut()
+                .spawn((
+                    Actor,
+                    Position(atglyph_core::Point::new(0, 0)),
+                    MeleeAttack::new(sides.kind, DiceRoll::flat(5)),
+                    RangedAttack::new(sides.kind, DiceRoll::flat(7), 9),
+                    StatBlock(block),
+                ))
+                .id();
+            (app, who)
+        }
+
+        fn rolls(app: &mut App, who: Entity) -> (i32, i32) {
+            let mut state: bevy::ecs::system::SystemState<Loadout> = bevy::ecs::system::SystemState::new(app.world_mut());
+            let loadout = state.get(app.world()).expect("every input is optional");
+            (loadout.melee(who).unwrap().dice.bonus, loadout.ranged(who).unwrap().dice.bonus)
+        }
+
+        fn accuracy(app: &mut App, who: Entity, delivery: Delivery) -> Option<u32> {
+            let target = app.world_mut().spawn((Actor, Position(atglyph_core::Point::new(1, 0)))).id();
+            app.insert_resource(crate::accuracy::HitRules(Box::new(Percent::new(5, 16, 30))));
+            let mut state: bevy::ecs::system::SystemState<crate::accuracy::Marksmanship> = bevy::ecs::system::SystemState::new(app.world_mut());
+            let marks = state.get(app.world()).expect("every input is present");
+            let gun = RangedAttack::new(DamageKindId::from_raw(0), DiceRoll::flat(1), 9);
+            let thrown =
+                crate::throwing::resolve(&crate::throwing::Throwable::new(Some(6), Some((DamageKindId::from_raw(0), DiceRoll::flat(1)))), None, None).unwrap();
+            let attempt = match delivery {
+                Delivery::Melee => crate::accuracy::Attempt::Blow,
+                Delivery::Shot => crate::accuracy::Attempt::Shot(&gun),
+                Delivery::Thrown => crate::accuracy::Attempt::Throw(&thrown),
+            };
+            marks.odds(who, target, attempt, 0).map(|o| o.hits)
+        }
+
+        #[test]
+        fn a_blow_reads_the_melee_accuracy_and_a_throw_the_ranged() {
+            let (mut app, who) = attacker(&[("a", 60), ("b", 80)], |r, s| {
+                r.accuracy_stat_for(Delivery::Melee, s.expect("a")).accuracy_stat_for(Delivery::Thrown, s.expect("b"))
+            });
+            assert_eq!(accuracy(&mut app, who, Delivery::Melee), Some(60), "the blow reads a");
+            assert_eq!(accuracy(&mut app, who, Delivery::Thrown), Some(80), "the throw reads b");
+            assert_eq!(accuracy(&mut app, who, Delivery::Shot), Some(100), "a shot names none, so the model's own default");
+        }
+
+        #[test]
+        fn a_blow_adds_the_melee_attack_stat_and_a_shot_the_ranged() {
+            let (mut app, who) =
+                attacker(&[("s", 3), ("d", 1)], |r, s| r.attack_stat_for(Delivery::Melee, s.expect("s")).attack_stat_for(Delivery::Shot, s.expect("d")));
+            assert_eq!(rolls(&mut app, who), (5 + 3, 7 + 1));
+        }
+
+        #[test]
+        fn an_all_delivery_stat_still_counts_where_none_is_named_by_delivery() {
+            let (mut app, who) = attacker(&[("a", 60), ("b", 80), ("s", 3), ("d", 1)], |r, s| {
+                r.attack_stat(s.expect("d"))
+                    .attack_stat_for(Delivery::Melee, s.expect("s"))
+                    .accuracy_stat(s.expect("b"))
+                    .accuracy_stat_for(Delivery::Melee, s.expect("a"))
+            });
+            assert_eq!(rolls(&mut app, who), (5 + 3, 7 + 1), "the blow's own stat wins, the shot falls back to the all-delivery one");
+            assert_eq!(accuracy(&mut app, who, Delivery::Melee), Some(60));
+            assert_eq!(accuracy(&mut app, who, Delivery::Shot), Some(80));
+            assert_eq!(accuracy(&mut app, who, Delivery::Thrown), Some(80));
+        }
     }
 }
