@@ -27,6 +27,7 @@ use atglyph_rules::ability::{AbilityId, Aim, Blocked, Cost, Requirement};
 use bevy::prelude::*;
 
 use crate::facet::Facet;
+use crate::panel::HotbarKeys;
 
 /// One ability, as a menu reads it.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +61,8 @@ pub struct AbilityRow {
     pub cooling: u32,
     /// What the game added.
     pub facets: Vec<Facet>,
+    /// The key of the hotbar slot it sits in, when it is on the bar.
+    pub slot: Option<char>,
 }
 
 impl AbilityRow {
@@ -101,13 +104,16 @@ pub struct AbilityViewPlugin;
 
 impl Plugin for AbilityViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<AbilityView>().add_systems(Update, collect_abilities.in_set(crate::ViewSet::Collect));
+        app.init_resource::<AbilityView>().init_resource::<HotbarKeys>().add_systems(Update, collect_abilities.in_set(crate::ViewSet::Collect));
     }
 
     fn finish(&self, app: &mut App) {
         app.depends_on::<crate::UiPlugin>("AbilityViewPlugin");
     }
 }
+
+/// What the turn-holder knows, when it last used it, and where it keeps it.
+type Holder = (Entity, &'static Known, Option<&'static Cooldowns>, Option<&'static Hotbar>);
 
 /// Fills [`AbilityView`] from what the turn-holder knows.
 pub(crate) fn collect_abilities(
@@ -116,12 +122,13 @@ pub(crate) fn collect_abilities(
     offered: Option<Res<UsableAbilities>>,
     registries: Option<Res<Registries>>,
     turns: Res<Turns>,
-    holders: Query<(Entity, &Known, Option<&Cooldowns>), With<MyTurn>>,
+    keys: Res<HotbarKeys>,
+    holders: Query<Holder, With<MyTurn>>,
 ) {
     view.rows.clear();
     view.entity = None;
     let (Some(abilities), Some(registries)) = (abilities.as_deref(), registries.as_deref()) else { return };
-    let Ok((actor, known, cooldowns)) = holders.single() else { return };
+    let Ok((actor, known, cooldowns, bar)) = holders.single() else { return };
     view.entity = Some(actor);
     let now = turns.now();
     for id in known.iter() {
@@ -148,6 +155,7 @@ pub(crate) fn collect_abilities(
             why,
             cooling,
             facets: Vec::new(),
+            slot: bar.and_then(|bar| bar.0.iter().position(|slot| *slot == Some(id))).map(|slot| keys.glyph(slot)),
         });
     }
 }

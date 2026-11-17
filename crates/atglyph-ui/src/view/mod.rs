@@ -19,6 +19,7 @@ pub mod container;
 pub mod ending;
 pub mod gear;
 pub mod ground;
+pub mod hotbar;
 pub mod inspect;
 pub mod inventory;
 pub mod nearby;
@@ -30,6 +31,7 @@ pub mod trade;
 pub mod vitals;
 
 pub use ability::{AbilityRow, AbilityView, AbilityViewPlugin};
+pub use hotbar::{HotbarRow, HotbarView, HotbarViewPlugin};
 
 /// Each status `held` holds and how many of it, in the order each was
 /// first put on: what a rail shows once however many are stacked.

@@ -91,6 +91,7 @@ pub mod combat {
     pub use atglyph_bevy::effects::{
         Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, PredictCtx, Steadfast, TriggerKinds, Triggers,
     };
+    pub use atglyph_bevy::hotbar::Hotbar;
     pub use atglyph_bevy::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};
     pub use atglyph_bevy::status::{ActiveStatuses, ApplyStatus, RemoveStatus, StatBlock, StatusEvent, StatusImmunities};
     pub use atglyph_bevy::throwing::{Launched, Launcher, Throw, ThrowAs, Throwable, ThrowingPlugin, Throws};
@@ -237,18 +238,19 @@ pub mod ui {
     pub use atglyph_ui::narrate::{MassNoun, NarrationView, Phrasebook, Said, Tell, Teller, Words};
     pub use atglyph_ui::panel::{
         AbilityKeys, AbilityPanel, ActivityWords, AlertWords, Choosing, ChoosingFor, Confirming, ContainerPanel, ControlsPanel, CountFor, CountKeys, Counting,
-        GearPanel, GroundMenu, GroundPanel, InspectPanel, InventoryKeys, InventoryMenu, InventoryPanel, NearbyPanel, OfferChoice, OffersPanel, ScrollbackKeys,
-        ScrollbackPanel, SettingsPanel, TargetPanel, TitleMenu, TitlePanel, TitleRow, TitleSet, TitleWords, ability_modal, container_modal, controls_modal,
-        ground_modal, inventory_modal, offers_modal, settings_modal, title_is_up,
+        GearPanel, GroundMenu, GroundPanel, HotbarKeys, InspectPanel, InventoryKeys, InventoryMenu, InventoryPanel, NearbyPanel, OfferChoice, OffersPanel,
+        ScrollbackKeys, ScrollbackPanel, SettingsPanel, TargetPanel, TitleMenu, TitlePanel, TitleRow, TitleSet, TitleWords, ability_modal, container_modal,
+        controls_modal, ground_modal, inventory_modal, offers_modal, settings_modal, title_is_up,
     };
     pub use atglyph_ui::player_keys::{Declined, Otherwise, PlayerKeysSet, PlayerVerb};
     pub use atglyph_ui::replay::ReplayPlugin;
     pub use atglyph_ui::tone::{Palette, ToneId, readable};
     pub use atglyph_ui::view::{
         AbilityRow, AbilityView, AbilityViewPlugin, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, Bestowed, ContainerView, ContainerViewPlugin,
-        EndingSection, EndingView, FallsShort, GearLine, GearView, GearViewPlugin, GroundRow, GroundView, GroundViewPlugin, InspectView, InspectViewPlugin,
-        InventoryView, InventoryViewPlugin, ItemRow, Kit, LaunchLine, NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin, OfferRow, OffersView,
-        OffersViewPlugin, OpenContainer, Replacing, Row, Seems, TakenOff, TargetView, TargetViewPlugin, VitalsViewPlugin, Wielding, WorkRow, target_modal,
+        EndingSection, EndingView, FallsShort, GearLine, GearView, GearViewPlugin, GroundRow, GroundView, GroundViewPlugin, HotbarRow, HotbarView,
+        HotbarViewPlugin, InspectView, InspectViewPlugin, InventoryView, InventoryViewPlugin, ItemRow, Kit, LaunchLine, NearbyFollowers, NearbyStatuses,
+        NearbyView, NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin, OpenContainer, Replacing, Row, Seems, TakenOff, TargetView, TargetViewPlugin,
+        VitalsViewPlugin, Wielding, WorkRow, target_modal,
     };
     pub use atglyph_ui::{UiPlugin, panel};
 }

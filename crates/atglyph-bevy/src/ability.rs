@@ -1103,6 +1103,10 @@ impl Plugin for AbilitiesPlugin {
         app.register_required_components::<Actor, Known>();
         app.register_required_components::<Actor, Pools>();
         app.register_required_components::<Actor, Cooldowns>();
+        // The one actor the engine knows to be somebody's hands. Any other
+        // that should arrange its own abilities is given a bar by the game.
+        app.register_required_components::<crate::components::Player, crate::hotbar::Hotbar>();
+        app.add_systems(Update, crate::hotbar::keep_hotbars_filled.before(crate::plugin::EngineSet::Input));
         app.add_stream::<ReflectRng>("AbilitiesPlugin");
         app.init_resource::<UsableAbilities>()
             .reset_on_new_run::<UsableAbilities>()

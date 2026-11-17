@@ -57,7 +57,7 @@ use crate::cursor::{CursorKeys, shifted};
 use crate::game_menu::MenuKeys;
 use crate::keys::DirectionKeys;
 use crate::modal::Modals;
-use crate::panel::ability::AbilityKeys;
+use crate::panel::ability::{AbilityKeys, HotbarKeys};
 use crate::panel::inventory::InventoryKeys;
 use crate::panel::scrollback::ScrollbackKeys;
 use crate::panel::sheet::SheetKeys;
@@ -273,6 +273,8 @@ pub enum EngineKey {
     OpenSheet,
     /// Opening the ability menu, from [`AbilityKeys::toggle`].
     ListAbilities,
+    /// Using the ability in a hotbar slot, from [`HotbarKeys`].
+    UseSlot,
     /// Opening the bag, from [`InventoryKeys::toggle`].
     OpenInventory,
     /// Opening the menu, from [`MenuKeys::toggle`].
@@ -412,6 +414,8 @@ pub struct Bindings<'a> {
     pub sheet: Option<&'a SheetKeys>,
     /// The ability menu's, when there is one.
     pub abilities: Option<&'a AbilityKeys>,
+    /// The hotbar's, when there is one.
+    pub hotbar: Option<&'a HotbarKeys>,
     /// The bag's, when there is one.
     pub inventory: Option<&'a InventoryKeys>,
     /// The menu's, when there is one.
@@ -443,6 +447,7 @@ impl Bindings<'_> {
             EngineKey::ShowControls => vec![self.help.toggle],
             EngineKey::OpenSheet => self.sheet.map(|sheet| vec![sheet.toggle]).unwrap_or_default(),
             EngineKey::ListAbilities => self.abilities.map(|menu| vec![menu.toggle]).unwrap_or_default(),
+            EngineKey::UseSlot => self.hotbar.map(|bar| bar.0.to_vec()).unwrap_or_default(),
             EngineKey::OpenInventory => self.inventory.map(|bag| vec![bag.toggle]).unwrap_or_default(),
             EngineKey::OpenMenu => self.menu.map(|menu| vec![menu.toggle.into()]).unwrap_or_default(),
         }
@@ -725,6 +730,7 @@ pub struct ControlInput<'w> {
     log: Option<Res<'w, ScrollbackKeys>>,
     sheet: Option<Res<'w, SheetKeys>>,
     abilities: Option<Res<'w, AbilityKeys>>,
+    hotbar: Option<Res<'w, HotbarKeys>>,
     inventory: Option<Res<'w, InventoryKeys>>,
     menu: Option<Res<'w, MenuKeys>>,
     repeats: Res<'w, Repeats>,
@@ -740,6 +746,7 @@ impl ControlInput<'_> {
             log: self.log.as_deref(),
             sheet: self.sheet.as_deref(),
             abilities: self.abilities.as_deref(),
+            hotbar: self.hotbar.as_deref(),
             inventory: self.inventory.as_deref(),
             menu: self.menu.as_deref(),
         }
@@ -1063,7 +1070,17 @@ mod stop_tests {
         assert_eq!(controls.get(stop).keys, Keys::Any);
         let directions = DirectionKeys::default();
         let (cursor, help) = (CursorKeys::default(), ControlsKeys::default());
-        let bindings = Bindings { directions: &directions, cursor: &cursor, help: &help, log: None, sheet: None, abilities: None, inventory: None, menu: None };
+        let bindings = Bindings {
+            directions: &directions,
+            cursor: &cursor,
+            help: &help,
+            log: None,
+            sheet: None,
+            abilities: None,
+            hotbar: None,
+            inventory: None,
+            menu: None,
+        };
         assert_eq!(controls.label(stop, &bindings), "any key");
     }
 
@@ -1123,6 +1140,7 @@ mod tests {
             log: log.then_some(&scrollback),
             sheet: None,
             abilities: None,
+            hotbar: None,
             inventory: None,
             menu: None,
         })
@@ -1189,7 +1207,8 @@ mod tests {
         });
         let wasd = DirectionKeys::none().bind(KeyCode::KeyW, Direction::North).bind(KeyCode::KeyS, Direction::South).bind(KeyCode::Space, Direction::East);
         let (cursor, help) = (CursorKeys::default(), ControlsKeys::default());
-        let bindings = Bindings { directions: &wasd, cursor: &cursor, help: &help, log: None, sheet: None, abilities: None, inventory: None, menu: None };
+        let bindings =
+            Bindings { directions: &wasd, cursor: &cursor, help: &help, log: None, sheet: None, abilities: None, hotbar: None, inventory: None, menu: None };
         assert_eq!(controls.label(walk, &bindings), "sw space", "letters outside the custom sort after it, and any other key on its own");
     }
 
@@ -1202,7 +1221,17 @@ mod tests {
         let log = controls.add("Log", "open the log", EngineKey::OpenLog);
         let (directions, help, scrollback) = (DirectionKeys::default(), ControlsKeys::default(), ScrollbackKeys::default());
         let cursor = CursorKeys { next: KeyCode::KeyN, ..CursorKeys::default() };
-        let bindings = Bindings { directions: &directions, cursor: &cursor, help: &help, log: None, sheet: None, abilities: None, inventory: None, menu: None };
+        let bindings = Bindings {
+            directions: &directions,
+            cursor: &cursor,
+            help: &help,
+            log: None,
+            sheet: None,
+            abilities: None,
+            hotbar: None,
+            inventory: None,
+            menu: None,
+        };
         assert_eq!(controls.label(next, &bindings), "n", "rebound, and listed as rebound");
         assert_eq!(controls.label(log, &bindings), "", "no scrollback, nothing to list");
         assert_eq!(controls.label(log, &Bindings { log: Some(&scrollback), ..bindings }), "p");

@@ -37,7 +37,7 @@ pub mod title;
 pub mod trade;
 pub mod vitals;
 
-pub use ability::{AbilityKeys, AbilityPanel, ability_modal};
+pub use ability::{AbilityKeys, AbilityPanel, HotbarKeys, ability_modal};
 pub use container::{ContainerMenu, ContainerPanel, container_modal};
 pub use controls::{ControlsPanel, controls_modal};
 pub use gear::GearPanel;

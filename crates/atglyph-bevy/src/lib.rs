@@ -68,6 +68,7 @@ pub mod fire;
 pub mod fov;
 pub mod gas;
 mod ground;
+pub mod hotbar;
 pub mod items;
 pub mod knowledge;
 pub mod lighting;
@@ -126,6 +127,7 @@ pub use fields::SavedField;
 pub use fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
 pub use fov::FovPlugin;
 pub use gas::{Breathed, GasPlugin, Gases, Release, Vents};
+pub use hotbar::Hotbar;
 pub use items::{
     Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LitWhenWorn, OwnBlowScore, PickUp,
     PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, WearBan, WearBans, Wearable, WornStatuses, WornTimer, banned,
@@ -189,6 +191,7 @@ pub mod prelude {
     pub use crate::ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
     pub use crate::app::EngineApp;
     pub use crate::bump::{Bump, BumpRules, Bumped, OnAlly, Swapped};
+    pub use crate::hotbar::Hotbar;
 
     pub use crate::combat::{
         AddsOwnBlow, Armor, Attack, AttackShape, AttackSpeed, BenchedAttack, BestOfRolls, BonusDamage, CombatPlugin, CombatRules, DamageDealt, DamageEvent,

@@ -15,7 +15,7 @@
 
 use crate::app::UiApp;
 use atglyph_bevy::EngineApp;
-use atglyph_bevy::{EngineSet, PresentSet};
+use atglyph_bevy::{EngineSet, Hotbar, MyTurn, Player, PresentSet};
 use atglyph_core::{Direction, GridRect};
 use atglyph_grid::TargetMode;
 use atglyph_render::{Cell, Terminal};
@@ -23,9 +23,11 @@ use atglyph_rules::ability::Aim;
 use bevy::prelude::*;
 
 use crate::controls::{Chord, ControlInput, EngineKey, key_name};
+use crate::log::Log;
 use crate::modal::{ModalId, Modals};
 use crate::panel::{clear, clip, frame, wrap};
 use crate::tone::{Palette, Tones};
+use crate::view::HotbarViewPlugin;
 use crate::view::ability::{AbilityRow, AbilityView, AbilityViewPlugin, turns};
 use crate::view::target::AimAt;
 
@@ -43,6 +45,44 @@ pub struct AbilityKeys {
 impl Default for AbilityKeys {
     fn default() -> Self {
         Self { toggle: Chord::key(KeyCode::KeyA) }
+    }
+}
+
+/// The keys that use what is on the hotbar, one to a slot.
+///
+/// Each uses the ability in its slot while no screen is up, and in the
+/// ability menu slots the row picked out there instead. The digits, since
+/// nothing else in play takes them.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct HotbarKeys(pub [Chord; 9]);
+
+impl Default for HotbarKeys {
+    fn default() -> Self {
+        use KeyCode::*;
+        Self([Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9].map(Chord::key))
+    }
+}
+
+impl HotbarKeys {
+    /// Which slot went down this frame.
+    pub(crate) fn pressed(&self, input: &ButtonInput<KeyCode>) -> Option<usize> {
+        self.0.iter().position(|chord| chord.just_pressed(input))
+    }
+
+    /// The key of `slot` as the controls screen names it.
+    pub(crate) fn label(&self, slot: usize) -> String {
+        self.0[slot].label()
+    }
+
+    /// The one character a rail draws for `slot`: its key when that is one
+    /// character, else the slot's number.
+    pub(crate) fn glyph(&self, slot: usize) -> char {
+        let label = self.label(slot);
+        let mut label = label.chars();
+        match (label.next(), label.next()) {
+            (Some(only), None) => only,
+            _ => char::from_digit(slot as u32 + 1, 10).unwrap_or('?'),
+        }
     }
 }
 
@@ -111,16 +151,21 @@ impl Plugin for AbilityPanel {
         if !app.is_plugin_added::<AbilityViewPlugin>() {
             app.add_plugins(AbilityViewPlugin);
         }
+        if !app.is_plugin_added::<HotbarViewPlugin>() {
+            app.add_plugins(HotbarViewPlugin);
+        }
         app.add_modal(ABILITY_MODAL);
         app.add_message::<AimAt>();
-        app.insert_resource(self.0.clone()).init_resource::<AbilityMenu>().init_resource::<AbilityKeys>();
-        app.add_systems(Update, ability_keys.in_set(EngineSet::Input)).add_systems(Update, draw_abilities.in_set(PresentSet::Overlay));
+        app.insert_resource(self.0.clone()).init_resource::<AbilityMenu>().init_resource::<AbilityKeys>().init_resource::<HotbarKeys>();
+        app.add_systems(Update, (ability_keys, menu_slot_keys, hotbar_keys).chain().in_set(EngineSet::Input))
+            .add_systems(Update, draw_abilities.in_set(PresentSet::Overlay));
     }
 
     fn finish(&self, app: &mut App) {
         app.depends_on::<crate::UiPlugin>("AbilityPanel");
         // After the game's own, so its groups are listed first.
         app.add_control(crate::focus::SCREENS_GROUP, &format!("list your {}", self.0.what), EngineKey::ListAbilities);
+        app.add_control("Abilities", &format!("use the {} on a slot", self.0.what), EngineKey::UseSlot);
     }
 }
 
@@ -167,6 +212,53 @@ pub(crate) fn ability_keys(
             aims.write(AimAt { user, ability: row.ability });
             modals.close_one(modal);
         }
+    }
+}
+
+/// The player while it holds the turn.
+type PlayerTurn = (With<Player>, With<MyTurn>);
+
+/// Puts the row picked out in the slot whose key went down, while the menu
+/// is the screen up. The menu stays open so the next can go in its own.
+pub(crate) fn menu_slot_keys(
+    keys: ControlInput,
+    binds: Res<HotbarKeys>,
+    view: Res<AbilityView>,
+    menu: Res<AbilityMenu>,
+    modals: Res<Modals>,
+    mut bars: Query<&mut Hotbar>,
+) {
+    if !modals.is_top(ability_modal(&modals)) {
+        return;
+    }
+    let (Some(slot), Some(user), Some(row)) = (binds.pressed(keys.input()), view.entity, view.row(menu.selected)) else { return };
+    if let Ok(mut bar) = bars.get_mut(user) {
+        bar.slot(row.ability, slot);
+    }
+}
+
+/// Uses the ability in the slot whose key went down, while no screen is up.
+///
+/// Aimed whether or not it can be used, like a confirmed menu row: the
+/// ability path refuses it in its own words. A slot with nothing in it says
+/// so and spends no turn.
+pub(crate) fn hotbar_keys(
+    keys: ControlInput,
+    binds: Res<HotbarKeys>,
+    modals: Res<Modals>,
+    player: Query<(Entity, &Hotbar), PlayerTurn>,
+    mut aims: MessageWriter<AimAt>,
+    mut log: Log,
+) {
+    if modals.any_open() {
+        return;
+    }
+    let (Some(slot), Ok((user, bar))) = (binds.pressed(keys.input()), player.single()) else { return };
+    match bar.at(slot) {
+        Some(ability) => {
+            aims.write(AimAt { user, ability });
+        }
+        None => log.muted(format!("Nothing on {}.", binds.label(slot))),
     }
 }
 
@@ -274,10 +366,16 @@ pub(crate) fn draw_abilities(
         let bg = if selected { palette.get(Tones::SELECT) } else { surface };
         let fg = palette.get(if row.ready() { Tones::TEXT } else { Tones::MUTED });
         terminal.fill(GridRect::new(inner.x, y, inner.width, 1), Cell::new(' ', fg).on(bg));
+        // The slot's key at the right edge, the reason beside it.
+        let slot = row.slot;
+        let edge: usize = if slot.is_some() { 2 } else { 0 };
+        if let Some(key) = slot {
+            terminal.print_on(inner.right() - 1, y, &key.to_string(), palette.get(Tones::MUTED), bg);
+        }
         let tag = row.why.first().cloned().unwrap_or_default();
-        terminal.print_on(inner.x, y, &clip(&row.label, width.saturating_sub(tag.chars().count() + 1)), fg, bg);
+        terminal.print_on(inner.x, y, &clip(&row.label, width.saturating_sub(tag.chars().count() + 1 + edge)), fg, bg);
         if !tag.is_empty() {
-            terminal.print_on(inner.right() - tag.chars().count() as i32, y, &tag, palette.get(Tones::BAD), bg);
+            terminal.print_on(inner.right() - (edge + tag.chars().count()) as i32, y, &tag, palette.get(Tones::BAD), bg);
         }
     }
     let rule_y = inner.y + list_rows as i32;
@@ -296,7 +394,7 @@ mod tests {
     use crate::harness::Stage;
     use crate::view::target::harness::{abilities, arm};
     use atglyph_bevy::EngineApp;
-    use atglyph_bevy::{AbilitiesPlugin, Intent, Use};
+    use atglyph_bevy::{AbilitiesPlugin, Hotbar, Intent, Use};
 
     fn staged() -> Stage {
         let mut stage = Stage::new_with((AbilitiesPlugin, crate::TargetViewPlugin, AbilityPanel::new(GridRect::new(0, 0, 44, 16)).title("Knacks")), |app| {
@@ -321,7 +419,7 @@ mod tests {
         assert!(stage.rows().iter().all(|r| r.is_empty()), "nothing until the key");
         stage.press(KeyCode::KeyA);
         assert!(stage.row(0).contains(" Knacks "), "{:?}", stage.row(0));
-        assert_eq!(inside(&stage, 1), "bolt", "the first row, picked out");
+        assert!(inside(&stage, 1).starts_with("bolt") && inside(&stage, 1).ends_with('1'), "the first row, picked out, in slot 1: {:?}", inside(&stage, 1));
         assert!(stage.row(15).contains("pick \u{2022} enter aim \u{2022} esc close"), "{:?}", stage.row(15));
         let body: Vec<String> = (6..15).map(|y| inside(&stage, y)).collect();
         assert_eq!(body[0], "a bolt of force", "the game's words first");
@@ -334,7 +432,7 @@ mod tests {
         stage.press(KeyCode::ArrowDown);
         let body: Vec<String> = (6..15).map(|y| inside(&stage, y)).collect();
         assert!(inside(&stage, 4).starts_with("dear"), "walked to the fourth row: {:?}", inside(&stage, 4));
-        assert!(inside(&stage, 4).ends_with("needs 99 focus"), "with why beside it: {:?}", inside(&stage, 4));
+        assert!(inside(&stage, 4).ends_with("needs 99 focus 4"), "with why beside its slot: {:?}", inside(&stage, 4));
         assert!(body.contains(&"needs 99 focus".to_string()), "and under it: {body:?}");
 
         stage.press(KeyCode::Escape);
@@ -358,6 +456,53 @@ mod tests {
         stage.press(KeyCode::Enter);
         let uses: Vec<Use> = stage.app.world_mut().resource_mut::<Messages<Intent<Use>>>().drain().map(|i| i.action).collect();
         assert_eq!(uses.len(), 1, "one use, from the cursor: {uses:?}");
+    }
+
+    fn said(stage: &Stage) -> Vec<String> {
+        stage.app.world().resource::<crate::log::MessageLog>().iter().map(|line| line.text.clone()).collect()
+    }
+
+    #[test]
+    fn a_digit_uses_the_ability_in_its_slot() {
+        let mut stage = staged();
+        stage.actor("them", 't', 2, 0);
+        stage.tick();
+        let at = stage.at;
+        stage.press(KeyCode::Digit1);
+        let modals = stage.app.world().resource::<Modals>();
+        assert!(!modals.is_open(ability_modal(modals)), "the menu was never opened");
+        assert!(modals.is_open(crate::target_modal(modals)), "the cursor opened on slot 1's ability, bolt");
+        assert_eq!(stage.app.world().resource::<crate::TargetView>().cursor, at.offset(2, 0));
+        stage.press(KeyCode::Escape);
+
+        stage.press(KeyCode::Digit9);
+        let modals = stage.app.world().resource::<Modals>();
+        assert!(!modals.any_open(), "an empty slot opens nothing");
+        assert_eq!(said(&stage), vec!["Nothing on 9."], "and says so, with no turn spent");
+        let controls = stage.app.world().resource::<crate::controls::Controls>();
+        assert!(controls.find("Abilities", "use the abilities on a slot").is_some(), "listed on the controls screen");
+    }
+
+    #[test]
+    fn a_digit_pressed_in_the_menu_slots_the_row_there() {
+        let mut stage = staged();
+        let (bolt, burst) = {
+            let bar = stage.app.world().get::<Hotbar>(stage.player).expect("the player has a bar");
+            (bar.at(0).unwrap(), bar.at(1).unwrap())
+        };
+        stage.press(KeyCode::KeyA);
+        stage.press(KeyCode::ArrowDown);
+        stage.press(KeyCode::Digit5);
+        let bar = *stage.app.world().get::<Hotbar>(stage.player).unwrap();
+        assert_eq!((bar.at(4), bar.at(1), bar.at(0)), (Some(burst), None, Some(bolt)), "the row picked out moved to 5, leaving its old slot empty");
+        let modals = stage.app.world().resource::<Modals>();
+        assert!(modals.is_open(ability_modal(modals)), "the menu stays open for the next one");
+        assert!(
+            inside(&stage, 1).ends_with('1') && inside(&stage, 2).ends_with('5'),
+            "each row shows its slot: {:?} {:?}",
+            inside(&stage, 1),
+            inside(&stage, 2)
+        );
     }
 
     #[test]
