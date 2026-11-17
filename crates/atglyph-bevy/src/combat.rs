@@ -897,6 +897,52 @@ pub struct DeathEvent {
     pub was_player: bool,
 }
 
+/// Charges of refusing to fall: while any are left, a hit that would bring
+/// its holder to nought or below leaves it at 1 health instead, spends a
+/// charge and is reported as [`Endured`] rather than a [`DeathEvent`].
+///
+/// The component is removed when the last charge is spent. A hit that
+/// leaves health above nought, and any hit on one already dead, spends
+/// nothing. A game gives the charges and refills them, since when they
+/// come back is its rule.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Undying(pub u32);
+
+/// An [`Undying`] holder took a killing hit and was left at 1 health, in
+/// the place of the [`DeathEvent`] the hit would have written.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Endured {
+    /// Who refused to fall.
+    pub who: Entity,
+}
+
+/// What refusing to fall reads and writes: the charges, the removal of the
+/// last and the report.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Refusals<'w, 's> {
+    undying: Query<'w, 's, &'static mut Undying>,
+    endured: MessageWriter<'w, Endured>,
+    commands: Commands<'w, 's>,
+}
+
+impl Refusals<'_, '_> {
+    /// Spends a charge of `target`'s [`Undying`] and reports it, if it has
+    /// one. The component goes with the last charge, through `commands`,
+    /// so within the pass an empty one is told by its nought.
+    fn spend(&mut self, target: Entity) -> bool {
+        let Ok(mut charges) = self.undying.get_mut(target) else { return false };
+        if charges.0 == 0 {
+            return false;
+        }
+        charges.0 -= 1;
+        if charges.0 == 0 {
+            self.commands.entity(target).remove::<Undying>();
+        }
+        self.endured.write(Endured { who: target });
+        true
+    }
+}
+
 /// A defender as the damage system sees it.
 type DefenderData = (&'static mut Health, &'static Position, Has<Player>, Has<Invulnerable>, Option<&'static OnMap>);
 
@@ -1893,6 +1939,7 @@ pub(crate) fn apply_damage(
     mut deaths: MessageWriter<DeathEvent>,
     mut mitigation: Mitigation,
     mut targets: Query<DefenderData>,
+    mut refusals: Refusals,
 ) {
     for ev in events.read() {
         let Ok((mut health, pos, is_player, invulnerable, on)) = targets.get_mut(ev.target) else { continue };
@@ -1901,9 +1948,14 @@ pub(crate) fn apply_damage(
         }
         let amount = mitigation.lands(&ev.hit, ev.target, invulnerable, on.map_or(MapId::ZERO, |m| m.0));
         let hit = atglyph_rules::damage::apply_hit(atglyph_rules::Vitals { current: health.current, max: health.max }, amount);
-        health.current = hit.current;
-        dealt.write(DamageDealt { target: ev.target, hit: ev.hit, dealt: hit.dealt, lost: hit.lost, reach: ev.reach });
-        if hit.died {
+        // A killing hit on one with a charge left is turned to 1 health. Each
+        // hit is judged against the health the ones before it left, so the
+        // first killing hit of a pass spends a charge and a later one spends
+        // another or, with none left, kills.
+        let (current, lost, died) = if hit.died && refusals.spend(ev.target) { (1, health.current - 1, false) } else { (hit.current, hit.lost, hit.died) };
+        health.current = current;
+        dealt.write(DamageDealt { target: ev.target, hit: ev.hit, dealt: hit.dealt, lost, reach: ev.reach });
+        if died {
             deaths.write(DeathEvent { entity: ev.target, at: pos.0, credit: ev.hit.credit, was_player: is_player });
         }
     }
@@ -2024,6 +2076,7 @@ impl Plugin for CombatPlugin {
             .add_message::<Heal>()
             .add_message::<Healed>()
             .add_message::<DeathEvent>()
+            .add_message::<Endured>()
             // What an attack made with a worn thing reports, for its `fire`
             // and `hit` triggers. A game may fight and have no effects, and
             // then the queue simply stays empty.
@@ -3415,6 +3468,79 @@ mod tests {
         app.world_mut().write_message(DamageEvent::new(who, atglyph_rules::Hit::from_source(None, blunt, 4)));
         app.update();
         assert_eq!(app.world().get::<Health>(who).unwrap().current, 11, "and without it, a hit hurts again");
+    }
+
+    /// A player holding `charges` of [`Undying`] at full health, in an arena
+    /// with play begun.
+    fn undying(charges: u32) -> (App, Entity, DamageKindId) {
+        let (mut app, start, blunt) = arena();
+        let who = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Health::full(30), Faction(FactionId::from_raw(0)), Undying(charges))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        (app, who, blunt)
+    }
+
+    fn enduring(app: &mut App) -> Vec<Entity> {
+        app.world_mut().resource_mut::<Messages<Endured>>().drain().map(|e| e.who).collect()
+    }
+
+    fn deaths(app: &mut App) -> usize {
+        app.world_mut().resource_mut::<Messages<DeathEvent>>().drain().count()
+    }
+
+    /// A killing hit on the undying leaves 1 health and spends a charge,
+    /// reports `Endured` and no death; a hit that does not kill spends none.
+    #[test]
+    fn a_killing_hit_on_the_undying_leaves_one_health_and_spends_a_charge() {
+        let (mut app, who, blunt) = undying(2);
+        app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 4)));
+        app.update();
+        assert_eq!((hp(&app, who), app.world().get::<Undying>(who).map(|u| u.0)), (26, Some(2)), "a hit that leaves it standing spends nothing");
+        assert!(enduring(&mut app).is_empty());
+        app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 999)));
+        app.update();
+        assert_eq!((hp(&app, who), app.world().get::<Undying>(who).map(|u| u.0)), (1, Some(1)), "left at 1 with a charge gone");
+        assert_eq!(enduring(&mut app), vec![who]);
+        assert_eq!(deaths(&mut app), 0, "and no death written");
+        assert!(app.world().get::<Dead>(who).is_none());
+    }
+
+    /// The last charge spent takes the component with it, and the next
+    /// killing hit kills; two killing hits in one pass spend a charge each.
+    #[test]
+    fn the_last_charge_spent_removes_undying_and_the_next_killing_hit_kills() {
+        let (mut app, who, blunt) = undying(1);
+        app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 999)));
+        app.update();
+        assert_eq!(hp(&app, who), 1);
+        assert!(app.world().get::<Undying>(who).is_none(), "no charges left, no component");
+        assert_eq!(enduring(&mut app), vec![who]);
+        app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 999)));
+        app.update();
+        assert!(hp(&app, who) <= 0, "the next killing hit kills");
+        assert!(enduring(&mut app).is_empty());
+        assert_eq!(deaths(&mut app), 1);
+
+        let (mut app, who, blunt) = undying(1);
+        for _ in 0..2 {
+            app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 999)));
+        }
+        app.update();
+        assert_eq!((enduring(&mut app), deaths(&mut app)), (vec![who], 1), "in one pass the first spends the charge and the second kills");
+    }
+
+    /// The run goes on when the player refuses to fall.
+    #[test]
+    fn an_undying_player_does_not_end_the_run() {
+        let (mut app, who, blunt) = undying(1);
+        app.world_mut().write_message(DamageEvent::new(who, Hit::from_source(None, blunt, 999)));
+        app.update();
+        app.update();
+        assert_eq!(*app.world().resource::<State<EngineState>>().get(), EngineState::Playing, "the run is not over");
+        assert!(app.world().get_resource::<crate::state::Ending>().is_none());
+        assert_eq!(hp(&app, who), 1);
+        assert_eq!(enduring(&mut app), vec![who]);
     }
 
     /// `apply_healing` hands the heal the target's own mending stat, not a

@@ -180,6 +180,10 @@ pub enum Phrase {
     YouKillAlly,
     /// You died.
     YouDie,
+    /// You took a killing hit and stood.
+    YouEndure,
+    /// Someone else took one and stood.
+    Endures,
     /// You picked something up.
     YouPickUp,
     /// Someone else did.
@@ -616,6 +620,7 @@ impl Plugin for NarrationViewPlugin {
             .add_message::<Missed>()
             .add_message::<AttackBlocked>()
             .add_message::<DeathEvent>()
+            .add_message::<Endured>()
             .add_message::<ItemEvent>()
             .add_message::<Launched>()
             .add_message::<DoorEvent>()
@@ -657,6 +662,7 @@ pub struct NarratedEvents<'w, 's> {
     missed: MessageReader<'w, 's, Missed>,
     blocked: MessageReader<'w, 's, AttackBlocked>,
     statuses: MessageReader<'w, 's, StatusEvent>,
+    endured: MessageReader<'w, 's, Endured>,
     deaths: MessageReader<'w, 's, DeathEvent>,
     noticed: MessageReader<'w, 's, Noticed>,
     lights: MessageReader<'w, 's, LightEvent>,
@@ -1251,6 +1257,9 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
         said.named = witness.status_name(status);
         rows.push(said);
     }
+    for e in heard.endured.read() {
+        rows.push(say(if witness.is_you(e.who) { Phrase::YouEndure } else { Phrase::Endures }, Some(e.who), None));
+    }
     for d in heard.deaths.read() {
         // A prop is broken, not killed: nothing dies that was never alive,
         // and a log that says a supply crate was killed reads as a bug.
@@ -1374,7 +1383,7 @@ pub struct Phrasebook {
 impl Default for Phrasebook {
     fn default() -> Self {
         use Phrase::*;
-        let table: [(Phrase, &str, ToneId); 104] = [
+        let table: [(Phrase, &str, ToneId); 106] = [
             (YouHit, "You hit {whom} for {n}.", Tones::HIT),
             (YouHitNothing, "You hit {whom}, to no effect.", Tones::MUTED),
             (HitsYou, "{Who} hits you for {n}.", Tones::BAD),
@@ -1430,6 +1439,8 @@ impl Default for Phrasebook {
             (KillsAlly, "{Who} kills {whom}.", Tones::BAD),
             (YouKillAlly, "You kill {whom}.", Tones::BAD),
             (YouDie, "You die.", Tones::BAD),
+            (YouEndure, "You refuse to fall.", Tones::GOOD),
+            (Endures, "{Who} refuses to fall.", Tones::TEXT),
             (YouPickUp, "You pick up {what}.", Tones::TEXT),
             (PicksUp, "{Who} picks up {what}.", Tones::NOTICE),
             // What the player puts on, wields, takes off or drops is
@@ -1893,6 +1904,23 @@ mod tests {
             assert!(said.contains(&(line.to_string(), Tones::BAD)), "{line:?} as a loss: {said:?}");
         }
         assert!(said.contains(&("The rat dies.".to_string(), Tones::GOOD)), "a foe's death is good news: {said:?}");
+    }
+
+    /// One that refuses to fall is told in the moment it does, in the
+    /// player's own words for the player, and the death it would have been
+    /// is not.
+    #[test]
+    fn one_that_refuses_to_fall_is_told_in_the_players_words_or_a_name() {
+        let mut stage = Stage::new(NarratorPlugin::default());
+        let (player, theirs) = (stage.player, stage.theirs);
+        let rat = stage.app.world_mut().spawn((Actor, Position(stage.at.offset(1, 0)), Health::full(1), Faction(theirs), Name::new("rat".to_string()))).id();
+        stage.tick();
+        for who in [player, rat] {
+            stage.app.world_mut().write_message(Endured { who });
+        }
+        stage.tick();
+        let said: Vec<String> = lines(&stage).into_iter().map(|(text, _)| text).collect();
+        assert_eq!(said, ["You refuse to fall.", "The rat refuses to fall."]);
     }
 
     /// A kill by the player is its own phrase in the brightest tone, and a
