@@ -4026,6 +4026,34 @@ mod tests {
         assert_eq!(app.world().get::<Position>(others[0]).unwrap().0, start.offset(3, 0), "two cells further from the one that struck it");
     }
 
+    /// A steadfast creature stays on its cell when a shove or a pull lands
+    /// on it, with no slide shown for it, while one in the same landing
+    /// that is not steadfast is moved as before.
+    #[test]
+    fn a_steadfast_creature_is_not_shoved_or_pulled() {
+        for kind in ["Shove", "Pull"] {
+            let (mut app, start, player, others) = crowd(0, |kind| MeleeAttack::new(kind, DiceRoll::flat(1)), &[((1, 0), THEIRS), ((3, 0), THEIRS)]);
+            app.world_mut().entity_mut(others[0]).insert(crate::effects::Steadfast);
+            answers(&mut app, player, &format!(r#"[(on: "hit", area: Burst(radius: 2), effects: [(kind: "{kind}", args: (cells: 1))])]"#));
+            attack(&mut app, player, others[0]);
+            let at = |who: Entity| app.world().get::<Position>(who).unwrap().0;
+            assert_eq!(at(others[0]), start.offset(1, 0), "{kind}: the steadfast one stays");
+            let slid: Vec<Entity> = app
+                .world()
+                .resource::<Seen>()
+                .cues
+                .iter()
+                .filter_map(|c| match &c.cue {
+                    crate::cue::Cue::Slide { who, .. } => Some(*who),
+                    _ => None,
+                })
+                .collect();
+            assert!(!slid.contains(&others[0]), "{kind}: no slide is shown for the steadfast one");
+            let expected = if kind == "Shove" { start.offset(4, 0) } else { start.offset(2, 0) };
+            assert_eq!(at(others[1]), expected, "{kind}: the one beside it that is not steadfast moves as before");
+        }
+    }
+
     /// A blow from a worn weapon by an actor that answers `hit` itself
     /// lands the weapon's `hit`, the wielder's own, and the `struck` of the
     /// one it landed on, each once and in that order, after the blow.

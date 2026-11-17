@@ -118,7 +118,7 @@ pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
     Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FromArgs, Harm, Ignite, Inflict, Landing,
-    LandsAsItself, Mend, Noise, PredictCtx, Pull, Remnant, RemnantKeeps, Shove, Source, Trigger, TriggerKind, TriggerKindId, TriggerKinds, Triggers,
+    LandsAsItself, Mend, Noise, PredictCtx, Pull, Remnant, RemnantKeeps, Shove, Source, Steadfast, Trigger, TriggerKind, TriggerKindId, TriggerKinds, Triggers,
     area_cells,
 };
 pub use events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};

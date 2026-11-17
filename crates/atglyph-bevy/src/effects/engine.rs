@@ -334,6 +334,14 @@ impl FromArgs for Cleanse {
     }
 }
 
+/// Holds its bearer where it stands: a [`Shove`] or a [`Pull`] that lands on
+/// it moves it nowhere and shows no slide.
+///
+/// A marker the game puts on and takes off, a rage or a stance that cannot
+/// be moved, as it likes.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Steadfast;
+
 /// Push everyone under the footprint away from the user.
 ///
 /// Here rather than in the turn loop because the move goes through
@@ -352,6 +360,9 @@ impl Effect for Shove {
 
     fn apply(&self, landing: &Landing, world: &mut EffectWorld<'_, '_>) {
         for target in landing.targets.clone() {
+            if world.is_steadfast(target) {
+                continue;
+            }
             let Some(at) = world.position(target) else { continue };
             let from = reference(landing, world, at);
             let away = Point::new(at.x + (at.x - from.x).signum(), at.y + (at.y - from.y).signum());
@@ -420,6 +431,9 @@ impl Effect for Pull {
 
     fn apply(&self, landing: &Landing, world: &mut EffectWorld<'_, '_>) {
         for target in landing.targets.clone() {
+            if world.is_steadfast(target) {
+                continue;
+            }
             let Some(at) = world.position(target) else { continue };
             let towards = reference(landing, world, at);
             let cells = self.cells.roll(&mut **world.rng);

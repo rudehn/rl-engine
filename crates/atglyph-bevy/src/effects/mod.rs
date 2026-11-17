@@ -266,6 +266,7 @@ pub struct EffectWorld<'w, 's> {
     occupancy: ResMut<'w, Occupancy>,
     map: Res<'w, WorldMap>,
     transitions: Query<'w, 's, (&'static Position, Option<&'static OnMap>), With<Transition>>,
+    steadfast: Query<'w, 's, (), With<Steadfast>>,
 }
 
 impl EffectWorld<'_, '_> {
@@ -277,6 +278,11 @@ impl EffectWorld<'_, '_> {
     /// Who stands where, for working out who is under a footprint.
     pub(crate) fn occupancy(&self) -> &Occupancy {
         &self.occupancy
+    }
+
+    /// Whether `e` holds its ground against a shove or a pull.
+    pub(crate) fn is_steadfast(&self, e: Entity) -> bool {
+        self.steadfast.contains(e)
     }
 
     /// Where `e` is, if it is anywhere.
