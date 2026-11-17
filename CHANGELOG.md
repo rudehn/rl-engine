@@ -17,6 +17,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - `CombatRules::unaware_cannot_dodge` leaves a target that has not noticed its attacker, a sleeper included, with no evasion, in the roll and in every chance a panel or cursor shows, since both come from `Marksmanship::odds`.
 - A pace stat's multipliers scale the whole pace: with paces split, `Speeds::pace` reads the movement, attack and haste stats with `Stats::change`, their adds counted in points of the common hundred and their `MulPct`s compounded and applied to the sum, so a status with `MulPct(50)` on the movement stat halves every walker, 120 to 60 and 200 to 100, where `Add(-50)` takes fifty off each; `StatChange` is a stat read as a change (`add`, `pct`, `and`), and `turn::paced` takes the percent.
 - `DoorRules { open_cost }` (a resource, optional, `BASE_ACTION_COST` when absent) sets what opening a door costs, charged at the common pace so a game that splits paces can make an opening part of the step through; a refused opening stays free.
+- `Names::load_checked(text, check)` loads a registry as `Names::load` does with a game's own check of each definition joining the report, its lines prefixed with the definition's name, so a file's unparsed entries, unknown names and broken rules are told at once; `load` is it with a check that finds nothing.
 - `Percent::bounded(floor, ceiling)` holds every chance of a percent hit model between a floor and a ceiling, so a game can say never certain and never hopeless; the default stays 0 and 100.
 
 ### Changed

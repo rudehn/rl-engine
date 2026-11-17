@@ -212,11 +212,52 @@ impl<'a> Names<'a> {
     /// (rapier)`, or its position alone when even that cannot be read. RON's
     /// `implicit_some` is on, so an optional field is written bare.
     pub fn load<T: DeserializeOwned + Named>(&self, text: &str) -> Result<Registry<T>, ContentError> {
+        self.load_checked(text, |_: &T| Vec::new())
+    }
+
+    /// Loads a registry as [`load`](Self::load) does, with the game's own
+    /// `check` of each definition joining the report: every entry that does
+    /// not parse, every unknown name and every line `check` returns, the
+    /// last prefixed with the definition's name, `rapier: two-handed and
+    /// versatile at once`, all at once.
+    ///
+    /// For the rules serde cannot see, such as two fields that may not go
+    /// together. Checked in [`load`](Self::load)'s `Ok` instead, a file
+    /// with one entry that does not parse would hide every broken rule of
+    /// the others until it was fixed, and the author would fix a file one
+    /// round at a time. `check` sees only an entry whose every name
+    /// resolved: an unknown name holds a placeholder id, and a check
+    /// reading it would report something the author never wrote.
+    ///
+    /// ```
+    /// use atglyph_rules::{ContentError, DamageKind, NameRef, Named, Names, Registry};
+    ///
+    /// #[derive(serde::Deserialize)]
+    /// struct Blade {
+    ///     name: String,
+    ///     kind: NameRef<DamageKind>,
+    ///     reach: i32,
+    /// }
+    ///
+    /// impl Named for Blade {
+    ///     fn name(&self) -> &str {
+    ///         &self.name
+    ///     }
+    /// }
+    ///
+    /// let kinds = Registry::from_defs(vec![DamageKind::new("cut")]).unwrap();
+    /// let names = Names::new().damage_kinds(&kinds);
+    /// let reaches = |b: &Blade| if b.reach < 1 { vec![format!("reach {} touches nothing", b.reach)] } else { Vec::new() };
+    /// let text = r#"[(name: "knife", kind: "cut", reach: 0), (name: "saw", kind: "rip", reach: 1)]"#;
+    /// let Err(ContentError::Invalid(lines)) = names.load_checked::<Blade>(text, reaches) else { panic!("refused") };
+    /// assert_eq!(lines, vec!["knife: reach 0 touches nothing".to_string(), "saw: unknown damage kind \"rip\"".to_string()]);
+    /// ```
+    pub fn load_checked<T: DeserializeOwned + Named>(&self, text: &str, check: impl Fn(&T) -> Vec<String>) -> Result<Registry<T>, ContentError> {
         let unparsed = |entry: &RawValue, i| match options().from_str::<NameField>(entry.get_ron()) {
             Ok(NameField { name }) => format!("entry {i} ({name})"),
             Err(_) => format!("entry {i}"),
         };
-        Registry::from_defs(self.parse(text, |def: &T, _| def.name().to_string(), unparsed)?)
+        Registry::from_defs(self.parse(text, |def: &T, _| def.name().to_string(), unparsed, check)?)
     }
 
     /// Loads a plain list from RON, resolving every [`NameRef`] in it
@@ -245,18 +286,21 @@ impl<'a> Names<'a> {
     /// assert_eq!(rows[1].depth, (4, 9));
     /// ```
     pub fn load_list<T: DeserializeOwned>(&self, text: &str) -> Result<Vec<T>, ContentError> {
-        self.parse(text, |_: &T, i| format!("entry {i}"), |_, i| format!("entry {i}"))
+        self.parse(text, |_: &T, i| format!("entry {i}"), |_, i| format!("entry {i}"), |_| Vec::new())
     }
 
     /// Every entry of a RON list, parsed with these names in scope, or
     /// every problem with them, each prefixed with what `label` calls the
-    /// entry it is in. An entry that does not parse has no value to label,
-    /// so it is named by what `unparsed` makes of its text and position.
+    /// entry it is in: what does not parse, what names nothing, and what
+    /// `check` finds in an entry whose every name resolved. An entry that
+    /// does not parse has no value to label, so it is named by what
+    /// `unparsed` makes of its text and position.
     fn parse<T: DeserializeOwned>(
         &self,
         text: &str,
         label: impl Fn(&T, usize) -> String,
         unparsed: impl Fn(&RawValue, usize) -> String,
+        check: impl Fn(&T) -> Vec<String>,
     ) -> Result<Vec<T>, ContentError> {
         let options = options();
         let entries: Vec<Box<RawValue>> = options.from_str(text).map_err(|e| ContentError::Parse(e.to_string()))?;
@@ -269,7 +313,8 @@ impl<'a> Names<'a> {
             match parsed {
                 Ok(def) => {
                     let at = label(&def, i + 1);
-                    errors.extend(unknown.into_iter().map(|e| format!("{at}: {e}")));
+                    let checked = if unknown.is_empty() { check(&def) } else { Vec::new() };
+                    errors.extend(unknown.into_iter().chain(checked).map(|e| format!("{at}: {e}")));
                     defs.push(def);
                 }
                 Err(e) => errors.push(format!("{}: {e}", unparsed(entry, i + 1))),
@@ -548,6 +593,27 @@ mod tests {
         assert!(errs[0].starts_with("entry 1 (toad): "), "named by its name, past whatever it writes: {errs:#?}");
         assert!(errs[1].starts_with("entry 2: "), "with no name, by position: {errs:#?}");
         assert!(errs[2].starts_with("entry 3: "), "with a name that is not one, by position: {errs:#?}");
+    }
+
+    #[test]
+    fn a_checked_load_reports_unparsed_entries_unknown_names_and_failed_checks_together() {
+        let v = Vocabulary::new();
+        let fiery =
+            |b: &Beast| if b.bite.id() == v.kinds.expect("fire") && b.fears.is_some() { vec!["fears what it bites with".to_string()] } else { Vec::new() };
+        let bad = r#"#![enable(implicit_some)]
+        [
+            (name: "toad", bite: 3, side: "beasts"),
+            (name: "crab", bite: "bite", side: "crabs", fears: "fire"),
+            (name: "salamander", bite: "fire", side: "beasts", fears: "fire"),
+            (name: "wolf", bite: "bite", side: "beasts"),
+        ]"#;
+        let Err(ContentError::Invalid(errs)) = v.names().load_checked::<Beast>(bad, fiery) else { panic!("a file with three broken entries loaded") };
+        assert_eq!(errs.len(), 3, "{errs:#?}");
+        assert!(errs[0].starts_with("entry 1 (toad): "), "what does not parse, by position and name: {errs:#?}");
+        assert_eq!(errs[1], "crab: unknown faction \"crabs\"", "what names nothing, by name: {errs:#?}");
+        assert_eq!(errs[2], "salamander: fears what it bites with", "what fails the check, by name: {errs:#?}");
+        let clean = r#"[(name: "wolf", bite: "bite", side: "beasts"), (name: "salamander", bite: "fire", side: "beasts")]"#;
+        assert_eq!(v.names().load_checked::<Beast>(clean, fiery).map(|r| r.len()).ok(), Some(2), "a clean file loads");
     }
 
     /// A row of a table that names things, such as where one turns up.
