@@ -238,6 +238,17 @@ impl MeleeAttack {
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AddsOwnBlow;
 
+/// How many times each of an attacker's melee blows rolls its damage, the
+/// highest kept: a brutal fighter's `BestOfRolls(2)` deals the better of
+/// two rolls of the whole blow, its own dice and its weapon's as one
+/// total, the attack bonus in each.
+///
+/// `0` and `1` roll once, as an actor without it does. Only a blow: a
+/// shot, a launched thing and a thing thrown roll once, and so does each
+/// extra strike beside the blow. The extra rolls draw on [`CombatRng`].
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BestOfRolls(pub u32);
+
 /// What a shot does, and how far it reaches. An attack on a target that is
 /// not adjacent uses this, if the line of fire is clear.
 ///
@@ -986,6 +997,8 @@ pub struct Loadout<'w, 's> {
     own: Query<'w, 's, Gear>,
     /// Who adds its own blow to a worn one.
     adds: Query<'w, 's, (), With<AddsOwnBlow>>,
+    /// Who rolls a blow's damage more than once.
+    best_of: Query<'w, 's, &'static BestOfRolls>,
     worn: Query<'w, 's, Gear, With<Item>>,
     equipped: Query<'w, 's, &'static Equipped>,
     resists: Query<'w, 's, &'static Resists>,
@@ -1120,6 +1133,12 @@ impl Loadout<'_, '_> {
             }
         }
         total
+    }
+
+    /// How many times `who`'s blow rolls its damage, the highest kept: its
+    /// [`BestOfRolls`], and never fewer than once.
+    pub fn blow_rolls(&self, who: Entity) -> u32 {
+        self.best_of.get(who).map_or(1, |b| b.0.max(1))
     }
 
     /// The blow `who` strikes, as [`Loadout::melee`], with the worn item it
@@ -1541,10 +1560,16 @@ pub(crate) fn resolve_attacks(
                 // has missed, and the pipeline would read a negative one as
                 // a heal. A roll beside it is summed in first, so the two
                 // are one hit and armor meets them once.
-                let rolled = match also {
-                    Some(also) => (dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
-                    None => dice.roll_at_least(&mut **rng, 0),
-                };
+                // Rolled best of as many times as the attacker's blow asks,
+                // each floored as a single roll is; a shot rolls once.
+                let tries = if ranged { 1 } else { loadout.blow_rolls(actor) };
+                let rolled = (0..tries)
+                    .map(|_| match also {
+                        Some(also) => (dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
+                        None => dice.roll_at_least(&mut **rng, 0),
+                    })
+                    .max()
+                    .unwrap_or(0);
                 hits.push(Hit::by(actor, kind, rolled).piercing(penetration));
                 hits.extend(strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(penetration)));
                 for hit in &mut hits {
@@ -2538,6 +2563,29 @@ mod tests {
         assert_eq!(dealt(0), vec![1, 1], "no penetration, all four comes off each");
         assert_eq!(dealt(50), vec![3, 3], "half of four ignored, so two comes off each");
         assert_eq!(dealt(100), vec![5, 5], "all of it ignored");
+    }
+
+    /// A blow rolled best of two keeps the higher of two rolls of its whole
+    /// damage: over many blows of a d12 the mean is near 8.5 against 6.5
+    /// for one roll, and no blow leaves 1 to 12.
+    #[test]
+    fn a_blow_rolled_best_of_two_keeps_the_higher() {
+        let mean = |best: Option<u32>| {
+            let arm = move |kind| (MeleeAttack::new(kind, DiceRoll::new(1, 12)), BestOfRolls(best.unwrap_or(1)));
+            let (mut app, _, player, target) = duel(1, false, arm);
+            if best.is_none() {
+                app.world_mut().entity_mut(player).remove::<BestOfRolls>();
+            }
+            // The target is healed between batches so it outlasts every blow.
+            let dealt: Vec<i32> = (0..10).flat_map(|_| strikes_dealt(&mut app, player, target, 200)).flatten().collect();
+            assert_eq!(dealt.len(), 2000);
+            assert!(dealt.iter().all(|d| (1..=12).contains(d)), "no blow outside 1 to 12");
+            dealt.iter().sum::<i32>() as f64 / dealt.len() as f64
+        };
+        let (plain, one, zero, two) = (mean(None), mean(Some(1)), mean(Some(0)), mean(Some(2)));
+        assert!((6.3..=6.7).contains(&plain), "one roll: {plain}");
+        assert!((6.3..=6.7).contains(&one) && (6.3..=6.7).contains(&zero), "one and nought roll once: {one} {zero}");
+        assert!((8.3..=8.7).contains(&two), "best of two: {two}");
     }
 
     /// A blow scaled by a stat grows by that percent of the whole hit, the
