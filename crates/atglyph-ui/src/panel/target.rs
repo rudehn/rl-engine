@@ -147,7 +147,9 @@ pub(crate) fn draw_target(
     clear(&mut terminal, rect, &palette);
     frame(&mut terminal, rect, "Targeting", &layout.hints, &palette);
     let bg = palette.get(Tones::SURFACE);
-    let inner = rect.inflate(-1);
+    // A cell in from either side of the frame, as every framed panel's
+    // lines stand, so the box reads as one of them.
+    let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, rect.height - 2);
     let width = inner.width as usize;
     let mut y = inner.y;
     let mut line = |terminal: &mut Terminal, text: &str, tone: ToneId| {
@@ -247,7 +249,7 @@ mod tests {
 
     /// The box's inner rows, the frame stripped and trailing spaces trimmed.
     fn boxed(stage: &Stage, height: i32) -> Vec<String> {
-        (1..height - 1).map(|y| stage.row(y).chars().skip(1).take(24).collect::<String>().trim_end().to_string()).collect()
+        (1..height - 1).map(|y| stage.row(y).chars().skip(2).take(22).collect::<String>().trim_end().to_string()).collect()
     }
 
     /// A stage with the box, a shooter whose gun reaches twelve and three of
@@ -373,8 +375,8 @@ mod tests {
         stage.tick();
         assert_eq!(boxed(&stage, 10)[..5], ["fire", "Range: 5 / 12", "Target: droid", "Chance to hit: 90%", "  -10 for range"]);
         let palette = stage.app.world().resource::<Palette>().clone();
-        assert_eq!(stage.app.world().resource::<Terminal>().get(1, 4).map(|c| c.fg), Some(palette.get(Tones::GOOD)), "ninety is a good bet");
-        assert_eq!(stage.app.world().resource::<Terminal>().get(9, 3).map(|c| c.fg), Some(palette.get(Tones::BAD)), "a foe's name in the hostile tone");
+        assert_eq!(stage.app.world().resource::<Terminal>().get(2, 4).map(|c| c.fg), Some(palette.get(Tones::GOOD)), "ninety is a good bet");
+        assert_eq!(stage.app.world().resource::<Terminal>().get(10, 3).map(|c| c.fg), Some(palette.get(Tones::BAD)), "a foe's name in the hostile tone");
     }
 
     /// What a game adds about an aim in `Annotate` is printed under the
@@ -393,7 +395,7 @@ mod tests {
         stage.tick();
         assert_eq!(boxed(&stage, 10)[..6], ["fire", "Range: 5 / 12", "Target: droid", "Chance to hit: 90%", "  -10 for range", "a word of the game's"]);
         let palette = stage.app.world().resource::<Palette>().clone();
-        assert_eq!(stage.app.world().resource::<Terminal>().get(1, 6).map(|c| c.fg), Some(palette.get(Tones::NOTICE)), "in its own tone");
+        assert_eq!(stage.app.world().resource::<Terminal>().get(2, 6).map(|c| c.fg), Some(palette.get(Tones::NOTICE)), "in its own tone");
     }
 
     #[test]
@@ -408,6 +410,19 @@ mod tests {
         assert!(stage.row(5).starts_with('\u{2514}'), "the bottom border is where it belongs: {:?}", stage.row(5));
         let below: String = stage.row(6).chars().take(26).collect();
         assert!(!below.contains("range") && !below.contains('\u{2502}'), "and nothing spilled below it: {below:?}");
+    }
+
+    /// Its lines stand a cell in from the frame on either side, as the
+    /// look's and the pack's do, never against the border.
+    #[test]
+    fn the_box_keeps_a_cell_between_its_lines_and_its_frame() {
+        let mut stage = shooter(10);
+        let user = stage.player;
+        stage.app.world_mut().write_message(AimFire { user });
+        stage.tick();
+        let row = stage.row(2);
+        assert!(row.starts_with("\u{2502} Range:"), "a cell in from the left: {row:?}");
+        assert_eq!(row.chars().nth(24), Some(' '), "and one before the right border: {row:?}");
     }
 
     #[test]

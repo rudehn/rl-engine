@@ -33,6 +33,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 ### Fixed
 
 - The look wraps what someone wields and wears onto as many rows as it takes, in place of cutting it short at the panel's edge, so a gatherer wearing three things reads all of them; the fitted panel grows to hold them.
+- The targeting box keeps a cell between its lines and its frame on either side, as every other framed panel does, in place of writing against the border; a box loses two cells of its lines' width.
 
 ## [0.6.0] - 2026-11-15
 
