@@ -83,9 +83,16 @@ type Stale = Or<(Changed<Known>, Changed<Hotbar>)>;
 /// Keeps every [`Hotbar`] to what its actor [`Known`].
 ///
 /// Only when one of the two changed, and only writing when the bar would
-/// differ, so it does not wake itself.
+/// differ, so it does not wake itself, and not at all while nothing is yet
+/// known.
 pub(crate) fn keep_hotbars_filled(mut actors: Query<(&Known, &mut Hotbar), Stale>) {
     for (known, mut hotbar) in &mut actors {
+        // Nothing known is not an actor that forgot everything but one whose
+        // `Known` has not been built yet, as when a save was just loaded: its
+        // bar is left as it is until there is something to keep it to.
+        if known.is_empty() {
+            continue;
+        }
         let known: Vec<AbilityId> = known.iter().collect();
         let mut kept = *hotbar;
         kept.fill(&known);
@@ -101,6 +108,17 @@ mod tests {
 
     fn id(n: u32) -> AbilityId {
         AbilityId::from_raw(n)
+    }
+
+    #[test]
+    fn a_bar_is_left_alone_until_something_is_known() {
+        let mut app = App::new();
+        app.add_systems(Update, keep_hotbars_filled);
+        let mut bar = Hotbar::default();
+        bar.slot(id(4), 6);
+        let actor = app.world_mut().spawn((Known::new(), bar)).id();
+        app.update();
+        assert_eq!(app.world().get::<Hotbar>(actor), Some(&bar), "a bar loaded before its actor's abilities are built keeps its slots");
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //! only keep entries whose ids were bound.
 
 use atglyph_bevy::{
-    Consumable, Cooldowns, Fire, Gases, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, SavedField, Seed, Triggers, Turns, WorldMap, WorldMapSave,
-    WornTimer,
+    Consumable, Cooldowns, Fire, Gases, Hotbar, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, SavedField, Seed, Triggers, Turns, WorldMap,
+    WorldMapSave, WornTimer,
 };
 use atglyph_core::RunSeed;
 use atglyph_rules::ability::AbilityId;
@@ -58,7 +58,7 @@ pub struct FieldsSave {
 
 /// The ability state of one entity, as a save holds it.
 ///
-/// Only what a use spends and sets. What an entity knows is rebuilt every
+/// Only what a use spends and sets, and where the player put it. What an entity knows is rebuilt every
 /// turn from what it is, and what grants an ability is the game's content,
 /// so neither is here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +67,11 @@ pub struct AbilityState {
     pub pools: Vec<(StatId, i32)>,
     /// When each ability is ready again, on the saved clock.
     pub cooldowns: Vec<(AbilityId, u32)>,
+    /// What sat in each hotbar slot, in slot order; empty for an entity with
+    /// no bar and in a save written before bars were saved. The player's own
+    /// arrangement, which nothing else can rebuild.
+    #[serde(default)]
+    pub hotbar: Vec<Option<AbilityId>>,
 }
 
 impl AbilityState {
@@ -76,7 +81,9 @@ impl AbilityState {
     fn of(world: &World, entity: Entity) -> Option<Self> {
         let pools: Vec<(StatId, i32)> = world.get::<Pools>(entity).map(|p| p.iter().collect()).unwrap_or_default();
         let cooldowns: Vec<(AbilityId, u32)> = world.get::<Cooldowns>(entity).map(|c| c.iter().collect()).unwrap_or_default();
-        (!pools.is_empty() || !cooldowns.is_empty()).then_some(Self { pools, cooldowns })
+        let hotbar: Vec<Option<AbilityId>> =
+            world.get::<Hotbar>(entity).filter(|bar| bar.0.iter().any(Option::is_some)).map(|bar| bar.0.to_vec()).unwrap_or_default();
+        (!pools.is_empty() || !cooldowns.is_empty() || !hotbar.is_empty()).then_some(Self { pools, cooldowns, hotbar })
     }
 
     /// Puts this back on `entity`.
@@ -95,6 +102,13 @@ impl AbilityState {
                 cooldowns.set(*ability, *ready_at);
             }
             target.insert(cooldowns);
+        }
+        if !self.hotbar.is_empty() {
+            let mut bar = Hotbar::default();
+            for (slot, ability) in bar.0.iter_mut().zip(&self.hotbar) {
+                *slot = *ability;
+            }
+            target.insert(bar);
         }
     }
 }
@@ -490,6 +504,39 @@ mod tests {
         let ready = w.get::<Cooldowns>(player2).map(|c| c.ready_at(atglyph_core::Id::from_raw(1)));
         assert_eq!(ready, Some(700), "the cooldown kept its absolute time");
         assert!(ready.is_some_and(|t| t > now), "and is still live at the restored clock, {now}");
+    }
+
+    /// The bar is the player's own arrangement, nothing `Known` can rebuild:
+    /// slotted out of id order, it comes back slot for slot, and a state
+    /// with no bar in it, as a save from before bars is, puts none back.
+    #[test]
+    fn a_saved_run_keeps_the_hotbar_as_the_player_arranged_it() {
+        let (mut app, start) = fresh();
+        let id = |n| atglyph_core::Id::from_raw(n);
+        let mut bar = Hotbar::default();
+        bar.0[0] = Some(id(7));
+        bar.0[3] = Some(id(2));
+        bar.0[8] = Some(id(5));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
+        let mut remap = EntityRemap::new();
+        let p_id = remap.save_id(player);
+        let save = {
+            app.insert_resource(Seed(RunSeed(5)));
+            EngineSave::capture(app.world_mut(), &mut remap)
+        };
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _) = fresh();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(p_id, player2);
+        back.restore(app2.world_mut(), &remap2);
+        assert_eq!(app2.world().get::<Hotbar>(player2), Some(&bar), "every slot holds what it held");
+
+        let old = AbilityState { pools: vec![(atglyph_core::Id::from_raw(0), 3)], ..AbilityState::default() };
+        let player3 = app2.world_mut().spawn((Actor, Player)).id();
+        old.restore(app2.world_mut(), player3);
+        assert!(app2.world().get::<Hotbar>(player3).is_none(), "no bar saved, none invented");
     }
 
     /// Two triggers, the first limited to three firings and the second to
