@@ -96,4 +96,31 @@ mod tests {
         let keys: Vec<(char, &str)> = rows.iter().map(|r| (r.key, r.name.as_str())).collect();
         assert_eq!(keys, vec![('1', "steel"), ('2', "burst"), ('4', "dear"), ('9', "bolt")], "slot order, and an empty slot has no row");
     }
+
+    /// A load puts the saved bar back, marked, on an actor whose `Known` is
+    /// empty until the next pass rebuilds it; the ability the content no
+    /// longer grants leaves its slot then, and the rest keep theirs.
+    #[test]
+    fn a_loaded_bar_keeps_its_arrangement_once_known_is_rebuilt() {
+        let mut stage = Stage::new_with((AbilitiesPlugin, HotbarViewPlugin), |app| {
+            app.add_engine_effects();
+            abilities(app);
+        });
+        let (bolt, burst, steel) = arm(&mut stage);
+        let player = stage.player;
+        let dear = stage.app.world().resource::<Abilities>().expect("dear");
+        let mut saved = Hotbar::default();
+        saved.0[8] = Some(steel);
+        saved.0[4] = Some(bolt);
+        saved.0[1] = Some(dear);
+        // What a load leaves: the arrangement, marked, over a fresh `Known`,
+        // and content that no longer grants `dear`.
+        stage.app.world_mut().entity_mut(player).insert((saved, HotbarLoaded, Known::new(), Grants(vec![bolt, burst, steel])));
+        stage.tick();
+        stage.tick();
+        let bar = *stage.app.world().get::<Hotbar>(player).unwrap();
+        assert_eq!((bar.at(8), bar.at(4), bar.at(1)), (Some(steel), Some(bolt), None), "the arrangement, less what is no longer known");
+        assert_eq!(bar.at(0), Some(burst), "and what it never had takes the first empty slot");
+        assert!(stage.app.world().get::<HotbarLoaded>(player).is_none(), "and the mark is spent");
+    }
 }

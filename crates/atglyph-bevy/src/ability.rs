@@ -91,6 +91,7 @@ impl Known {
     }
 
     /// Whether nothing is known.
+    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -1064,11 +1065,15 @@ pub(crate) fn predict_abilities(world: &mut World) {
 ///
 /// Rebuilt rather than edited, the way gear modifiers are: a grant taken
 /// away takes its ability with it and nothing has to remember that it did.
-pub(crate) fn refresh_known(mut actors: Query<(&mut Known, Option<&Grants>)>) {
-    for (mut known, grants) in &mut actors {
+pub(crate) fn refresh_known(mut commands: Commands, mut actors: Query<(Entity, &mut Known, Option<&Grants>, Has<crate::hotbar::HotbarLoaded>)>) {
+    for (actor, mut known, grants, loaded) in &mut actors {
         known.clear();
         for ability in grants.map(|g| g.0.as_slice()).unwrap_or(&[]) {
             known.learn(*ability);
+        }
+        // The first rebuild after a load: the bar can be kept to it now.
+        if loaded {
+            commands.entity(actor).remove::<crate::hotbar::HotbarLoaded>();
         }
     }
 }

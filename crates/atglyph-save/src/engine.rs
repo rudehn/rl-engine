@@ -6,8 +6,8 @@
 //! only keep entries whose ids were bound.
 
 use atglyph_bevy::{
-    Consumable, Cooldowns, Fire, Gases, Hotbar, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, SavedField, Seed, Triggers, Turns, WorldMap,
-    WorldMapSave, WornTimer,
+    Consumable, Cooldowns, Fire, Gases, Hotbar, HotbarLoaded, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, SavedField, Seed, Triggers, Turns,
+    WorldMap, WorldMapSave, WornTimer,
 };
 use atglyph_core::RunSeed;
 use atglyph_rules::ability::AbilityId;
@@ -108,7 +108,7 @@ impl AbilityState {
             for (slot, ability) in bar.0.iter_mut().zip(&self.hotbar) {
                 *slot = *ability;
             }
-            target.insert(bar);
+            target.insert((bar, HotbarLoaded));
         }
     }
 }
@@ -532,6 +532,7 @@ mod tests {
         remap2.bind(p_id, player2);
         back.restore(app2.world_mut(), &remap2);
         assert_eq!(app2.world().get::<Hotbar>(player2), Some(&bar), "every slot holds what it held");
+        assert!(app2.world().get::<HotbarLoaded>(player2).is_some(), "marked as loaded, for the first rebuild of Known to find");
 
         let old = AbilityState { pools: vec![(atglyph_core::Id::from_raw(0), 3)], ..AbilityState::default() };
         let player3 = app2.world_mut().spawn((Actor, Player)).id();

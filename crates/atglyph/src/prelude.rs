@@ -91,7 +91,7 @@ pub mod combat {
     pub use atglyph_bevy::effects::{
         Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, PredictCtx, Steadfast, TriggerKinds, Triggers,
     };
-    pub use atglyph_bevy::hotbar::Hotbar;
+    pub use atglyph_bevy::hotbar::{Hotbar, HotbarLoaded};
     pub use atglyph_bevy::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};
     pub use atglyph_bevy::status::{ActiveStatuses, ApplyStatus, RemoveStatus, StatBlock, StatusEvent, StatusImmunities};
     pub use atglyph_bevy::throwing::{Launched, Launcher, Throw, ThrowAs, Throwable, ThrowingPlugin, Throws};

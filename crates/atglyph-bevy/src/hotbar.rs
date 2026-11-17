@@ -18,6 +18,17 @@ use bevy::prelude::*;
 use crate::ability::Known;
 use atglyph_rules::ability::AbilityId;
 
+/// Marks a [`Hotbar`] a load has just put back, before its actor's [`Known`] has
+/// been rebuilt from what it is.
+///
+/// A save keeps the arrangement but not `Known`, which is rebuilt every pass,
+/// so until the first rebuild `Known` says nothing about what the actor can
+/// do and a bar kept to it would be emptied. The load inserts this beside the
+/// bar, the bar is left as it is while it stands, and the rebuild takes it off
+/// and lets the bar be kept to what is then known.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct HotbarLoaded;
+
 /// How many slots a hotbar has.
 pub const SLOTS: usize = 9;
 
@@ -77,22 +88,17 @@ impl Hotbar {
     }
 }
 
-/// A bar whose abilities or whose slots changed.
-type Stale = Or<(Changed<Known>, Changed<Hotbar>)>;
+/// A bar whose abilities or whose slots changed, and which a load is not
+/// still waiting to have `Known` rebuilt under.
+type Stale = (Or<(Changed<Known>, Changed<Hotbar>)>, Without<HotbarLoaded>);
 
 /// Keeps every [`Hotbar`] to what its actor [`Known`].
 ///
 /// Only when one of the two changed, and only writing when the bar would
-/// differ, so it does not wake itself, and not at all while nothing is yet
-/// known.
+/// differ, so it does not wake itself, and not for a bar marked
+/// [`HotbarLoaded`].
 pub(crate) fn keep_hotbars_filled(mut actors: Query<(&Known, &mut Hotbar), Stale>) {
     for (known, mut hotbar) in &mut actors {
-        // Nothing known is not an actor that forgot everything but one whose
-        // `Known` has not been built yet, as when a save was just loaded: its
-        // bar is left as it is until there is something to keep it to.
-        if known.is_empty() {
-            continue;
-        }
         let known: Vec<AbilityId> = known.iter().collect();
         let mut kept = *hotbar;
         kept.fill(&known);
@@ -111,14 +117,35 @@ mod tests {
     }
 
     #[test]
-    fn a_bar_is_left_alone_until_something_is_known() {
+    fn a_loaded_bar_is_left_alone_until_known_is_rebuilt() {
         let mut app = App::new();
         app.add_systems(Update, keep_hotbars_filled);
+        let mut known = Known::new();
+        known.learn(id(1));
         let mut bar = Hotbar::default();
         bar.slot(id(4), 6);
-        let actor = app.world_mut().spawn((Known::new(), bar)).id();
+        let actor = app.world_mut().spawn((known, bar, HotbarLoaded)).id();
         app.update();
-        assert_eq!(app.world().get::<Hotbar>(actor), Some(&bar), "a bar loaded before its actor's abilities are built keeps its slots");
+        assert_eq!(app.world().get::<Hotbar>(actor), Some(&bar), "marked, the bar keeps its slots whatever Known says yet");
+        app.world_mut().entity_mut(actor).remove::<HotbarLoaded>();
+        app.world_mut().get_mut::<Known>(actor).unwrap().learn(id(1));
+        app.update();
+        let bar = app.world().get::<Hotbar>(actor).unwrap();
+        assert_eq!((bar.at(6), bar.at(0)), (None, Some(id(1))), "once rebuilt it is kept to what is known");
+    }
+
+    #[test]
+    fn forgetting_the_last_ability_empties_its_slot() {
+        let mut app = App::new();
+        app.add_systems(Update, keep_hotbars_filled);
+        let mut known = Known::new();
+        known.learn(id(3));
+        let actor = app.world_mut().spawn((known, Hotbar::default())).id();
+        app.update();
+        assert_eq!(app.world().get::<Hotbar>(actor).unwrap().at(0), Some(id(3)));
+        app.world_mut().get_mut::<Known>(actor).unwrap().clear();
+        app.update();
+        assert_eq!(app.world().get::<Hotbar>(actor).unwrap().at(0), None, "what is forgotten leaves its slot, the last one too");
     }
 
     #[test]
