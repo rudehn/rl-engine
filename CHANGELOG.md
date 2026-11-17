@@ -19,6 +19,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - `DoorRules { open_cost }` (a resource, optional, `BASE_ACTION_COST` when absent) sets what opening a door costs, charged at the common pace so a game that splits paces can make an opening part of the step through; a refused opening stays free.
 - `Names::load_checked(text, check)` loads a registry as `Names::load` does with a game's own check of each definition joining the report, its lines prefixed with the definition's name, so a file's unparsed entries, unknown names and broken rules are told at once; `load` is it with a check that finds nothing.
 - `Percent::bounded(floor, ceiling)` holds every chance of a percent hit model between a floor and a ceiling, so a game can say never certain and never hopeless; the default stays 0 and 100.
+- A throw that stops short of the cursor says so in the targeting box, on a line of its own in the tone for bad news, `falls short of the rat` naming whoever the thrower sees standing at the cursor in the tone of what they are to it, or `falls short` with nobody seen there; `TargetView::falls_short`, a `FallsShort` whose `of` is that one's `Row`, carries it, `None` for a throw that gets there and for anything not thrown.
 
 ### Changed
 

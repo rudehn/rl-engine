@@ -187,6 +187,13 @@ pub struct TargetView {
     /// what the overlay paints in the tone for bad news, so a target out
     /// of reach reads as out of reach. Empty when the aim reaches.
     pub beyond: Vec<Point>,
+    /// Whether a throw stops short of the cursor, and of whom: `beyond`
+    /// says where, and this says it in words, since a throw is not refused
+    /// for falling short and the box would otherwise name only who it
+    /// strikes, often nobody, with no reason. `None` for a throw that gets
+    /// there and for anything not thrown: an ability or a shot that cannot
+    /// get there is refused instead, and says why in `why`.
+    pub falls_short: Option<FallsShort>,
     /// Whether the resolver would accept this aim.
     pub legal: bool,
     /// Why it would not, empty when it would.
@@ -211,6 +218,16 @@ pub struct TargetView {
     /// the chance to hit: a game whose chance is `seeming` says why here,
     /// as it does under the look cursor's forecast.
     pub facets: Vec<crate::facet::Facet>,
+}
+
+/// A throw that stops short of where it was aimed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FallsShort {
+    /// Whoever the thrower sees standing at the cursor, as a target row is
+    /// made of them; `None` for a cell with nobody there, or nobody the
+    /// thrower can see, since naming one out of sight would tell where it
+    /// is.
+    pub of: Option<Row>,
 }
 
 impl TargetView {
@@ -600,6 +617,7 @@ fn forget(view: &mut TargetView) {
     view.cells.clear();
     view.path.clear();
     view.beyond.clear();
+    view.falls_short = None;
     view.targets.clear();
     view.why.clear();
     view.span = None;
@@ -685,6 +703,7 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
     view.targets.clear();
     view.why.clear();
     view.beyond.clear();
+    view.falls_short = None;
     view.landing = None;
     view.legal = false;
     view.span = None;
@@ -776,8 +795,15 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         view.cells = vec![lands];
         // A throw is not refused for falling short, so the red segment is
         // a warning here rather than a refusal: the knife lands where the
-        // yellow ends.
+        // yellow ends. The box says so in words too, naming who it falls
+        // short of only where the thrower can see them, so the box tells
+        // no more than the map does.
         view.beyond = beyond(lands, view.cursor);
+        if !view.beyond.is_empty() {
+            let seen = sight.is_none_or(|s| s.can_see(view.cursor));
+            let there = mark(&reach.occupancy, user, view.cursor, |who| reach.living.contains(who)).filter(|_| seen);
+            view.falls_short = Some(FallsShort { of: there.and_then(|who| reach.row(user, from, who)) });
+        }
         view.path = thrown.path;
         view.landing = Some(lands);
         return;
@@ -1385,6 +1411,38 @@ mod tests {
         assert!(!stage.app.world().resource::<TargetView>().aiming());
     }
 
+    /// A throw is not refused for falling short, so the view says that it
+    /// does and of whom: whoever the thrower sees standing at the cursor,
+    /// nobody for an empty cell or for one out of sight, and nothing at all
+    /// for a throw that gets there.
+    #[test]
+    fn a_throw_that_falls_short_names_who_the_thrower_sees_at_the_cursor() {
+        let mut stage = Stage::new_with((ThrowingPlugin, TargetViewPlugin), |_| {});
+        stage.tick();
+        let (user, kind) = (stage.player, stage.kind);
+        let knife = stage.app.world_mut().spawn((Item, Name::new("knife"), Throwable::new(Some(6), Some((kind, atglyph_core::DiceRoll::flat(2)))))).id();
+        stage.app.world_mut().get_mut::<Inventory>(user).expect("a bag").items.push(knife);
+        stage.actor("near", 'n', 0, 3);
+        stage.actor("far", 'f', 8, 0);
+        // Past the player's sight of ten.
+        stage.actor("hidden", 'h', -12, 0);
+        stage.tick();
+        let at = stage.at;
+        stage.app.world_mut().write_message(AimThrow { user, item: knife });
+        stage.tick();
+        let mut short_of = |cell: Point| {
+            stage.app.world_mut().resource_mut::<TargetView>().cursor = cell;
+            stage.tick();
+            let view = stage.app.world().resource::<TargetView>();
+            assert!(view.legal, "falling short refuses nothing");
+            view.falls_short.as_ref().map(|short| short.of.as_ref().map(|row| row.label.clone()))
+        };
+        assert_eq!(short_of(at.offset(0, 3)), None, "a throw that gets there does not fall short");
+        assert_eq!(short_of(at.offset(8, 0)), Some(Some("far".to_string())), "one past its reach falls short of who stands there");
+        assert_eq!(short_of(at.offset(0, -8)), Some(None), "of nobody, at an empty cell");
+        assert_eq!(short_of(at.offset(-12, 0)), Some(None), "and of nobody the thrower cannot see");
+    }
+
     fn percent(app: &mut App) {
         app.insert_resource(HitRules(Box::new(atglyph_rules::Percent::new(5, 16, 30))));
     }
@@ -1601,6 +1659,7 @@ mod tests {
         assert_eq!(view.why, vec![Blocked::OutOfReach]);
         assert_eq!(view.landing, Some(at.offset(2, 0)), "and the shot would stop at them");
         assert_eq!(view.beyond, vec![at.offset(3, 0), at.offset(4, 0)], "the rest of the way is out of reach");
+        assert!(view.falls_short.is_none(), "a shot that cannot get there is refused rather than falling short");
 
         stage.press(KeyCode::ArrowUp);
         let _ = attacks(&mut stage);

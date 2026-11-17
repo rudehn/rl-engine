@@ -53,7 +53,7 @@ pub use nearby::{NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin};
 pub use offers::{OfferRow, OffersView, OffersViewPlugin};
 pub use party::{PartyView, PartyViewPlugin};
 pub use sheet::{ModifierRow, ResistLine, SheetView, SheetViewPlugin, StatLine, StatusLine, Strike, WornLine};
-pub use target::{AimAt, AimFire, AimRange, AimThrow, AimUse, TargetView, TargetViewPlugin, target_modal};
+pub use target::{AimAt, AimFire, AimRange, AimThrow, AimUse, FallsShort, TargetView, TargetViewPlugin, target_modal};
 pub use trade::{TradeRow, TradeView, TradeViewPlugin};
 pub(crate) use vitals::health_tone;
 pub use vitals::{VitalsView, VitalsViewPlugin};

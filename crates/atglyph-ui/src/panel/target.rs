@@ -8,7 +8,8 @@
 //! cursor stays the monster, lit differently.
 //!
 //! The box is where the words go: what is aimed, the range against how far
-//! it reaches, the target, and the chance to hit with every line the game's
+//! it reaches, the target, whether a throw falls short and of whom, and the
+//! chance to hit with every line the game's
 //! hit model gave for it, or the reason the aim is refused in its place,
 //! then whatever the game added about the aim in its own tone. It
 //! is drawn only while the cursor is up, so a game sets it over the bottom
@@ -24,6 +25,7 @@
 //! would be hard to count.
 
 use atglyph_bevy::PresentSet;
+use atglyph_core::noun::with_the;
 use atglyph_core::{GridRect, Point};
 use atglyph_render::{MapView, Terminal};
 use bevy::color::Mix;
@@ -185,12 +187,20 @@ pub(crate) fn draw_target(
     // nothing, since who it catches is its own to tell.
     let names_target = !(view.unknown && view.using.is_some());
     if names_target && y < inner.bottom() {
-        // Both halves clipped to the box, so a narrow one keeps its border.
-        let prefix = clip("Target: ", width);
-        terminal.print_on(inner.x, y, &prefix, palette.get(Tones::TEXT), bg);
-        let used = prefix.chars().count();
-        if used < width {
-            terminal.print_on(inner.x + used as i32, y, &clip(&at, width - used), palette.get(at_tone), bg);
+        paired(&mut terminal, inner, y, ("Target: ", Tones::TEXT), (&at, at_tone), &palette);
+        y += 1;
+    }
+    // A throw is not refused for falling short, so where it would be the
+    // box says so on a line of its own, in the tone the rest of the way is
+    // painted in, and names who it falls short of in the tone of what they
+    // are to the thrower, as the target line does: otherwise the box names
+    // only who it strikes, often nobody, and gives no reason.
+    if let Some(short) = &view.falls_short
+        && y < inner.bottom()
+    {
+        match short.of.as_ref().filter(|row| !row.label.is_empty()) {
+            Some(row) => paired(&mut terminal, inner, y, ("falls short of ", Tones::BAD), (&with_the(&row.label), relation_tone(row.relation)), &palette),
+            None => paired(&mut terminal, inner, y, ("falls short", Tones::BAD), ("", Tones::BAD), &palette),
         }
         y += 1;
     }
@@ -217,6 +227,18 @@ pub(crate) fn draw_target(
     // What the game added about the aim, under all of it, in its own tone.
     for facet in &view.facets {
         line(&mut terminal, &facet.text, facet.tone);
+    }
+}
+
+/// Prints `head` then `tail` on row `y` of `inner`, each in its own tone
+/// and both clipped to the box, so a narrow one keeps its border.
+fn paired(terminal: &mut Terminal, inner: GridRect, y: i32, head: (&str, ToneId), tail: (&str, ToneId), palette: &Palette) {
+    let (width, bg) = (inner.width as usize, palette.get(Tones::SURFACE));
+    let prefix = clip(head.0, width);
+    terminal.print_on(inner.x, y, &prefix, palette.get(head.1), bg);
+    let used = prefix.chars().count();
+    if used < width && !tail.0.is_empty() {
+        terminal.print_on(inner.x + used as i32, y, &clip(tail.0, width - used), palette.get(tail.1), bg);
     }
 }
 
@@ -365,6 +387,50 @@ mod tests {
         assert_eq!(bg_at(&stage, at.offset(-7, 0)), Some(lined(&stage, Tones::BAD, 6)), "past it is red, the pulse counting on");
         assert_eq!(bg_at(&stage, at.offset(-9, 0)), Some(stage.app.world().resource::<Palette>().get(Tones::TITLE)), "the cursor, over the refused shape");
         assert_eq!(boxed(&stage, 10)[..4], ["bolt", "Range: 9 / 6", "Target: nothing", "out of reach"]);
+    }
+
+    /// A throw past its reach is not refused, so the box says it falls
+    /// short on a line of its own, in the tone for bad news the rest of
+    /// the line is painted in, naming who the thrower sees at the cursor in
+    /// the tone of what they are to it; at a cell with nobody there, only
+    /// that it falls short.
+    #[test]
+    fn a_throw_that_falls_short_says_so_and_of_whom() {
+        let mut stage = Stage::new_with((atglyph_bevy::ThrowingPlugin, TargetPanel::new(GridRect::new(0, 0, 26, 10))), |app| {
+            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 12, 40, 20)));
+        });
+        let (user, kind, at) = (stage.player, stage.kind, stage.at);
+        let knife = stage
+            .app
+            .world_mut()
+            .spawn((atglyph_bevy::Item, Name::new("knife"), atglyph_bevy::Throwable::new(Some(6), Some((kind, atglyph_core::DiceRoll::flat(2))))))
+            .id();
+        stage.app.world_mut().get_mut::<atglyph_bevy::Inventory>(user).expect("a bag").items.push(knife);
+        let rat = stage.actor("rat", 'r', 9, 0);
+        stage.tick();
+        let aim = |stage: &mut Stage, cell: Point| {
+            stage.app.world_mut().write_message(crate::view::target::AimThrow { user, item: knife });
+            stage.tick();
+            stage.app.world_mut().resource_mut::<TargetView>().cursor = cell;
+            stage.tick();
+            let rows = boxed(stage, 10)[..4].to_vec();
+            stage.press(KeyCode::Escape);
+            rows
+        };
+        let fg = |stage: &Stage, x: i32| stage.app.world().resource::<Terminal>().get(x, 4).map(|c| c.fg);
+        let palette = stage.app.world().resource::<Palette>().clone();
+
+        assert_eq!(aim(&mut stage, at.offset(9, 0)), ["throw knife", "Range: 9 / 6", "Target: nothing", "falls short of the rat"]);
+        assert_eq!(fg(&stage, 2), Some(palette.get(Tones::BAD)), "said in the tone for bad news");
+        assert_eq!(fg(&stage, 17), Some(palette.get(Tones::BAD)), "a foe's name in the hostile tone");
+
+        let ours = stage.app.world().get::<atglyph_bevy::Faction>(user).expect("the player takes a side").0;
+        stage.app.world_mut().entity_mut(rat).insert(atglyph_bevy::Faction(ours));
+        stage.tick();
+        assert_eq!(aim(&mut stage, at.offset(9, 0))[3], "falls short of the rat");
+        assert_eq!(fg(&stage, 17), Some(palette.get(Tones::GOOD)), "a friend's in the friendly one");
+
+        assert_eq!(aim(&mut stage, at.offset(0, 9))[2..], ["Target: nothing", "falls short"], "and of nobody, at an empty cell");
     }
 
     #[test]
