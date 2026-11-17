@@ -61,11 +61,12 @@ pub(crate) struct InspectLayout {
     /// room for, `{n}` standing for how many.
     pub more: String,
     /// What someone is said to wield, beside its name when the two fit on
-    /// a row and on the row under it otherwise: `{what}` is each thing it
-    /// wields, as a sentence names it, joined by `and`.
+    /// a row and wrapped onto the rows under it otherwise: `{what}` is each
+    /// thing it wields, as a sentence names it, listed as a sentence lists
+    /// them, `a club and a shield`, `a, b and c`.
     pub wielding: String,
-    /// What else someone is said to wear, on a row of its own under where
-    /// it stands, `{what}` as for `wielding`.
+    /// What else someone is said to wear, under where it stands, wrapped
+    /// onto as many rows as it takes, `{what}` as for `wielding`.
     pub wearing: String,
     /// Whether the frame is drawn round what it holds rather than the
     /// whole rectangle, keeping the rectangle's edge nearer the screen's.
@@ -327,24 +328,18 @@ fn paint(out: &mut impl Paint, inner: GridRect, layout: &InspectLayout, view: &I
     let mut y = inner.y;
     out.print_on(inner.x, y, &subject.glyph.ch.to_string(), subject.glyph.fg, bg);
     out.print_on(inner.x + 2, y, &clip(&subject.label, width.saturating_sub(2)), palette.get(relation_tone(subject.relation)), bg);
-    // What it wields, beside its name when the two fit, and whole on the
-    // row under it otherwise, so neither is cut for the other.
-    let said = |template: &str, things: &[String]| template.replace("{what}", &things.join(" and "));
+    // What it wields, beside its name when the two fit, and on the rows
+    // under it otherwise, so neither is cut for the other.
+    let said = |template: &str, things: &[String]| template.replace("{what}", &joined(things));
     let wields = (!view.wields.is_empty()).then(|| said(&layout.wielding, &view.wields));
     let beside = 2 + subject.label.chars().count();
+    y += 1;
     match wields {
         Some(wields) if beside + 2 + wields.chars().count() <= width => {
-            out.print_on(inner.x + beside as i32, y, &format!(", {wields}"), palette.get(Tones::MUTED), bg);
-            y += 1;
+            out.print_on(inner.x + beside as i32, y - 1, &format!(", {wields}"), palette.get(Tones::MUTED), bg);
         }
-        Some(wields) => {
-            y += 1;
-            if y < inner.bottom() {
-                out.print_on(inner.x, y, &clip(&wields, width), palette.get(Tones::MUTED), bg);
-                y += 1;
-            }
-        }
-        None => y += 1,
+        Some(wields) => y = lines(out, inner, y, &wields, palette.get(Tones::MUTED), bg),
+        None => {}
     }
     if let Some((hp, max)) = subject.health
         && y < inner.bottom()
@@ -361,9 +356,8 @@ fn paint(out: &mut impl Paint, inner: GridRect, layout: &InspectLayout, view: &I
         out.print_on(inner.x, y, &clip(&whereabouts(subject.distance, &ground), width), palette.get(Tones::MUTED), bg);
         y += 1;
     }
-    if !view.wears.is_empty() && y < inner.bottom() {
-        out.print_on(inner.x, y, &clip(&said(&layout.wearing, &view.wears), width), palette.get(Tones::MUTED), bg);
-        y += 1;
+    if !view.wears.is_empty() {
+        y = lines(out, inner, y, &said(&layout.wearing, &view.wears), palette.get(Tones::MUTED), bg);
     }
     // What an item is worth, in the bag's own words.
     let numbers = view
@@ -453,6 +447,31 @@ fn paint(out: &mut impl Paint, inner: GridRect, layout: &InspectLayout, view: &I
     let left = view.facets.len() - shown;
     if left > 0 && y < inner.bottom() {
         out.print_on(inner.x, y, &clip(&layout.more.replace("{n}", &left.to_string()), width), palette.get(Tones::MUTED), bg);
+        y += 1;
+    }
+    y
+}
+
+/// Things as a sentence lists them: `a cap`, `a cap and a jerkin`, and
+/// `a cap, a jerkin and leggings` for three or more.
+fn joined(things: &[String]) -> String {
+    match things {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Writes `text` wrapped onto as many rows from `y` as it takes, as far as
+/// the bottom of `inner`, and returns the row after the last it wrote: what
+/// someone wields and wears is a list that grows with what it gathers, and
+/// a list cut short reads as the whole of it.
+fn lines(out: &mut impl Paint, inner: GridRect, mut y: i32, text: &str, fg: Color, bg: Color) -> i32 {
+    for line in wrap(text, inner.width.max(0) as usize) {
+        if y >= inner.bottom() {
+            break;
+        }
+        out.print_on(inner.x, y, &line, fg, bg);
         y += 1;
     }
     y
@@ -736,30 +755,36 @@ mod tests {
     /// A stage looking at someone called `name` wielding an axe and wearing
     /// a cap, in a panel thirty wide, and the panel's first inner rows.
     fn looked_at_armed(name: &str) -> Vec<String> {
-        let mut stage = Stage::new_with(InspectPanel::new(GridRect::new(0, 21, 30, 8)), |app| {
-            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 0, 40, 20)));
+        looked_at_dressed(name, &["axe"], &["cap"])[..4].to_vec()
+    }
+
+    /// A stage looking at someone called `name` wielding each of `weapons`
+    /// and wearing each of `worn`, a slot to each, in a panel thirty wide
+    /// and ten tall, and the panel's eight inner rows.
+    fn looked_at_dressed(name: &str, weapons: &[&str], worn: &[&str]) -> Vec<String> {
+        let mut stage = Stage::new_with(InspectPanel::new(GridRect::new(0, 19, 30, 10)), |app| {
+            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 0, 40, 18)));
         })
         .screen(40, 30);
         let kind = stage.kind;
         let orc = stage.actor(name, 'o', 2, 0);
-        let slot = |i| atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(i));
+        let slot = |i: usize| atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(i as u32));
         let w = stage.app.world_mut();
-        let axe = w
-            .spawn((
-                atglyph_bevy::Item,
-                Name::new("axe"),
-                atglyph_bevy::Wearable(slot(0)),
-                atglyph_bevy::MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 6)),
-            ))
-            .id();
-        let cap = w.spawn((atglyph_bevy::Item, Name::new("cap"), atglyph_bevy::Wearable(slot(1)), atglyph_bevy::Armor::flat(1))).id();
-        let mut worn = atglyph_rules::Equipment::with_slot_count(2);
-        worn.equip(axe, &slot(0)).unwrap();
-        worn.equip(cap, &slot(1)).unwrap();
-        w.entity_mut(orc).insert(atglyph_bevy::Equipped(worn));
+        let mut equipment = atglyph_rules::Equipment::with_slot_count(weapons.len() + worn.len());
+        for (i, weapon) in weapons.iter().enumerate() {
+            let melee = atglyph_bevy::MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 6));
+            let item = w.spawn((atglyph_bevy::Item, Name::new(weapon.to_string()), atglyph_bevy::Wearable(slot(i)), melee)).id();
+            equipment.equip(item, &slot(i)).unwrap();
+        }
+        for (i, piece) in worn.iter().enumerate() {
+            let at = slot(weapons.len() + i);
+            let item = w.spawn((atglyph_bevy::Item, Name::new(piece.to_string()), atglyph_bevy::Wearable(at.clone()), atglyph_bevy::Armor::flat(1))).id();
+            equipment.equip(item, &at).unwrap();
+        }
+        w.entity_mut(orc).insert(atglyph_bevy::Equipped(equipment));
         stage.tick();
         stage.press(CursorKeys::default().look);
-        (22..26).map(|y| stage.row(y).trim_start_matches("\u{2502} ").trim_end_matches('\u{2502}').trim_end().to_string()).collect()
+        (20..28).map(|y| stage.row(y).trim_start_matches("\u{2502} ").trim_end_matches('\u{2502}').trim_end().to_string()).collect()
     }
 
     /// What someone wields is said beside its name, as a sentence would
@@ -780,6 +805,34 @@ mod tests {
         let rows = looked_at_armed("Grimsby the Unwashed");
         assert_eq!(rows[0..2], ["o Grimsby the Unwashed".to_string(), "wielding an axe".into()]);
         assert!(rows[2].starts_with("health 10/10"), "{rows:#?}");
+    }
+
+    /// Three things worn are listed as a sentence lists them and, too long
+    /// for one row, go on as many rows as they take, never cut short: a
+    /// gatherer's list grows with what it picks up.
+    #[test]
+    fn what_someone_wears_past_one_row_wraps_onto_the_rows_under_it_whole() {
+        let rows = looked_at_dressed("orc", &["axe"], &["leather cap", "leather jerkin", "iron helm"]);
+        assert_eq!(rows[2..5], ["2 tiles away, on floor".to_string(), "wearing a leather cap, a".into(), "leather jerkin and an iron".into()], "{rows:#?}");
+        assert_eq!(rows[5], "helm", "{rows:#?}");
+        assert!(rows.iter().all(|row| !row.contains('\u{2026}')), "nothing is clipped: {rows:#?}");
+    }
+
+    /// What someone wields too long to go beside its name wraps onto the
+    /// rows under it in the same way, and what follows starts below it.
+    #[test]
+    fn what_someone_wields_past_one_row_wraps_onto_the_rows_under_its_name() {
+        let rows = looked_at_dressed("Grimsby the Unwashed", &["notched axe", "rusty dagger"], &[]);
+        assert_eq!(rows[0..3], ["o Grimsby the Unwashed".to_string(), "wielding a notched axe and".into(), "a rusty dagger".into()], "{rows:#?}");
+        assert!(rows[3].starts_with("health 10/10"), "{rows:#?}");
+    }
+
+    /// Two things are joined by `and` alone, one is said by itself.
+    #[test]
+    fn two_things_are_listed_with_and_and_one_alone() {
+        assert_eq!(joined(&["a cap".into(), "a jerkin".into()]), "a cap and a jerkin");
+        assert_eq!(joined(&["a cap".into()]), "a cap");
+        assert_eq!(joined(&["a".into(), "b".into(), "c".into(), "d".into()]), "a, b, c and d");
     }
 
     /// A shield lying on the floor says what it blocks and an attack speed

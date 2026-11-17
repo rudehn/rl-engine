@@ -28,6 +28,11 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - **Breaking:** `TurnRules` is no longer `Copy`, since its `PaceBounds` hold `RangeInclusive`s; a game that copied one clones it (`.clone()`) or borrows it.
 - **Breaking:** `TurnRules` has the public fields `paces`, `move_speed` and `attack_speed`; a game that wrote it as a struct literal builds it with `TurnRules::new()` and its builders (`speed_stat`, `split_paces`, `move_speed_stat`, `attack_speed_stat`) or adds `..Default::default()`.
 - **Breaking:** `Speeds` reads `AttackSpeed` and `Equipped`, and `Loadout` reads `TurnRules`; a game system that takes `Speeds` beside a `&mut AttackSpeed` or `&mut Equipped` query, or `Loadout` beside `ResMut<TurnRules>`, now panics at startup with a system-param conflict; it moves the mutable query or resource to a system of its own, or puts the two in a `ParamSet`.
+- The look lists three or more things someone wields or wears as a sentence lists them, `wearing a cap, a jerkin and leggings`, where it joined every one with `and`.
+
+### Fixed
+
+- The look wraps what someone wields and wears onto as many rows as it takes, in place of cutting it short at the panel's edge, so a gatherer wearing three things reads all of them; the fitted panel grows to hold them.
 
 ## [0.6.0] - 2026-11-15
 
