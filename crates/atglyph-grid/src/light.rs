@@ -24,6 +24,16 @@
 //! brighter than it would be unlit, and it never shifts a colour, only
 //! lowers it.
 //!
+//! A field also keeps where a light landed, for shadow: a cell is in
+//! shadow unless some light reached it, by the same shadowcast and radius
+//! it lit by, with any light at all. A light may keep the shadow instead,
+//! [`Emitter::keeps_shadow`], lighting its cells exactly as any light does
+//! and leaving them in shadow, which is a lantern that shows its bearer the
+//! way and still lets them hide. A darkness lifts no shadow, nor does it
+//! bring shadow back where a light reached, since what it takes is light
+//! and shadow is whose light it is. An ambient is not a light that lands,
+//! so composing one in lifts nothing either.
+//!
 //! Everything is integer, so a field is a deterministic function of tile
 //! opacity and emitter placement, and emitters are sorted before they are
 //! cast so the order they arrived in cannot leak into the result.
@@ -205,24 +215,36 @@ impl Glow {
 
     /// This glow shining from `origin`.
     pub const fn at(self, origin: Point) -> Emitter {
-        Emitter { origin, glow: self }
+        Emitter { origin, glow: self, keeps_shadow: false }
     }
 }
 
 /// A point source of light, or of darkness: a [`Glow`] at a cell.
 ///
-/// Ordered by its origin and then its glow, which is the order
-/// [`LightField::cast_all`] casts in, so the order emitters were gathered
-/// in never reaches the field.
+/// Ordered by its origin, then its glow, then whether it keeps shadow,
+/// which is the order [`LightField::cast_all`] casts in, so the order
+/// emitters were gathered in never reaches the field.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Emitter {
     /// Where it shines from.
     pub origin: Point,
     /// What it sheds.
     pub glow: Glow,
+    /// Whether the cells it lights stay in shadow, [`LightField::in_shadow`]:
+    /// a light its carrier keeps as its own. Beside the glow rather than in
+    /// it, since whose light it is belongs to where it is shed, not to what
+    /// a definition says it sheds: the same lantern keeps its bearer's
+    /// shadow and lifts the shadow of a floor it lies on.
+    pub keeps_shadow: bool,
 }
 
 impl Emitter {
+    /// The same emitter, its light keeping the cells it lands on in shadow.
+    pub const fn keeping_shadow(mut self) -> Self {
+        self.keeps_shadow = true;
+        self
+    }
+
     /// The light this emitter lands on a tile `d` away, before shadows.
     pub(crate) fn light_at(&self, d: i32) -> Light {
         let g = &self.glow;
@@ -310,21 +332,32 @@ pub struct LightField {
     /// Whether any darkness has been cast since the field was last cleared,
     /// so a field with none skips applying it.
     shaded: bool,
+    /// The cells out of shadow: those a light that does not keep shadow
+    /// landed on. A bit a cell, set in the cast that lights it, so shadow
+    /// costs no shadowcast of its own.
+    lifted: BitGrid,
 }
 
 impl LightField {
-    /// A dark field of `width` by `height`.
+    /// A dark field of `width` by `height`, in shadow everywhere.
     pub fn new(width: i32, height: i32) -> Self {
-        Self { cells: Grid::filled(width, height, Light::DARK), shade: Grid::filled(width, height, 0), shaded: false }
+        Self { cells: Grid::filled(width, height, Light::DARK), shade: Grid::filled(width, height, 0), shaded: false, lifted: BitGrid::new(width, height) }
     }
 
-    /// Everything dark again, and no darkness cast.
+    /// Everything dark again, no darkness cast, and every cell in shadow.
     pub fn clear(&mut self) {
         self.cells.fill(Light::DARK);
         if self.shaded {
             self.shade.fill(0);
             self.shaded = false;
         }
+        self.lifted.clear();
+    }
+
+    /// Whether `p` is in shadow: no light reached it but those that keep
+    /// shadow. Out of bounds is in shadow, as it is dark.
+    pub fn in_shadow(&self, p: Point) -> bool {
+        !self.lifted.contains(p)
     }
 
     /// The light at `p`, less what darkness takes; out of bounds is dark.
@@ -386,6 +419,9 @@ impl LightField {
             let light = emitter.light_at(distance(emitter.origin, p));
             if light.intensity > 0 {
                 self.add(p, light);
+                if !emitter.keeps_shadow {
+                    self.lifted.insert(p);
+                }
             }
         }
     }
@@ -406,6 +442,9 @@ impl LightField {
     pub(crate) fn flood(&mut self, area: GridRect, light: Light) {
         for p in area.cells() {
             self.add(p, light);
+            if light.intensity > 0 {
+                self.lifted.insert(p);
+            }
         }
     }
 
@@ -416,9 +455,14 @@ impl LightField {
     ///
     /// The darkness goes last so it takes from the ambient too: a pool of
     /// it is dark on a sunlit surface as well as in a lit room.
+    ///
+    /// A cell is out of shadow where it is in either field; the ambient
+    /// lifts none, since it is no light landing anywhere.
     pub fn compose(&mut self, a: &LightField, b: &LightField, ambient: Light) {
         debug_assert_eq!((a.width(), a.height()), (self.width(), self.height()));
         debug_assert_eq!((b.width(), b.height()), (self.width(), self.height()));
+        self.lifted.copy_from(&a.lifted);
+        self.lifted.union_with(&b.lifted);
         if self.shaded {
             self.shade.fill(0);
             self.shaded = false;
@@ -680,6 +724,55 @@ mod tests {
         assert_eq!(out.at(Point::new(1, 0)).intensity, half(40), "the ambient is darkened too");
         assert_eq!(out.at(Point::new(2, 0)), ambient, "untouched");
         assert!(out.shade().iter().all(|s| *s == 0), "the composed field carries the darkness applied, not pending");
+    }
+
+    /// Shadow is where no light lands but those that keep it: a kept light
+    /// lights its cells exactly as a plain one does and leaves them in
+    /// shadow, a darkness never lifts it, a wall stops the lifting as it
+    /// stops the light, and a composed field is out of shadow wherever
+    /// either layer is, whatever its ambient.
+    #[test]
+    fn only_a_light_that_does_not_keep_shadow_lifts_it_where_it_lands() {
+        let (mut t, r) = room(24, 9);
+        let wall = r.expect("wall");
+        for y in 1..8 {
+            t.set(Point::new(16, y), wall);
+        }
+        let view = t.view(&r);
+        let mut scratch = BitGrid::new(24, 9);
+        let lantern = lamp(Point::new(6, 4), 200, 6);
+        let mut plain = LightField::new(24, 9);
+        plain.cast(&view, &lantern, &mut scratch);
+        let mut kept = LightField::new(24, 9);
+        kept.cast(&view, &lantern.keeping_shadow(), &mut scratch);
+        assert_eq!(kept.cells(), plain.cells(), "a kept light lights exactly as a plain one");
+        for p in plain.bounds().cells() {
+            assert!(kept.in_shadow(p), "{p:?} is lit only by a kept light");
+            assert_eq!(plain.in_shadow(p), plain.at(p).intensity == 0, "{p:?} is out of shadow exactly where the plain light lands");
+        }
+        assert!(plain.in_shadow(Point::new(-1, 4)) && plain.in_shadow(Point::new(24, 4)), "outside the field is shadow");
+
+        let mut fixture = LightField::new(24, 9);
+        fixture.cast(&view, &lamp(Point::new(14, 4), 200, 6), &mut scratch);
+        fixture.cast(&view, &darkness(Point::new(13, 4), 255, 3), &mut scratch);
+        assert_eq!(fixture.at(Point::new(13, 4)).intensity, 0, "the darkness blacks out its heart");
+        assert!(!fixture.in_shadow(Point::new(13, 4)), "and still the light reached it, so it is out of shadow");
+        assert!(fixture.in_shadow(Point::new(18, 4)), "behind the wall the light never landed");
+        let mut pool = LightField::new(24, 9);
+        pool.cast(&view, &darkness(Point::new(6, 4), 255, 4), &mut scratch);
+        assert!(pool.bounds().cells().all(|p| pool.in_shadow(p)), "a darkness lifts no shadow");
+
+        let mut out = LightField::new(24, 9);
+        out.compose(&kept, &fixture, Light::white(255));
+        for p in out.bounds().cells() {
+            assert_eq!(out.in_shadow(p), fixture.in_shadow(p), "{p:?}: the kept layer and the ambient lift nothing, the fixture's layer what it lifted");
+        }
+        out.compose(&fixture, &plain, Light::DARK);
+        for p in out.bounds().cells() {
+            assert_eq!(out.in_shadow(p), fixture.in_shadow(p) && plain.in_shadow(p), "{p:?} is lifted by either layer");
+        }
+        out.clear();
+        assert!(out.bounds().cells().all(|p| out.in_shadow(p)), "cleared, everything is shadow again");
     }
 
     #[test]

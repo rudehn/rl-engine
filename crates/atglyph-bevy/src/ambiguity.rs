@@ -236,6 +236,17 @@ fn every_conflicting_pair_of_the_engines_systems_is_ordered_or_allowed_for_a_sta
 #[test]
 fn every_conflicting_pair_is_ordered_or_allowed_with_stealth_by_range_too() {
     use atglyph_rules::ai::awareness::by_range::RangeRules;
-    let rules = RangeRules { base: 7, dark_divisor: 2, cover_divisor: 2, still_divisor: 2, attack_multiplier: 2, floor: 2, chance_pct: 25, hold: 3, memory: 6 };
+    let rules = RangeRules {
+        base: 7,
+        shadow_divisor: 1,
+        dark_divisor: 2,
+        cover_divisor: 2,
+        still_divisor: 2,
+        attack_multiplier: 2,
+        floor: 2,
+        chance_pct: 25,
+        hold: 3,
+        memory: 6,
+    };
     check(crate::stealth::StealthPlugin::by_range(rules));
 }

@@ -32,6 +32,14 @@
 //! covers reads darker in every band below, sight and stealth included,
 //! and it can never light or reveal a cell.
 //!
+//! Apart from how bright a tile is, [`Lighting::in_shadow`] says whose
+//! light it is: a tile is in shadow unless a light reaches it that is not
+//! [`KeepsShadow`], its carrier's own. A lantern so marked lights its
+//! bearer's way and is seen by as any light, and leaves its bearer in
+//! shadow for stealth to read; a fixture, a glowing tile, a fire, a light
+//! anyone else carries lifts it. The ambient never does, since it is the
+//! dark's own colour rather than a light shining on anyone.
+//!
 //! What is seen falls in one of three [`LightBand`]s, which
 //! [`Lighting::band`] names and `band_at` names with no lighting read as
 //! lit: dark below `threshold`, dim up to `bright`, and lit above it. Sight
@@ -99,6 +107,20 @@ impl From<Glow> for LightSource {
         Self(glow)
     }
 }
+
+/// On an entity with a [`LightSource`]: its light is its carrier's own, so
+/// it lights, and is seen by, as any light does, and takes no tile out of
+/// shadow, [`Lighting::in_shadow`].
+///
+/// A marker beside the light rather than a field of the [`Glow`], since a
+/// glow is what a definition says a thing sheds and whose light it is
+/// depends on what carries it: a game marks the lantern it hands the
+/// player, and the same glow on a wall lifts the shadow it lands on. On an
+/// item it holds while the item is carried and where it lies. A game adds
+/// and removes it; the engine reads only whether it is there, and recasts
+/// when it comes or goes.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeepsShadow;
 
 /// How far an actor sees with no light at all. Absent means only what it
 /// is touching.
@@ -238,6 +260,18 @@ impl Lighting {
         LightBand::of(self.at(p).intensity, self.threshold, self.bright)
     }
 
+    /// Whether world tile `p` is in shadow: no light reaches it but those
+    /// [`KeepsShadow`], with any light at all, by the same shadowcast and
+    /// radius it lights by. However bright the ambient, it takes no tile out
+    /// of shadow; outside the window every tile is in shadow.
+    ///
+    /// Kept beside the light in each layer and composed with it, so asking
+    /// is a bit read, and a window whose lights did not change recasts
+    /// nothing for it.
+    pub fn in_shadow(&self, p: Point) -> bool {
+        self.combined.in_shadow(p - self.origin)
+    }
+
     /// Light shed by cells of `map` rather than by entities, replacing what
     /// was set before: a fire's burning cells, which come and go every turn
     /// and so are cast with the sources that move. Nothing is shed while
@@ -329,16 +363,24 @@ enum Refit {
 }
 
 /// A source and where it stands.
-type SourceData = (&'static Position, &'static LightSource, Has<Actor>, Option<&'static OnMap>);
+type SourceData = (&'static Position, &'static LightSource, Has<Actor>, Has<KeepsShadow>, Option<&'static OnMap>);
 /// Someone who might be carrying a light.
 type CarrierData = (&'static Position, &'static Inventory, Option<&'static OnMap>);
+/// A light that might be carried, and whether it is its carrier's own.
+type CarriedData = (&'static LightSource, Has<KeepsShadow>);
 
 /// Everything that sheds light.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Sources<'w, 's> {
     placed: Query<'w, 's, SourceData>,
     carriers: Query<'w, 's, CarrierData, With<Actor>>,
-    carried: Query<'w, 's, &'static LightSource, (With<Item>, Without<Position>)>,
+    carried: Query<'w, 's, CarriedData, (With<Item>, Without<Position>)>,
+}
+
+/// A source's emitter at `at`, keeping shadow when it is marked to.
+fn emitter(source: &LightSource, kept: bool, at: Point) -> Emitter {
+    let e = source.0.at(at);
+    if kept { e.keeping_shadow() } else { e }
 }
 
 /// The cells whose light may differ between two emitter lists: the discs
@@ -414,17 +456,19 @@ pub(crate) fn update_lighting(map: Res<WorldMap>, lighting: Option<ResMut<Lighti
 ///
 /// A pass is a few microseconds and a frame may hold hundreds, so the pass
 /// asks only what changed since the last one: a source lit, altered, moved
-/// or put out, or a carrier of one that stepped or whose bag changed.
+/// or put out, or marked [`KeepsShadow`] or unmarked, or a carrier of one
+/// that stepped or whose bag changed.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct LightMoves<'w, 's> {
     sources: Query<'w, 's, (), (With<LightSource>, Stirred)>,
     carriers: Query<'w, 's, &'static Inventory, (With<Actor>, Bearing)>,
     carried: Query<'w, 's, (), InABag>,
     put_out: RemovedComponents<'w, 's, LightSource>,
+    unkept: RemovedComponents<'w, 's, KeepsShadow>,
 }
 
-/// A source that was lit, altered or moved since the last pass.
-type Stirred = Or<(Changed<LightSource>, Changed<Position>, Changed<OnMap>)>;
+/// A source that was lit, altered, moved or marked since the last pass.
+type Stirred = Or<(Changed<LightSource>, Changed<Position>, Changed<OnMap>, Changed<KeepsShadow>)>;
 /// Someone who moved, or whose bag changed, since the last pass.
 type Bearing = Or<(Changed<Position>, Changed<Inventory>, Changed<OnMap>)>;
 /// A source that is carried rather than lying somewhere.
@@ -435,7 +479,8 @@ impl LightMoves<'_, '_> {
         // Read to the end whatever the answer, so one removal is not
         // counted again on the next pass.
         let put_out = self.put_out.read().count() > 0;
-        put_out || !self.sources.is_empty() || self.carriers.iter().any(|bag| bag.items.iter().any(|item| self.carried.contains(*item)))
+        let unkept = self.unkept.read().count() > 0;
+        put_out || unkept || !self.sources.is_empty() || self.carriers.iter().any(|bag| bag.items.iter().any(|item| self.carried.contains(*item)))
     }
 }
 
@@ -488,19 +533,19 @@ fn recast(map: &WorldMap, lighting: &mut Lighting, sources: &Sources, viewsheds:
 
     let mut statics = Vec::new();
     let mut dynamics = Vec::new();
-    for (pos, source, is_actor, on) in &sources.placed {
+    for (pos, source, is_actor, kept, on) in &sources.placed {
         if !on_map(on) {
             continue;
         }
-        if is_actor { &mut dynamics } else { &mut statics }.push(source.0.at(local(pos.0)));
+        if is_actor { &mut dynamics } else { &mut statics }.push(emitter(source, kept, local(pos.0)));
     }
     for (pos, bag, on) in &sources.carriers {
         if !on_map(on) {
             continue;
         }
         for item in &bag.items {
-            if let Ok(source) = sources.carried.get(*item) {
-                dynamics.push(source.0.at(local(pos.0)));
+            if let Ok((source, kept)) = sources.carried.get(*item) {
+                dynamics.push(emitter(source, kept, local(pos.0)));
             }
         }
     }
@@ -1414,6 +1459,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A tile reached only by a light its carrier keeps as its own is in
+    /// shadow; one also reached by any other light is not; the ambient never
+    /// takes a tile out of shadow.
+    #[test]
+    fn only_a_light_not_kept_as_its_carrier_s_own_takes_a_tile_out_of_shadow() {
+        let mut rig = Rig::new(Some(Light::white(200)), None);
+        let player = rig.player;
+        rig.app.world_mut().entity_mut(player).insert((LightSource::new(200, 4, amber()), KeepsShadow));
+        rig.app.world_mut().spawn((Position(Point::new(11, 4)), LightSource::new(200, 4, amber())));
+        rig.act(Wait);
+        let shadow = |rig: &Rig, x: i32| rig.app.world().resource::<Lighting>().in_shadow(Point::new(x, 4));
+        let light = rig.app.world().resource::<Lighting>();
+        assert_eq!(light.band(Point::new(5, 4)), LightBand::Lit, "the player stands in its own light and the ambient");
+        assert!(shadow(&rig, 5) && shadow(&rig, 6), "and in shadow, since only its kept light and the ambient reach it");
+        assert!(shadow(&rig, 2), "a tile its lantern alone reaches, three away");
+        assert!(!shadow(&rig, 8), "a tile the fixture reaches too, three from each");
+        assert!(!shadow(&rig, 11) && !shadow(&rig, 13), "the fixture's own pool");
+        assert!(shadow(&rig, 15) && shadow(&rig, 18), "the fixture's rim and past it, in the ambient alone");
+        assert!(light.in_shadow(Point::new(-40, 4)), "outside the window");
+
+        rig.app.world_mut().entity_mut(player).remove::<KeepsShadow>();
+        rig.act(Wait);
+        assert!(!shadow(&rig, 5), "the same light, no longer kept, lifts the shadow it lands on");
+        rig.app.world_mut().entity_mut(player).insert(KeepsShadow);
+        rig.act(Wait);
+        assert!(shadow(&rig, 5), "and kept again, leaves it");
+
+        rig.app.world_mut().entity_mut(player).remove::<(LightSource, KeepsShadow)>();
+        let lantern = rig.app.world_mut().spawn((Item, LightSource::new(200, 4, amber()), KeepsShadow)).id();
+        rig.app.world_mut().get_mut::<Inventory>(player).unwrap().items.push(lantern);
+        rig.act(Wait);
+        assert!(rig.app.world().resource::<Lighting>().at(Point::new(5, 4)).intensity > 200, "a kept lantern carried lights its bearer");
+        assert!(shadow(&rig, 5), "and leaves it in shadow");
+        rig.app.world_mut().entity_mut(lantern).remove::<KeepsShadow>();
+        rig.act(Wait);
+        assert!(!shadow(&rig, 5), "a plain one carried does not");
+    }
+
+    /// A glowing tile lifts the shadow where its light lands, as any light
+    /// not kept as its carrier's own does.
+    #[test]
+    fn a_glowing_tile_lifts_the_shadow_its_light_lands_on() {
+        let (app, _) = lamp_rig();
+        let lighting = app.world().resource::<Lighting>();
+        assert!(!lighting.in_shadow(Point::new(10, 1)), "below the lamp");
+        assert!(lighting.in_shadow(Point::new(3, 7)), "beyond its reach");
     }
 
     /// Whether the player is shown `e`, by the one question every view asks.

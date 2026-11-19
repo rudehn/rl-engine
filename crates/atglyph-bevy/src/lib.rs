@@ -135,7 +135,7 @@ pub use items::{
 };
 pub use knowledge::{Knowledge, KnowledgeSave, Recalled};
 pub use lighting::{
-    Concealed, DarkSight, DarkSightSuppressed, Fuel, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, WornDarkSight,
+    Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, WornDarkSight,
 };
 pub use loot::{Drops, Found, ItemMaker, LootArea, LootPlugin, LootRng, LootSet, Provenance};
 pub use minds::{
@@ -218,7 +218,8 @@ pub mod prelude {
 
     pub use crate::knowledge::Knowledge;
     pub use crate::lighting::{
-        Concealed, DarkSight, DarkSightSuppressed, Fuel, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, WornDarkSight,
+        Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight,
+        WornDarkSight,
     };
 
     pub use crate::loot::{Drops, Found, ItemMaker, LootArea, LootPlugin, LootSet, Provenance};

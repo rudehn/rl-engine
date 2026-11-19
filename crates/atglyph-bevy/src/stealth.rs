@@ -594,10 +594,12 @@ type Ranged = (Ref<'static, Position>, Option<&'static OnMap>, Ref<'static, Last
 /// roll, for every actor on the current map whose range may have changed
 /// since the last pass: one that moved or finished an action, and every
 /// one when the light or the map changed under them, which is once a frame
-/// and on a pass a light moved. The rest stand as they stood, so a pass
-/// costs a look per actor that did something, not per actor loaded. Dark
-/// is the dark band alone, so a lit tile or a lamp's dim ring is not; with
-/// no lighting nothing is.
+/// and on a pass a light moved, so a shadow lifted or fallen, which is
+/// always a light recast, reaches an actor standing still. The rest stand
+/// as they stood, so a pass costs a look per actor that did something, not
+/// per actor loaded. Dark is the dark band alone, so a lit tile or a lamp's
+/// dim ring is not; shadow is [`Lighting::in_shadow`](crate::lighting::Lighting::in_shadow);
+/// with no lighting neither is anywhere.
 pub(crate) fn refresh_ranges(rule: Res<NoticeRule>, map: Res<WorldMap>, lighting: Option<Res<crate::lighting::Lighting>>, mut actors: Query<Ranged>) {
     let NoticeRule::ByRange(rules) = *rule else { return };
     let here = map.current();
@@ -607,6 +609,7 @@ pub(crate) fn refresh_ranges(rule: Res<NoticeRule>, map: Res<WorldMap>, lighting
             continue;
         }
         let standing = by_range::Standing {
+            shadow: lighting.as_deref().is_some_and(|l| l.in_shadow(at.0)),
             dark: crate::lighting::band_at(lighting.as_deref(), at.0) == atglyph_grid::LightBand::Dark,
             cover: map.tile(at.0).is_some_and(|t| map.tables().cover[t.index()]),
             still: last.0 == Deed::Waited,
@@ -1100,8 +1103,18 @@ mod tests {
     }
 
     /// Greywold's numbers for the by-range rule, which the engine has none of.
-    const GREYWOLDS: RangeRules =
-        RangeRules { base: 7, dark_divisor: 2, cover_divisor: 2, still_divisor: 2, attack_multiplier: 2, floor: 2, chance_pct: 25, hold: 3, memory: 6 };
+    const GREYWOLDS: RangeRules = RangeRules {
+        base: 7,
+        shadow_divisor: 1,
+        dark_divisor: 2,
+        cover_divisor: 2,
+        still_divisor: 2,
+        attack_multiplier: 2,
+        floor: 2,
+        chance_pct: 25,
+        hold: 3,
+        memory: 6,
+    };
 
     /// How far apart the by-range field starts: beyond the range of a
     /// subject in the open, and of one that attacked.
@@ -1418,6 +1431,35 @@ mod tests {
         field.app.update();
         field.app.update();
         assert_eq!(field.range(), 3, "in the dark band, without a step or a turn of its own");
+    }
+
+    /// Under the by-range rule an actor's range halves in shadow: an actor lit
+    /// only by its own kept light has half the range of one in a fixture's
+    /// light, and the range follows the shadow under an actor that stands
+    /// still as it follows the light.
+    #[test]
+    fn an_actor_lit_only_by_its_own_kept_light_has_its_range_halved() {
+        let rules = RangeRules { base: 14, shadow_divisor: 2, dark_divisor: 2, attack_multiplier: 1, ..GREYWOLDS };
+        let mut field = Field::make(Some(StealthPlugin::by_range(rules)), None, FAR, SIGHT, Some(0), atglyph_grid::TileRegistry::standard(), |_| {});
+        let player = field.player;
+        field.app.world_mut().entity_mut(player).insert((crate::lighting::LightSource::new(200, 4, atglyph_grid::Rgb::WHITE), crate::lighting::KeepsShadow));
+        field.app.update();
+        field.app.update();
+        let here = field.at(player);
+        assert_eq!(field.app.world().resource::<crate::lighting::Lighting>().band(here), atglyph_grid::LightBand::Lit, "its lantern lights it");
+        assert_eq!(field.range(), 7, "and leaves it in shadow: fourteen halved");
+        let brazier = field.app.world_mut().spawn((Position(here.offset(0, 1)), crate::lighting::LightSource::new(200, 4, atglyph_grid::Rgb::WHITE))).id();
+        field.app.update();
+        field.app.update();
+        assert_eq!(field.range(), 14, "in a fixture's light it is out of shadow, without a step or a turn of its own");
+        field.app.world_mut().despawn(brazier);
+        field.app.update();
+        field.app.update();
+        assert_eq!(field.range(), 7, "and back in shadow when the fixture goes");
+        field.app.world_mut().entity_mut(player).remove::<crate::lighting::LightSource>();
+        field.app.update();
+        field.app.update();
+        assert_eq!(field.range(), 3, "with no light at all it is in shadow and the dark: fourteen halved and halved again");
     }
 
     #[test]
