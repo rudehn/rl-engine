@@ -116,9 +116,10 @@ impl From<Glow> for LightSource {
 /// glow is what a definition says a thing sheds and whose light it is
 /// depends on what carries it: a game marks the lantern it hands the
 /// player, and the same glow on a wall lifts the shadow it lands on. On an
-/// item it holds while the item is carried and where it lies. A game adds
-/// and removes it; the engine reads only whether it is there, and recasts
-/// when it comes or goes.
+/// item it holds while the item is carried and where it lies, so a game
+/// that wants a dropped lantern to lift shadow takes the marker off. A game
+/// adds and removes it; the engine reads only whether it is there, and
+/// recasts when it comes or goes.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KeepsShadow;
 
@@ -1497,6 +1498,35 @@ mod tests {
         rig.app.world_mut().entity_mut(lantern).remove::<KeepsShadow>();
         rig.act(Wait);
         assert!(!shadow(&rig, 5), "a plain one carried does not");
+    }
+
+    /// The pass sees a light marked as its carrier's own, unmarked, or put
+    /// out, by itself: with only the turn loop's recast run after each
+    /// change, and no frame, the shadow is as the change left it. A cached
+    /// system rather than a fresh one, since a fresh one takes every source
+    /// as just changed and would recast whatever the pass asks.
+    #[test]
+    fn the_pass_alone_sees_a_light_marked_unmarked_or_put_out() {
+        let mut rig = Rig::new(Some(Light::DARK), None);
+        let player = rig.player;
+        rig.app.world_mut().entity_mut(player).insert(LightSource::new(200, 4, amber()));
+        let fixture = rig.app.world_mut().spawn((Position(Point::new(14, 4)), LightSource::new(200, 4, amber()))).id();
+        rig.act(Wait);
+        let pass = rig.app.world_mut().register_system(relight);
+        let run = |rig: &mut Rig| rig.app.world_mut().run_system(pass).expect("the pass ran");
+        run(&mut rig);
+        let shadow = |rig: &Rig, x: i32| rig.app.world().resource::<Lighting>().in_shadow(Point::new(x, 4));
+        assert!(!shadow(&rig, 5) && !shadow(&rig, 14), "both lights lift the shadow they land on");
+
+        rig.app.world_mut().entity_mut(player).insert(KeepsShadow);
+        run(&mut rig);
+        assert!(shadow(&rig, 5), "marked, the player's light leaves its tile in shadow at once");
+        rig.app.world_mut().entity_mut(player).remove::<KeepsShadow>();
+        run(&mut rig);
+        assert!(!shadow(&rig, 5), "unmarked, it lifts it again at once");
+        rig.app.world_mut().entity_mut(fixture).remove::<LightSource>();
+        run(&mut rig);
+        assert!(shadow(&rig, 14), "put out, the fixture lifts nothing at once");
     }
 
     /// A glowing tile lifts the shadow where its light lands, as any light

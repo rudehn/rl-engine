@@ -232,9 +232,10 @@ pub struct Emitter {
     pub glow: Glow,
     /// Whether the cells it lights stay in shadow, [`LightField::in_shadow`]:
     /// a light its carrier keeps as its own. Beside the glow rather than in
-    /// it, since whose light it is belongs to where it is shed, not to what
-    /// a definition says it sheds: the same lantern keeps its bearer's
-    /// shadow and lifts the shadow of a floor it lies on.
+    /// it, since whose light it is is a mark the caster puts on it, not part
+    /// of what a definition says a thing sheds: the same glow keeps shadow
+    /// where it is marked and lifts it where it is not, so a caster that
+    /// wants a dropped lantern to lift shadow casts it unmarked.
     pub keeps_shadow: bool,
 }
 
