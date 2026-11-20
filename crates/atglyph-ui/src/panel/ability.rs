@@ -343,7 +343,9 @@ pub(crate) fn draw_abilities(
         return;
     }
     let bindings = keys.bindings();
-    let hints = format!("\u{2191}\u{2193} pick \u{2022} {} aim \u{2022} {} close", key_name(bindings.cursor.confirm), key_name(bindings.cursor.close));
+    // "use" for an ability that opens no cursor, "aim" for one that does.
+    let verb = if view.row(menu.selected).is_some_and(|row| !row.aim.needs_cursor()) { "use" } else { "aim" };
+    let hints = format!("\u{2191}\u{2193} pick \u{2022} {} {verb} \u{2022} {} close", key_name(bindings.cursor.confirm), key_name(bindings.cursor.close));
     clear(&mut terminal, rect, &palette);
     frame(&mut terminal, rect, &layout.title, &hints, &palette);
     let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, rect.height - 2);
@@ -437,6 +439,19 @@ mod tests {
 
         stage.press(KeyCode::Escape);
         assert!(!stage.app.world().resource::<Modals>().any_open());
+    }
+
+    #[test]
+    fn the_footer_says_use_for_an_ability_that_aims_at_nothing_and_aim_otherwise() {
+        let mut stage = staged();
+        stage.press(KeyCode::KeyA);
+        assert!(stage.row(15).contains("enter aim \u{2022} esc close"), "the bolt aims: {:?}", stage.row(15));
+        stage.press(KeyCode::ArrowDown);
+        stage.press(KeyCode::ArrowDown);
+        assert!(inside(&stage, 3).starts_with("steel"), "walked to the self-aimed row: {:?}", inside(&stage, 3));
+        assert!(stage.row(15).contains("pick \u{2022} enter use \u{2022} esc close"), "{:?}", stage.row(15));
+        stage.press(KeyCode::ArrowDown);
+        assert!(stage.row(15).contains("enter aim"), "an aimed row again: {:?}", stage.row(15));
     }
 
     #[test]
