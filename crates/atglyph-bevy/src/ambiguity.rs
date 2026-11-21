@@ -39,7 +39,14 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
         crate::ability::AbilitiesPlugin,
         crate::fire::FirePlugin,
         crate::gas::GasPlugin,
-        crate::noise::NoisePlugin::new(NoiseRules { step: 2, strike: 10, door: 6, landing: 6, door_muffle: 3 }),
+        crate::noise::NoisePlugin::new(NoiseRules {
+            step: 2,
+            strike: 10,
+            door: 6,
+            landing: 6,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(3),
+            asleep_pct: 100,
+        }),
         crate::props::PropsPlugin,
         crate::ammo::AmmoPlugin,
     ))

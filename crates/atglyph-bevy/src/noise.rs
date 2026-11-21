@@ -3,8 +3,11 @@
 //! Opt-in. Without [`NoisePlugin`] nothing is heard, and every mind acts on
 //! what it can see exactly as it always has. With it, every noise made in a
 //! pass floods once from where it was made, walls stop it and a closed door
-//! muffles it, and every listener it reaches with enough left goes to look,
-//! waking first if it was asleep (`wake_on_noise`).
+//! muffles it, and every listener it reaches within its own reach goes to
+//! look, waking first if it was asleep (`wake_on_noise`). How far a listener
+//! hears is its [`HearingStats::reach_pct`] of the sound's loudness, a share
+//! of that while it sleeps ([`NoiseRules::asleep_pct`]), and [`earshot`] is
+//! the same rule as cells, for a game drawing how far a sound carries.
 //!
 //! A listener hears a place, never a who. Who made a sound decides nothing
 //! but that its maker does not hear it, because a monster behind a wall
@@ -30,11 +33,11 @@
 //! so a sound nobody declared fails the load rather than a throw.
 
 use crate::app::EngineApp;
-use atglyph_core::{Grid2D, GridRect, Id, Interner, Point, geometry};
-use atglyph_grid::{CostSource, DijkstraMap, PathRules};
+use atglyph_core::turn::BASE_ACTION_COST;
+use atglyph_core::{Id, Interner, Point, geometry};
 use atglyph_rules::Names;
 use atglyph_rules::ai::awareness::Awareness;
-use atglyph_rules::ai::hearing::{self, HearingStats};
+use atglyph_rules::ai::hearing::{self, HearingStats, Muffle, SoundFlood};
 use bevy::prelude::*;
 
 use crate::combat::{DamageEvent, Dead};
@@ -130,10 +133,13 @@ impl<'a> SoundNames<'a> for Names<'a> {
 }
 
 /// How loud the engine's own actions are, in whole steps of how far they
-/// carry over open ground, and how much a closed door takes off.
+/// carry over open ground, what a closed door does to a sound, and how far
+/// a sleeper hears.
 ///
 /// No defaults: how loud a step is, is balance. Zero makes no noise at all,
 /// which is how a game leaves one of the engine's sources out.
+/// `door_muffle: Muffle::Steps(n)` and `asleep_pct: 100` hear as the engine
+/// did before either was a rule.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoiseRules {
     /// A step, for an actor with no [`Footfall`] of its own.
@@ -144,8 +150,21 @@ pub struct NoiseRules {
     pub door: i32,
     /// A thrown thing coming to rest.
     pub landing: i32,
-    /// Steps of loudness a closed door takes off a sound passing it.
-    pub door_muffle: i32,
+    /// What a closed door does to a sound passing it: takes steps off
+    /// what is left, or halves it.
+    pub door_muffle: Muffle,
+    /// How far a sleeper hears, in percent of how far it hears awake: 50
+    /// hears half as far, 100 as far as awake.
+    pub asleep_pct: u32,
+}
+
+impl NoiseRules {
+    /// How far `ear` hears, in percent of a sound's loudness: its own
+    /// [`reach_pct`](HearingStats::reach_pct), and [`asleep_pct`](Self::asleep_pct)
+    /// of that while it sleeps, rounded down.
+    pub fn reach_pct(&self, ear: &HearingStats, asleep: bool) -> u32 {
+        if asleep { (u64::from(ear.reach_pct) * u64::from(self.asleep_pct) / 100).min(u64::from(u32::MAX)) as u32 } else { ear.reach_pct }
+    }
 }
 
 /// A sound, made this pass.
@@ -182,11 +201,12 @@ pub struct NoiseHeard {
     pub sound: SoundId,
     /// Who made it, as the noise said.
     pub maker: Option<Entity>,
-    /// How much of its loudness was still on it when it arrived, in
-    /// hundredths of a step over open ground, the same unit every clock
-    /// here counts in: what a meter reads, and what `Hearing::threshold`
-    /// is measured against. A shout next door arrives louder than the
-    /// same shout across the deck.
+    /// How much of the listener's reach of it was still left when it
+    /// arrived, in hundredths of a step over open ground, the same unit
+    /// every clock here counts in: what a meter reads, and what
+    /// `Hearing::threshold` is measured against. A shout next door arrives
+    /// louder than the same shout across the deck, and louder to keen ears
+    /// than to dull ones.
     pub left: i32,
 }
 
@@ -240,37 +260,47 @@ struct NoiseAdded;
 
 /// The flood every noise reuses, so hearing allocates nothing once it has
 /// grown to the loudest sound in play.
-#[derive(Resource, Debug)]
-pub(crate) struct Earshot(DijkstraMap);
+#[derive(Resource, Debug, Default)]
+pub(crate) struct Earshot(SoundFlood);
 
-impl Default for Earshot {
-    fn default() -> Self {
-        Self(DijkstraMap::new(GridRect::new(0, 0, 0, 0)))
-    }
+/// Floods a sound made at `at` over the current map, as far as a way
+/// costing `limit` hundredths of a step, in world coordinates. What lies
+/// outside the loaded window stops it, as a wall does.
+fn flood(flood: &mut SoundFlood, map: &WorldMap, at: Point, limit: i32, rules: &NoiseRules) {
+    flood.build(at, limit, rules.door_muffle, |p| hearing::carries(map.blocks_projectiles(p), map.opens(p).is_some()));
 }
 
-/// The loaded window as sound reads it, in window-local coordinates like
-/// [`WindowView`](crate::world::WindowView).
-struct SoundView<'a> {
-    map: &'a WorldMap,
-    muffle: i32,
+/// The most a way to a listener hearing at `pct` percent with `threshold`
+/// may cost for it to hear a sound of `loudness`, in hundredths of a step.
+fn farthest(loudness: i32, pct: u32, threshold: i32) -> i32 {
+    hearing::left_after(loudness, pct, 0).saturating_sub(threshold.saturating_mul(BASE_ACTION_COST as i32))
 }
 
-impl Grid2D for SoundView<'_> {
-    fn width(&self) -> i32 {
-        self.map.window_tiles().width
-    }
-
-    fn height(&self) -> i32 {
-        self.map.window_tiles().height
-    }
+/// What is left of a sound of `loudness` for a listener hearing at `pct`
+/// percent with `threshold`, a way costing `travelled` from where it was
+/// made, if it hears it: the one rule [`resolve_noise`] and [`earshot`]
+/// both answer by.
+fn arrives(loudness: i32, pct: u32, threshold: i32, travelled: i32) -> Option<i32> {
+    let left = hearing::left_after(loudness, pct, travelled);
+    hearing::heard(left, threshold).then_some(left)
 }
 
-impl CostSource for SoundView<'_> {
-    fn cost_idx(&self, idx: usize) -> Option<u32> {
-        let p = self.map.to_world(self.idx_point(idx));
-        hearing::carries(self.map.blocks_projectiles(p), self.map.opens(p).is_some(), self.muffle)
+/// Every cell where a listener hearing by `ear`, asleep or not, hears a
+/// sound of `loudness` made at `at`, in row-major order: exactly the cells
+/// where [`NoisePlugin`] would tell such a listener of it, by the same flood
+/// and the same rule, for a game drawing how far a sound carries.
+///
+/// Walls are never among them, and a sound made outside the loaded window
+/// reaches nowhere. A noise of nought or less reaches nowhere either, as it
+/// is heard by nobody.
+pub fn earshot(map: &WorldMap, at: Point, loudness: i32, ear: &HearingStats, asleep: bool, rules: &NoiseRules) -> Vec<Point> {
+    if loudness <= 0 {
+        return Vec::new();
     }
+    let pct = rules.reach_pct(ear, asleep);
+    let mut cells = SoundFlood::default();
+    flood(&mut cells, map, at, farthest(loudness, pct, ear.threshold), rules);
+    cells.reached().filter(|&(_, cost)| arrives(loudness, pct, ear.threshold, cost).is_some()).map(|(p, _)| p).collect()
 }
 
 /// Adds hearing: noise from the engine's own actions and a game's, carried
@@ -279,9 +309,10 @@ impl CostSource for SoundView<'_> {
 /// ```
 /// use bevy::prelude::*;
 /// use atglyph_bevy::noise::{NoisePlugin, NoiseRules};
+/// use atglyph_rules::ai::Muffle;
 ///
 /// let mut app = App::new();
-/// app.add_plugins(NoisePlugin::new(NoiseRules { step: 2, strike: 8, door: 5, landing: 6, door_muffle: 3 }));
+/// app.add_plugins(NoisePlugin::new(NoiseRules { step: 2, strike: 8, door: 5, landing: 6, door_muffle: Muffle::Halves, asleep_pct: 50 }));
 /// ```
 pub struct NoisePlugin {
     rules: NoiseRules,
@@ -372,17 +403,21 @@ pub(crate) fn make_engine_noise(mut sources: Sources, rules: Res<NoiseRules>, mu
 /// A listener, as the flood reads it.
 type Listener = (Entity, &'static Position, &'static Hearing, &'static mut Heard, Option<&'static OnMap>, Has<Player>);
 
-/// Floods every noise made this pass and tells each listener it reaches.
+/// Floods every noise made this pass and tells each listener it reaches
+/// within its own reach, a sleeper's being its share of what it would hear
+/// awake.
 ///
 /// A listener that heard several keeps the one that arrived loudest, ties
 /// to the lower cell, so the order they were written in cannot change where
-/// it goes. A noise with no listener within its loudness in a straight
-/// line is skipped before any flood, since no flood carries further.
+/// it goes. Each noise floods as far as the farthest of those who could
+/// hear it, and one with nobody within their reach of it in a straight line
+/// is skipped before any flood, since no flood carries further.
 pub(crate) fn resolve_noise(
     mut made: MessageReader<MakeNoise>,
     map: Res<WorldMap>,
     rules: Res<NoiseRules>,
     mut earshot: ResMut<Earshot>,
+    sleepers: crate::status::Sleepers,
     mut listeners: Query<Listener, Without<Dead>>,
     mut heard: MessageWriter<NoiseHeard>,
 ) {
@@ -396,30 +431,29 @@ pub(crate) fn resolve_noise(
     // in the order of their entities' numbers, which Bevy reuses as it
     // likes; the number settles only two on one cell.
     near.sort_by_key(|(e, pos, ..)| (pos.0.y, pos.0.x, *e));
-    let view = SoundView { map: &map, muffle: rules.door_muffle };
+    // How far each hears, as it is when the pass's noise arrives: a
+    // sleeper woken earlier in the pass hears as the awake do.
+    let pcts: Vec<u32> = near.iter().map(|(e, _, ear, ..)| rules.reach_pct(ear, sleepers.asleep(*e))).collect();
     let mut arrivals: Vec<Vec<(i32, Point)>> = vec![Vec::new(); near.len()];
     for noise in &noises {
-        let reach = noise.loudness;
-        if !near.iter().any(|(_, pos, ..)| geometry::chebyshev(pos.0, noise.at) <= reach) {
-            continue;
-        }
-        let Some(from) = map.to_local(noise.at) else { continue };
-        // A flood cannot carry further than its loudness, and nothing lies
-        // beyond the loaded window to hear it.
-        let square = GridRect::new(from.x - reach, from.y - reach, 2 * reach + 1, 2 * reach + 1);
-        let Some(region) = square.intersection(&view.bounds()) else { continue };
-        earshot.0.reset(region);
-        earshot.0.build(&view, [from], PathRules::EIGHT_WAY);
+        // Its own noise is the one thing a listener knows the maker of.
+        let hears = |i: usize| noise.maker != Some(near[i].0);
+        // A way costs at least a step a cell, so none carries further than
+        // the farthest of those within their reach of it as the crow flies.
+        let limit = (0..near.len())
+            .filter(|&i| hears(i))
+            .map(|i| (farthest(noise.loudness, pcts[i], near[i].2.threshold), near[i].1.0))
+            .filter(|&(far, pos)| i64::from(geometry::chebyshev(pos, noise.at)) * i64::from(BASE_ACTION_COST) <= i64::from(far))
+            .map(|(far, _)| far)
+            .max();
+        let Some(limit) = limit else { continue };
+        flood(&mut earshot.0, &map, noise.at, limit, &rules);
         for (i, (listener, pos, ear, ..)) in near.iter().enumerate() {
-            // Its own noise is the one thing a listener knows the maker of.
-            if noise.maker == Some(*listener) {
+            if !hears(i) {
                 continue;
             }
-            let Some(travelled) = map.to_local(pos.0).and_then(|p| earshot.0.value(p)) else { continue };
-            let left = hearing::left_after(noise.loudness, travelled);
-            if !hearing::heard(left, ear.threshold) {
-                continue;
-            }
+            let Some(travelled) = earshot.0.cost(pos.0) else { continue };
+            let Some(left) = arrives(noise.loudness, pcts[i], ear.threshold, travelled) else { continue };
             heard.write(NoiseHeard { listener: *listener, at: noise.at, sound: noise.sound, maker: noise.maker, left });
             arrivals[i].push((left, noise.at));
         }
@@ -482,7 +516,10 @@ mod tests {
     use atglyph_rules::Brain;
     use atglyph_rules::ai::tactics::{Idle, SearchLastKnown};
 
-    const RULES: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 2 };
+    const RULES: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
+
+    /// [`RULES`], with a closed door halving what passes it.
+    const HALVING: NoiseRules = NoiseRules { door_muffle: Muffle::Halves, ..RULES };
 
     /// An open field with the player at `start` and whatever listeners a
     /// test spawns, each searching what it heard and otherwise standing.
@@ -517,10 +554,15 @@ mod tests {
 
         /// A listener `dx, dy` from the start that sees `reach` tiles.
         fn listener(&mut self, dx: i32, dy: i32, threshold: i32, reach: i32) -> Entity {
+            self.hearer(dx, dy, HearingStats { threshold, memory: 3, reach_pct: 100 }, reach)
+        }
+
+        /// A listener `dx, dy` from the start that hears by `ear` and sees
+        /// `reach` tiles.
+        fn hearer(&mut self, dx: i32, dy: i32, ear: HearingStats, reach: i32) -> Entity {
             let brain = Brain::new().then(SearchLastKnown).then(Idle { chance_pct: 0 });
             let at = self.start.offset(dx, dy);
-            let hearing = Hearing(HearingStats { threshold, memory: 3 });
-            let e = self.app.world_mut().spawn((Actor, Blocks, Position(at), hearing, Perception(reach), Mind(Arc::new(brain)))).id();
+            let e = self.app.world_mut().spawn((Actor, Blocks, Position(at), Hearing(ear), Perception(reach), Mind(Arc::new(brain)))).id();
             self.app.update();
             e
         }
@@ -632,6 +674,85 @@ mod tests {
         assert!(!field.heard(dull).is_alert(), "one arrives, three were needed");
     }
 
+    #[test]
+    fn a_listener_of_twice_the_reach_hears_a_sound_of_six_twelve_steps_off_and_not_thirteen() {
+        let mut field = Field::new(RULES);
+        let keen = HearingStats { threshold: 0, memory: 3, reach_pct: 200 };
+        let (near, far) = (field.hearer(12, 0, keen, 1), field.hearer(0, 13, keen, 1));
+        field.noise(0, 0, 6);
+        field.wait();
+        assert!(field.heard(near).is_alert(), "twelve steps off");
+        assert!(!field.heard(far).is_alert(), "thirteen is one too many");
+    }
+
+    #[test]
+    fn a_sleeper_hears_by_its_share_of_what_it_would_awake_and_only_while_asleep() {
+        let rules = NoiseRules { asleep_pct: 50, ..RULES };
+        let keen = HearingStats { threshold: 0, memory: 3, reach_pct: 200 };
+        assert_eq!(rules.reach_pct(&keen, false), 200, "awake, its own reach");
+        assert_eq!(rules.reach_pct(&keen, true), 100, "asleep, half of it");
+        assert_eq!(RULES.reach_pct(&keen, true), 200, "and at a hundred percent asleep, as awake");
+    }
+
+    /// A wall running the whole height of the field two east of the
+    /// start, with a closed door in line with it, so whatever is heard
+    /// beyond is heard through the door.
+    fn walled_off(field: &mut Field) {
+        for dy in -23..=22 {
+            field.tile(2, dy, if dy == 0 { "door_closed" } else { "wall" });
+        }
+    }
+
+    #[test]
+    fn behind_a_halving_door_two_steps_off_a_sound_of_twenty_is_heard_nine_steps_past_it_and_not_ten() {
+        let mut field = Field::new(HALVING);
+        walled_off(&mut field);
+        let (near, far) = (field.listener(11, 0, 0, 1), field.listener(12, 0, 0, 1));
+        field.noise(0, 0, 20);
+        field.wait();
+        assert!(field.heard(near).is_alert(), "eighteen left at the door, halved to nine, carry to 2 + 9");
+        assert!(!field.heard(far).is_alert(), "and not a step further");
+    }
+
+    #[test]
+    fn earshot_is_every_cell_where_a_listener_would_be_told_of_the_sound() {
+        for (rules, ear) in [
+            (HALVING, HearingStats { threshold: 0, memory: 3, reach_pct: 200 }),
+            (HALVING, HearingStats { threshold: 2, memory: 3, reach_pct: 100 }),
+            (RULES, HearingStats { threshold: 0, memory: 3, reach_pct: 100 }),
+            (RULES, HearingStats { threshold: 1, memory: 3, reach_pct: 150 }),
+        ] {
+            let mut field = Field::new(rules);
+            field.app.init_resource::<Told>().add_systems(PostUpdate, tell);
+            walled_off(&mut field);
+            for (dx, dy) in [(5, -3), (5, -2), (5, -1), (5, 0), (6, 3), (-2, -2), (-3, -2), (-4, -2)] {
+                field.tile(dx, dy, "wall");
+            }
+            field.tile(-3, 2, "door_closed");
+            // An ear on every cell within reach, walls and doors included,
+            // that hears and does nothing else.
+            let radius = 13;
+            let mut ears = Vec::new();
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    let at = field.start.offset(dx, dy);
+                    ears.push((field.app.world_mut().spawn((Position(at), Hearing(ear))).id(), at));
+                }
+            }
+            let at = field.start.offset(1, 0);
+            field.noise(1, 0, 6);
+            field.wait();
+            let told = &field.app.world().resource::<Told>().0;
+            let mut heard: Vec<Point> = ears.iter().filter(|(e, _)| told.iter().any(|h| h.listener == *e)).map(|(_, p)| *p).collect();
+            heard.sort();
+            let mut shot = earshot(field.app.world().resource::<WorldMap>(), at, 6, &ear, false, &rules);
+            shot.sort();
+            assert!(shot.len() > 20, "{ear:?} under {rules:?} hears a fair way: {shot:?}");
+            assert!(shot.iter().any(|p| p.x > field.start.x + 2), "and some of it through the door: {shot:?}");
+            assert_eq!(heard, shot, "{ear:?} under {rules:?}");
+        }
+    }
+
     /// Every `NoiseHeard` written, by a reader that sees each once.
     #[derive(Resource, Default)]
     struct Told(Vec<NoiseHeard>);
@@ -645,7 +766,7 @@ mod tests {
         let mut field = Field::new(RULES);
         field.app.init_resource::<Told>().add_systems(PostUpdate, tell);
         let player = field.player;
-        field.app.world_mut().entity_mut(player).insert(Hearing(HearingStats { threshold: 0, memory: 3 }));
+        field.app.world_mut().entity_mut(player).insert(Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 }));
         let shout = field.app.world_mut().resource_mut::<Sounds>().declare("shout");
         let at = field.start.offset(4, 0);
         field.app.world_mut().write_message(MakeNoise { at, loudness: 6, sound: shout, maker: None });
@@ -669,7 +790,7 @@ mod tests {
         assert!(!field.heard(player).is_alert(), "the player's own turn is the game's");
     }
 
-    const LOUD_STEPS: NoiseRules = NoiseRules { step: 4, strike: 6, door: 5, landing: 0, door_muffle: 2 };
+    const LOUD_STEPS: NoiseRules = NoiseRules { step: 4, strike: 6, door: 5, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
 
     #[test]
     fn a_step_is_heard_where_it_lands_and_a_footfall_of_its_own_replaces_the_rule() {
@@ -762,7 +883,7 @@ mod tests {
         field.app.init_resource::<Told>().add_systems(PostUpdate, tell);
         // The thrower can hear, and stands a step from where it lands, so
         // only being its maker keeps it from hearing its own noise.
-        field.app.world_mut().entity_mut(field.player).insert(Hearing(HearingStats { threshold: 0, memory: 3 }));
+        field.app.world_mut().entity_mut(field.player).insert(Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 }));
         let near = field.listener(4, 0, 0, 1);
         let far = field.listener(0, 9, 0, 1);
         let thud = field.app.world().resource::<Sounds>().get("thud").expect("declared");

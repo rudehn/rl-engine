@@ -8,7 +8,7 @@
 //! after one player cost one flood, not fifty searches.
 //!
 //! - [`awareness`]: [`NoticeStats`], [`StealthStats`], [`notices`], [`RangeRules`] and [`Awareness`]: who has noticed whom.
-//! - [`hearing`]: [`HearingStats`], and how far a sound carries: [`carries`](hearing::carries), [`left_after`](hearing::left_after) and [`heard`](hearing::heard).
+//! - [`hearing`]: [`HearingStats`], and how far a sound carries: [`carries`](hearing::carries), a closed door's [`Muffle`], the [`SoundFlood`](hearing::SoundFlood) a sound makes, [`left_after`](hearing::left_after) and [`heard`](hearing::heard).
 //! - [`brain`]: [`Brain`], [`Tactic`], [`TacticCtx`], [`Decision`], [`Choice`], a decision of the game's own, and [`Fields`], the way toward or away from any cells.
 //! - [`profile`]: [`MovementProfile`], the movement class flow fields are shared by.
 //! - [`recent`]: [`Recent`](recent::Recent), a bounded cache that forgets what was asked for longest ago.
@@ -43,7 +43,7 @@ pub use awareness::Awareness;
 pub use awareness::by_range::RangeRules;
 pub use awareness::per_observer::{NoticeStats, StealthStats, notices};
 pub use brain::{Brain, Choice, Decision, Fields, NoFields, Tactic, TacticCtx};
-pub use hearing::HearingStats;
+pub use hearing::{HearingStats, Muffle};
 pub use profile::MovementProfile;
 pub use roster::{Trail, sort_roster};
 pub use snapshot::{ActorView, Carried, ItemView, Missile, PropView, Sense, Snapshot, Vitals};

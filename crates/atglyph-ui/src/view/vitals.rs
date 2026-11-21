@@ -298,7 +298,11 @@ mod tests {
     fn a_game_without_noise_or_stealth_shows_neither_though_its_views_read_their_messages() {
         let mut stage = Stage::new((VitalsViewPlugin, crate::narrate::NarrationViewPlugin));
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert((atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }), Stealth::default()));
+        stage
+            .app
+            .world_mut()
+            .entity_mut(player)
+            .insert((atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }), Stealth::default()));
         stage.tick();
         let view = stage.app.world().resource::<VitalsView>();
         assert_eq!(view.noise, None, "no noise plugin, so nothing is heard and no meter is shown");
@@ -310,10 +314,10 @@ mod tests {
     /// what made a probe's alarm flicker between full and empty.
     #[test]
     fn a_noise_reading_fades_over_the_turns_after_it_rather_than_going_out_at_once() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 0 };
+        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
         let mut stage = Stage::new((VitalsViewPlugin, atglyph_bevy::NoisePlugin::new(rules)));
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }));
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
         stage.tick();
         let sound = stage.app.world_mut().resource_mut::<atglyph_bevy::Sounds>().declare("klaxon");
         stage.app.world_mut().write_message(atglyph_bevy::MakeNoise { at: stage.at.offset(1, 0), loudness: 80, sound, maker: None });
@@ -348,10 +352,10 @@ mod tests {
     /// nobody sees. Louder near, quieter far.
     #[test]
     fn the_noise_reading_is_the_loudest_thing_that_reached_the_player_this_turn() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 0 };
+        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
         let mut stage = Stage::new_with((VitalsViewPlugin, atglyph_bevy::NoisePlugin::new(rules)), |_| {});
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }));
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
         stage.tick();
         assert_eq!(stage.app.world().resource::<VitalsView>().noise, Some(0), "a quiet turn reads zero, not nothing");
 

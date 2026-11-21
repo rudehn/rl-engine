@@ -549,7 +549,7 @@ mod tests {
 
     #[test]
     fn one_coming_to_look_at_a_sound_carries_a_question_and_one_that_has_seen_you_the_bang_instead() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 0 };
+        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
         let panel = NearbyPanel::new(GridRect::new(0, 0, 24, 10)).titled("");
         let mut stage = Stage::new((panel, atglyph_bevy::NoisePlugin::new(rules))).screen(24, 10);
         let rat = stage.actor("rat", 'r', 2, 0);

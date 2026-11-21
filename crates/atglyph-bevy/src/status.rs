@@ -734,6 +734,7 @@ mod tests {
     use atglyph_core::{Direction, Point, RunSeed};
     use atglyph_rules::ai::awareness::per_observer::NoticeStats;
     use atglyph_rules::ai::hearing::HearingStats;
+    use atglyph_rules::ai::hearing::Muffle;
     use atglyph_rules::ai::{Brain, Decision, Tactic, TacticCtx};
     use atglyph_rules::damage::{DamageKind, SubtractArmor};
     use atglyph_rules::faction::FactionDef;
@@ -1269,7 +1270,32 @@ mod tests {
     /// Hearing with every engine noise silent, so the only sound is the
     /// one a test makes.
     fn with_hearing(app: &mut App) {
-        app.add_plugins(NoisePlugin::new(NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 2 }));
+        app.add_plugins(NoisePlugin::new(QUIET));
+    }
+
+    /// Every engine noise silent, and a sleeper hearing as far as awake.
+    const QUIET: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
+
+    /// A sleeper at half of what it would hear awake hears a sound of six
+    /// three cells off and wakes, and sleeps through it four cells off; an
+    /// ear awake at the same four hears it.
+    #[test]
+    fn a_sleeper_hears_by_its_share_of_its_reach_and_one_out_of_it_sleeps_on() {
+        let mut room = bedroom(|app| {
+            app.add_plugins(NoisePlugin::new(NoiseRules { asleep_pct: 50, ..QUIET }));
+        });
+        let ear = Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 });
+        let (near, _) = room.sleeper(3);
+        let (far, _) = room.sleeper(4);
+        room.app.world_mut().entity_mut(near).insert(ear);
+        room.app.world_mut().entity_mut(far).insert(ear);
+        let awake = room.app.world_mut().spawn((Position(room.start.offset(0, 4)), ear)).id();
+        pass(&mut room.app, room.player);
+        assert!(room.asleep(near) && room.asleep(far), "both asleep before the sound");
+        room.noise(6);
+        assert!(!room.asleep(near), "half of six carries three steps");
+        assert!(room.asleep(far), "and not four");
+        assert!(room.app.world().get::<crate::noise::Heard>(awake).unwrap().is_alert(), "and an ear awake at four hears it");
     }
 
     /// A sleeper four cells off that hears a sound with three steps of it
@@ -1279,7 +1305,7 @@ mod tests {
     fn a_noise_heard_wakes_a_sleeper_and_one_too_quiet_to_hear_does_not() {
         let mut room = bedroom(with_hearing);
         let (sleeper, asked) = room.sleeper(4);
-        room.app.world_mut().entity_mut(sleeper).insert(Hearing(HearingStats { threshold: 3, memory: 3 }));
+        room.app.world_mut().entity_mut(sleeper).insert(Hearing(HearingStats { threshold: 3, memory: 3, reach_pct: 100 }));
         pass(&mut room.app, room.player);
         room.noise(6);
         pass(&mut room.app, room.player);
@@ -1413,8 +1439,11 @@ mod tests {
     fn a_noise_and_a_blow_leave_a_status_that_only_holds_on() {
         let mut room = bedroom(with_hearing);
         let at = Position(room.start.offset(1, 0));
-        let snared =
-            room.app.world_mut().spawn((Actor, Blocks, at, Health::full(20), Faction(room.theirs), Hearing(HearingStats { threshold: 0, memory: 3 }))).id();
+        let snared = room
+            .app
+            .world_mut()
+            .spawn((Actor, Blocks, at, Health::full(20), Faction(room.theirs), Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 })))
+            .id();
         room.app.world_mut().write_message(ApplyStatus { target: snared, status: room.snared, turns: UNTIL_CURED, by: None, held_by: None });
         pass(&mut room.app, room.player);
         room.noise(8);

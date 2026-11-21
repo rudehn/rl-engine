@@ -419,11 +419,11 @@ mod tests {
     /// all along.
     #[test]
     fn a_tall_panel_shows_the_noise_reading_on_a_line_of_its_own() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 0 };
+        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
         let panel = VitalsPanel::new(GridRect::new(0, 0, 40, 7)).heading("Vitals").noise("noise", 1000);
         let mut stage = Stage::new((panel, atglyph_bevy::NoisePlugin::new(rules))).screen(40, 10);
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }));
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
         stage.tick();
         assert!(stage.rows().iter().any(|r| r.starts_with("noise")), "a line of its own: {:?}", stage.rows());
 
@@ -438,11 +438,11 @@ mod tests {
     /// two are the same question asked of two senses.
     #[test]
     fn a_player_with_ears_is_told_how_loud_it_is_where_they_stand() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: 0 };
+        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
         let panel = VitalsPanel::new(GridRect::new(0, 0, 64, 1)).noise("noise", 1000);
         let mut stage = Stage::new((panel, atglyph_bevy::NoisePlugin::new(rules))).screen(64, 3);
         let player = stage.player;
-        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }));
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
         stage.tick();
         assert!(stage.rows()[0].contains("noise"), "the gauge is there on a quiet turn: {:?}", stage.rows()[0]);
 
@@ -456,7 +456,7 @@ mod tests {
         let quiet = VitalsPanel::new(GridRect::new(0, 0, 64, 1)).noise("", 1000);
         let mut without = Stage::new((quiet, atglyph_bevy::NoisePlugin::new(rules))).screen(64, 3);
         let deaf = without.player;
-        without.app.world_mut().entity_mut(deaf).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6 }));
+        without.app.world_mut().entity_mut(deaf).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
         without.tick();
         assert!(!without.rows()[0].contains("noise"), "{:?}", without.rows()[0]);
     }
