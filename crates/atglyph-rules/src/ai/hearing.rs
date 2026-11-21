@@ -93,10 +93,16 @@ pub enum Muffle {
     /// The door is a step and this many more to pass, so what is left
     /// beyond it is this many steps less. A muffle below zero is none.
     Steps(i32),
-    /// The door halves what is left of the sound: every step after the
-    /// k-th closed door on its way costs 2^k steps, so a sound of 20 with 18
-    /// left at a door carries 9 steps beyond it, for every listener in the
-    /// proportion it hears.
+    /// The door halves what is left of the sound: a sound of 20 with 18
+    /// left at a door has 9 left in it and carries 9 steps beyond it, for
+    /// every listener in the proportion it hears.
+    ///
+    /// A way is priced as though every step after the k-th closed door on
+    /// it cost 2^k, which is what makes the cheapest way the one that
+    /// carries furthest; what a listener has left by a way is its reach
+    /// less that cost, halved once for each door the way passed
+    /// ([`SoundFlood::left_at`]), and a threshold comes off what is left
+    /// after the halvings.
     Halves,
 }
 
@@ -215,6 +221,27 @@ impl SoundFlood {
         self.local(p).and_then(|i| self.cheapest(i))
     }
 
+    /// How much a listener hearing at `pct` percent of a sound of
+    /// `loudness` has left of it at `p`, in hundredths of a step, by the way
+    /// to `p` that leaves the most: its reach less the way's cost, halved
+    /// once for each closed door the way passed under [`Muffle::Halves`],
+    /// rounding down. Under [`Muffle::Steps`] it is
+    /// [`left_after`] the cheapest way's cost. `None` where no way reached.
+    ///
+    /// The flood keeps the cheapest way for each count of doors passed, and
+    /// of the ways with one count the cheapest leaves the most, so the most
+    /// of those is the most any way leaves.
+    pub fn left_at(&self, p: Point, loudness: i32, pct: u32) -> Option<i32> {
+        let local = self.local(p)?;
+        let area = self.area();
+        (0..self.layers)
+            .filter_map(|doors| {
+                let cost = self.costs[doors * area + local];
+                (cost != UNREACHED).then(|| left_after(loudness, pct, cost) >> doors)
+            })
+            .max()
+    }
+
     /// Every cell reached and what the cheapest way to it costs, in
     /// row-major order.
     pub fn reached(&self) -> impl Iterator<Item = (Point, i32)> + '_ {
@@ -248,7 +275,8 @@ pub fn left_after(loudness: i32, pct: u32, travelled: i32) -> i32 {
     (reach - i64::from(travelled)).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// Whether `left` hundredths of loudness reach a listener of `threshold`.
+/// Whether `left` hundredths of loudness reach a listener of `threshold`,
+/// `left` being what is left after any door halved it.
 pub fn heard(left: i32, threshold: i32) -> bool {
     left >= threshold.saturating_mul(BASE_ACTION_COST as i32)
 }
@@ -361,8 +389,7 @@ mod tests {
     /// Whether a listener of a hundred percent at `x` along the lane hears
     /// a sound of `loudness` made at its west end.
     fn heard_along(lane: &str, loudness: i32, muffle: Muffle, x: i32) -> bool {
-        let flood = Plan::new(&[lane]).flood(Point::new(0, 0), loudness * STEP, muffle);
-        flood.cost(Point::new(x, 0)).is_some_and(|cost| heard(left_after(loudness, 100, cost), 0))
+        left_along(lane, loudness, muffle, x).is_some_and(|left| heard(left, 0))
     }
 
     #[test]
@@ -381,6 +408,48 @@ mod tests {
         let lane = "..+...+..........";
         assert!(heard_along(lane, 20, Muffle::Halves, 8), "two steps past the second");
         assert!(!heard_along(lane, 20, Muffle::Halves, 9), "and not three");
+    }
+
+    /// What a listener of a hundred percent at `x` along the lane has left
+    /// of a sound of `loudness` made at its west end.
+    fn left_along(lane: &str, loudness: i32, muffle: Muffle, x: i32) -> Option<i32> {
+        let flood = Plan::new(&[lane]).flood(Point::new(0, 0), loudness * STEP, muffle);
+        flood.left_at(Point::new(x, 0), loudness, 100)
+    }
+
+    #[test]
+    fn behind_a_halving_door_what_is_left_is_halved_so_a_threshold_of_two_hears_a_twenty_to_nine_steps_and_not_ten() {
+        let lane = "..+..............";
+        // Eighteen left at the door, two steps off, is nine past it, and
+        // every step on takes one of them.
+        assert_eq!(left_along(lane, 20, Muffle::Halves, 2), Some(9 * STEP), "in the door, eighteen halved");
+        assert_eq!(left_along(lane, 20, Muffle::Halves, 3), Some(8 * STEP), "nine past it, less the step");
+        assert_eq!(left_along(lane, 20, Muffle::Halves, 11), Some(0));
+        let heard_at = |x| left_along(lane, 20, Muffle::Halves, x).is_some_and(|left| heard(left, 2));
+        assert!(heard_at(9), "two steps of it are still left at nine");
+        assert!(!heard_at(10), "and only one at ten");
+    }
+
+    #[test]
+    fn under_a_muffle_of_steps_what_is_left_is_the_reach_less_the_cost() {
+        let lane = "..+......................";
+        for x in 0..18 {
+            let flood = Plan::new(&[lane]).flood(Point::new(0, 0), 20 * STEP, Muffle::Steps(3));
+            let cost = flood.cost(Point::new(x, 0)).unwrap();
+            assert_eq!(flood.left_at(Point::new(x, 0), 20, 200), Some(left_after(20, 200, cost)), "at {x}");
+        }
+    }
+
+    #[test]
+    fn what_is_left_through_a_halving_door_is_the_most_any_way_leaves() {
+        // Through the door is six steps of cost, its last two past the door
+        // at two each, so 20 leaves (2000 - 600) / 2 = 700; round the wall is
+        // eight steps at one, leaving 1200, which is more.
+        let plan = Plan::new(&["..+..", ".###.", "....."]);
+        let flood = plan.flood(Point::new(0, 0), 20 * STEP, Muffle::Halves);
+        assert_eq!(flood.cost(Point::new(4, 0)), Some(6 * STEP), "the cheapest way is through the door");
+        assert_eq!(flood.left_at(Point::new(4, 0), 20, 100), Some(12 * STEP), "but the way round leaves the most");
+        assert_eq!(flood.left_at(Point::new(1, 1), 20, 100), None, "a wall is never reached");
     }
 
     #[test]

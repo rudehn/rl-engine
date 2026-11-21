@@ -203,10 +203,18 @@ pub struct NoiseHeard {
     pub maker: Option<Entity>,
     /// How much of the listener's reach of it was still left when it
     /// arrived, in hundredths of a step over open ground, the same unit
-    /// every clock here counts in: what a meter reads, and what
-    /// `Hearing::threshold` is measured against. A shout next door arrives
-    /// louder than the same shout across the deck, and louder to keen ears
-    /// than to dull ones.
+    /// every clock here counts in: what a meter reads, what
+    /// `Hearing::threshold` is measured against, and what the loudest of a
+    /// pass's arrivals is chosen by. A shout next door arrives louder than
+    /// the same shout across the deck, and louder to keen ears than to dull
+    /// ones.
+    ///
+    /// Under [`Muffle::Steps`] it is the listener's reach less the way's
+    /// steps, a closed door counting a step and its muffle. Under
+    /// [`Muffle::Halves`] it is what is left once each door on the way has
+    /// halved it, by the way that leaves the most
+    /// ([`SoundFlood::left_at`](hearing::SoundFlood::left_at)): 20 with 18
+    /// left at a door has 9 left beyond it and 8 a step on.
     pub left: i32,
 }
 
@@ -271,18 +279,18 @@ fn flood(flood: &mut SoundFlood, map: &WorldMap, at: Point, limit: i32, rules: &
 }
 
 /// The most a way to a listener hearing at `pct` percent with `threshold`
-/// may cost for it to hear a sound of `loudness`, in hundredths of a step.
+/// may cost for it to hear a sound of `loudness`, in hundredths of a step:
+/// what a way's cost takes off is at most what is left, a halving door only
+/// taking more, so no way costing more leaves the threshold.
 fn farthest(loudness: i32, pct: u32, threshold: i32) -> i32 {
     hearing::left_after(loudness, pct, 0).saturating_sub(threshold.saturating_mul(BASE_ACTION_COST as i32))
 }
 
-/// What is left of a sound of `loudness` for a listener hearing at `pct`
-/// percent with `threshold`, a way costing `travelled` from where it was
-/// made, if it hears it: the one rule [`resolve_noise`] and [`earshot`]
-/// both answer by.
-fn arrives(loudness: i32, pct: u32, threshold: i32, travelled: i32) -> Option<i32> {
-    let left = hearing::left_after(loudness, pct, travelled);
-    hearing::heard(left, threshold).then_some(left)
+/// What is left at `at` of the sound `cells` flooded, of `loudness`, for a
+/// listener hearing at `pct` percent with `threshold`, if it hears it: the
+/// one rule [`resolve_noise`] and [`earshot`] both answer by.
+fn arrives(cells: &SoundFlood, at: Point, loudness: i32, pct: u32, threshold: i32) -> Option<i32> {
+    cells.left_at(at, loudness, pct).filter(|&left| hearing::heard(left, threshold))
 }
 
 /// Every cell where a listener hearing by `ear`, asleep or not, hears a
@@ -300,7 +308,7 @@ pub fn earshot(map: &WorldMap, at: Point, loudness: i32, ear: &HearingStats, asl
     let pct = rules.reach_pct(ear, asleep);
     let mut cells = SoundFlood::default();
     flood(&mut cells, map, at, farthest(loudness, pct, ear.threshold), rules);
-    cells.reached().filter(|&(_, cost)| arrives(loudness, pct, ear.threshold, cost).is_some()).map(|(p, _)| p).collect()
+    cells.reached().map(|(p, _)| p).filter(|&p| arrives(&cells, p, loudness, pct, ear.threshold).is_some()).collect()
 }
 
 /// Adds hearing: noise from the engine's own actions and a game's, carried
@@ -452,8 +460,7 @@ pub(crate) fn resolve_noise(
             if !hears(i) {
                 continue;
             }
-            let Some(travelled) = earshot.0.cost(pos.0) else { continue };
-            let Some(left) = arrives(noise.loudness, pcts[i], ear.threshold, travelled) else { continue };
+            let Some(left) = arrives(&earshot.0, pos.0, noise.loudness, pcts[i], ear.threshold) else { continue };
             heard.write(NoiseHeard { listener: *listener, at: noise.at, sound: noise.sound, maker: noise.maker, left });
             arrivals[i].push((left, noise.at));
         }
@@ -715,10 +722,47 @@ mod tests {
     }
 
     #[test]
+    fn behind_a_halving_door_a_threshold_comes_off_what_is_left_after_it_halves() {
+        // Eighteen left at the door is nine past it; a threshold of two
+        // hears it while two of those nine are left, seven steps on.
+        let mut field = Field::new(HALVING);
+        walled_off(&mut field);
+        let (near, far) = (field.listener(9, 0, 2, 1), field.listener(10, 0, 2, 1));
+        field.noise(0, 0, 20);
+        field.wait();
+        assert!(field.heard(near).is_alert(), "two steps left at nine");
+        assert!(!field.heard(far).is_alert(), "one at ten");
+    }
+
+    #[test]
+    fn of_two_sounds_the_one_with_more_left_is_followed_though_the_other_came_through_a_halving_door() {
+        for door_first in [true, false] {
+            let mut field = Field::new(HALVING);
+            field.app.init_resource::<Told>().add_systems(PostUpdate, tell);
+            walled_off(&mut field);
+            let listener = field.listener(4, 0, 0, 1);
+            // Ten through the door four steps off leaves 400 of the way's
+            // cost and 200 once halved; six on open ground three steps off
+            // leaves 300.
+            let (through, open) = ((0, 0, 10), (4, 3, 6));
+            for (dx, dy, loud) in if door_first { [through, open] } else { [open, through] } {
+                field.noise(dx, dy, loud);
+            }
+            field.wait();
+            let told = &field.app.world().resource::<Told>().0;
+            let left = |at: Point| told.iter().find(|h| h.listener == listener && h.at == at).map(|h| h.left);
+            assert_eq!(left(field.start), Some(200), "through the door, halved: {told:?}");
+            assert_eq!(left(field.start.offset(4, 3)), Some(300), "over open ground: {told:?}");
+            assert_eq!(field.heard(listener).last_known(), Some(field.start.offset(4, 3)), "door first: {door_first}");
+        }
+    }
+
+    #[test]
     fn earshot_is_every_cell_where_a_listener_would_be_told_of_the_sound() {
         for (rules, ear) in [
             (HALVING, HearingStats { threshold: 0, memory: 3, reach_pct: 200 }),
-            (HALVING, HearingStats { threshold: 2, memory: 3, reach_pct: 100 }),
+            // 250 left in the door, halved, and 150 a step past it.
+            (HALVING, HearingStats { threshold: 1, memory: 3, reach_pct: 100 }),
             (RULES, HearingStats { threshold: 0, memory: 3, reach_pct: 100 }),
             (RULES, HearingStats { threshold: 1, memory: 3, reach_pct: 150 }),
         ] {
