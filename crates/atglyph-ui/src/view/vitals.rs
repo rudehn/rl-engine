@@ -314,7 +314,15 @@ mod tests {
     /// what made a probe's alarm flicker between full and empty.
     #[test]
     fn a_noise_reading_fades_over_the_turns_after_it_rather_than_going_out_at_once() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = atglyph_bevy::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         let mut stage = Stage::new((VitalsViewPlugin, atglyph_bevy::NoisePlugin::new(rules)));
         let player = stage.player;
         stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));
@@ -352,7 +360,15 @@ mod tests {
     /// nobody sees. Louder near, quieter far.
     #[test]
     fn the_noise_reading_is_the_loudest_thing_that_reached_the_player_this_turn() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = atglyph_bevy::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         let mut stage = Stage::new_with((VitalsViewPlugin, atglyph_bevy::NoisePlugin::new(rules)), |_| {});
         let player = stage.player;
         stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hearing(atglyph_rules::HearingStats { threshold: 0, memory: 6, reach_pct: 100 }));

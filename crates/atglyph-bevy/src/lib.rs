@@ -167,7 +167,7 @@ pub use seed::{ENGINE_DOMAINS, LaunchArgs, RunRng, Seed, Stream, StreamDomain};
 pub use settings::{Setting, SettingId, Settings};
 pub use shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};
 pub use state::{Ending, EngineState, Outcome, Restart, RunOver, world_is_shown};
-pub use status::{ActiveStatuses, ApplyStatus, RemoveStatus, SideWas, StatBlock, StatusEvent};
+pub use status::{ActiveStatuses, ApplyStatus, RemoveStatus, SideWas, SleeperSight, StatBlock, StatusEvent};
 pub use stealth::{Aware, Deed, Hides, LastDeed, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
 pub use throwing::{Flight, Launched, Launcher, Throw, ThrowAs, ThrowRules, Throwable, ThrowingPlugin, Throws, flight};
 pub use title::{AbandonRun, ContinueRun, HoldStart, LeaveRun, SavedRun, begin_afresh, begin_run};
@@ -252,7 +252,7 @@ pub mod prelude {
     pub use crate::settings::{Setting, SettingId, Settings};
     pub use crate::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};
     pub use crate::state::{Ending, EngineState, Outcome, Restart, RunOver};
-    pub use crate::status::{ActiveStatuses, ApplyStatus, RemoveStatus, SideWas, StatBlock, StatusEvent};
+    pub use crate::status::{ActiveStatuses, ApplyStatus, RemoveStatus, SideWas, SleeperSight, StatBlock, StatusEvent};
 
     pub use crate::stealth::{Aware, Deed, Hides, LastDeed, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
     pub use crate::throwing::{Launched, Launcher, Throw, ThrowAs, Throwable, ThrowingPlugin, Throws};

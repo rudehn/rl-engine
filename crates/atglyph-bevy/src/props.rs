@@ -1484,7 +1484,15 @@ mod tests {
     #[test]
     fn a_props_trigger_naming_a_declared_sound_builds_when_the_game_has_noise() {
         let mut app = headless_app();
-        let rules = crate::noise::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = crate::noise::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         app.add_plugins((crate::fov::FovPlugin, PropsPlugin, crate::noise::NoisePlugin::new(rules)));
         crate::app::EngineApp::add_sound(&mut app, "chime");
         crate::testing::ground(&mut app);

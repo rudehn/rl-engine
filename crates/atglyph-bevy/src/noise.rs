@@ -4,9 +4,10 @@
 //! what it can see exactly as it always has. With it, every noise made in a
 //! pass floods once from where it was made, walls stop it and a closed door
 //! muffles it, and every listener it reaches within its own reach goes to
-//! look, waking first if it was asleep (`wake_on_noise`). How far a listener
-//! hears is its [`HearingStats::reach_pct`] of the sound's loudness, a share
-//! of that while it sleeps ([`NoiseRules::asleep_pct`]), and [`earshot`] is
+//! look; a sleeper wakes to it on [`NoiseRules::wake_pct`] a turn, and
+//! goes to look only if it does (`wake_on_noise`). How far a listener hears
+//! is its [`HearingStats::reach_pct`] of the sound's loudness, a share of
+//! that while it sleeps ([`NoiseRules::asleep_pct`]), and [`earshot`] is
 //! the same rule as cells, for a game drawing how far a sound carries.
 //!
 //! A listener hears a place, never a who. Who made a sound decides nothing
@@ -134,12 +135,12 @@ impl<'a> SoundNames<'a> for Names<'a> {
 
 /// How loud the engine's own actions are, in whole steps of how far they
 /// carry over open ground, what a closed door does to a sound, and how far
-/// a sleeper hears.
+/// a sleeper hears and how surely what it hears wakes it.
 ///
 /// No defaults: how loud a step is, is balance. Zero makes no noise at all,
 /// which is how a game leaves one of the engine's sources out.
-/// `door_muffle: Muffle::Steps(n)` and `asleep_pct: 100` hear as the engine
-/// did before either was a rule.
+/// `door_muffle: Muffle::Steps(n)`, `asleep_pct: 100` and `wake_pct: 100`
+/// hear as the engine did before any of them was a rule.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NoiseRules {
     /// A step, for an actor with no [`Footfall`] of its own.
@@ -156,6 +157,14 @@ pub struct NoiseRules {
     /// How far a sleeper hears, in percent of how far it hears awake: 50
     /// hears half as far, 100 as far as awake.
     pub asleep_pct: u32,
+    /// The chance, in percent, that a sleeper wakes in a whole turn of the
+    /// clock in which it heard anything: one roll that turn however many
+    /// sounds and passes it held, so a fight's every blow is not another
+    /// chance, and a fast sleeper and a slow one wake alike. 100 wakes it
+    /// at the first sound it hears, as before this was a rule, and draws
+    /// nothing; nought sleeps through every sound. Under 100 and over
+    /// nought it draws from the run's seed, which the plugin then asks for.
+    pub wake_pct: u32,
 }
 
 impl NoiseRules {
@@ -320,7 +329,7 @@ pub fn earshot(map: &WorldMap, at: Point, loudness: i32, ear: &HearingStats, asl
 /// use atglyph_rules::ai::Muffle;
 ///
 /// let mut app = App::new();
-/// app.add_plugins(NoisePlugin::new(NoiseRules { step: 2, strike: 8, door: 5, landing: 6, door_muffle: Muffle::Halves, asleep_pct: 50 }));
+/// app.add_plugins(NoisePlugin::new(NoiseRules { step: 2, strike: 8, door: 5, landing: 6, door_muffle: Muffle::Halves, asleep_pct: 50, wake_pct: 25 }));
 /// ```
 pub struct NoisePlugin {
     rules: NoiseRules,
@@ -355,11 +364,29 @@ impl Plugin for NoisePlugin {
             .add_systems(Turn, age_heard.in_set(DecideSet::Notice))
             .add_systems(Turn, follow_heard.in_set(PerceiveSet::Annotate))
             .add_systems(Turn, (make_engine_noise, resolve_noise, crate::status::wake_on_noise).chain().in_set(TurnSet::Listen));
+        // Who has rolled to wake this turn, and the stream they roll on:
+        // derived whenever a seed is given, and asked for only where a
+        // sleeper wakes on a chance, so a game that wakes them at once or
+        // never draws nothing and needs no seed for it.
+        app.init_resource::<crate::status::WakeRolls>().reset_on_new_run::<crate::status::WakeRolls>();
+        crate::seed::derive_stream::<crate::status::WakeRng>(app);
+        crate::plugin::needs_when::<crate::seed::Seed>(
+            app,
+            "NoisePlugin",
+            "`Seed(RunSeed(n))`, which a sleeper waking to a sound on a chance draws from",
+            wakes_on_a_chance,
+        );
     }
 
     fn finish(&self, app: &mut App) {
         app.depends_on::<crate::plugin::CorePlugin>("NoisePlugin");
     }
+}
+
+/// Whether a sleeper wakes to sound on a chance, which draws from the run's
+/// seed: at neither nought nor a hundred percent or more.
+fn wakes_on_a_chance(world: &World) -> bool {
+    world.get_resource::<NoiseRules>().is_some_and(|r| (1..100).contains(&r.wake_pct))
 }
 
 /// What the engine's own actions did this pass, as its noise reads them.
@@ -523,7 +550,7 @@ mod tests {
     use atglyph_rules::Brain;
     use atglyph_rules::ai::tactics::{Idle, SearchLastKnown};
 
-    const RULES: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
+    const RULES: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100, wake_pct: 100 };
 
     /// [`RULES`], with a closed door halving what passes it.
     const HALVING: NoiseRules = NoiseRules { door_muffle: Muffle::Halves, ..RULES };
@@ -834,7 +861,7 @@ mod tests {
         assert!(!field.heard(player).is_alert(), "the player's own turn is the game's");
     }
 
-    const LOUD_STEPS: NoiseRules = NoiseRules { step: 4, strike: 6, door: 5, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
+    const LOUD_STEPS: NoiseRules = NoiseRules { step: 4, strike: 6, door: 5, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100, wake_pct: 100 };
 
     #[test]
     fn a_step_is_heard_where_it_lands_and_a_footfall_of_its_own_replaces_the_rule() {

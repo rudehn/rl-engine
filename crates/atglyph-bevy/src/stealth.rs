@@ -782,6 +782,7 @@ pub(crate) struct Watch<'w, 's> {
     rules: Option<Res<'w, CombatRules>>,
     rng: ResMut<'w, StealthRng>,
     sleepers: crate::status::Sleepers<'w, 's>,
+    eyes: Res<'w, crate::status::SleeperSight>,
 }
 
 /// Rolls to notice, for the observer holding the turn, and ages what it
@@ -799,7 +800,10 @@ pub(crate) struct Watch<'w, 's> {
 /// were it to apply, nobody could stand over a sleeper to strike it. By
 /// range a sleeper notices by the same rule as when awake, within the
 /// subject's range by the chance alone. What it notices wakes it, in
-/// [`wake_on_sight`](crate::status::wake_on_sight).
+/// [`wake_on_sight`](crate::status::wake_on_sight). Under either rule, a
+/// sleeper whose eyes the game shut ([`SleeperSight::Shut`](crate::status::SleeperSight::Shut))
+/// has nobody in view: it rolls nothing, and what it knew ages as it
+/// would out of sight.
 pub(crate) fn update_awareness(mut watch: Watch, mut noticed: MessageWriter<Noticed>) {
     let here = watch.map.current();
     let rule = *watch.rule;
@@ -810,6 +814,7 @@ pub(crate) fn update_awareness(mut watch: Watch, mut noticed: MessageWriter<Noti
         return;
     }
     let asleep = watch.sleepers.asleep(observer);
+    let eyes_open = !asleep || *watch.eyes == crate::status::SleeperSight::Stirs;
     let reach = perception.map(|p| p.0).unwrap_or(DEFAULT_PERCEPTION);
     let reach = match rule.sleeper_reach() {
         Some(sleeping) if asleep => reach.min(sleeping),
@@ -827,7 +832,8 @@ pub(crate) fn update_awareness(mut watch: Watch, mut noticed: MessageWriter<Noti
     // on how the world happens to be laid out or numbered. The number
     // settles only two that stand on one cell, which two that block never do.
     let near = |at: Point, on: Option<&OnMap>| on.map(|m| m.0).unwrap_or(MapId::ZERO) == here && awareness::within_reach(pos.0, at, reach);
-    let mut subjects: Vec<Hiding<'_>> = watch.subjects.iter().filter(|(e, at, _, _, _, on, _)| aware.0.contains_key(e) || near(at.0, *on)).collect();
+    let mut subjects: Vec<Hiding<'_>> =
+        watch.subjects.iter().filter(|(e, at, _, _, _, on, _)| aware.0.contains_key(e) || (eyes_open && near(at.0, *on))).collect();
     subjects.sort_by_key(|(e, at, _, _, _, on, _)| (on.map(|m| m.0), at.0.y, at.0.x, *e));
     for (subject, at, stealth, range, theirs, on, hidden) in subjects {
         if subject == observer {
@@ -839,7 +845,7 @@ pub(crate) fn update_awareness(mut watch: Watch, mut noticed: MessageWriter<Noti
         if !rule.judges(faction::stance(factions, faction.map(|f| f.0), theirs.map(|f| f.0))) {
             continue;
         }
-        let in_view = !hidden && near(at.0, on) && sight.is_some_and(|s| s.can_see(at.0));
+        let in_view = eyes_open && !hidden && near(at.0, on) && sight.is_some_and(|s| s.can_see(at.0));
         // Lit means the lit band, not merely seen: a subject in a lamp's
         // dim ring is seen, and is harder to pick out there. Asked only of
         // one in view, the only one a rule judges, and only by a rule that

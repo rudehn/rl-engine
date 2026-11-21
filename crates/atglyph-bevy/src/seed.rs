@@ -138,6 +138,7 @@ pub(crate) const PREFAB_CONTENT: SeedDomain = SeedDomain::engine(b"prefabs.conte
 pub(crate) const PROPS: SeedDomain = SeedDomain::engine(b"props");
 pub(crate) const STEALTH: SeedDomain = SeedDomain::engine(b"stealth");
 pub(crate) const STUMBLE: SeedDomain = SeedDomain::engine(b"status.stumble");
+pub(crate) const NOISE_WAKE: SeedDomain = SeedDomain::engine(b"noise.wake");
 pub(crate) const EFFECTS: SeedDomain = SeedDomain::engine(b"effects");
 pub(crate) const REFLECT: SeedDomain = SeedDomain::engine(b"ability.reflect");
 pub(crate) const FIRE: SeedDomain = SeedDomain::engine(b"fire");
@@ -166,6 +167,7 @@ pub const ENGINE_DOMAINS: &[(&str, SeedDomain)] = &[
     ("atglyph.props", PROPS),
     ("atglyph.stealth", STEALTH),
     ("atglyph.status.stumble", STUMBLE),
+    ("atglyph.noise.wake", NOISE_WAKE),
     ("atglyph.effects", EFFECTS),
     ("atglyph.ability.reflect", REFLECT),
     ("atglyph.fire", FIRE),

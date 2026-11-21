@@ -503,7 +503,15 @@ mod tests {
 
     #[test]
     fn a_row_says_whether_it_is_going_to_look_at_a_sound_only_when_noise_is_running() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = atglyph_bevy::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         let mut stage = Stage::new((NearbyViewPlugin, atglyph_bevy::NoisePlugin::new(rules)));
         let listening = stage.actor("listening", 'l', 2, 0);
         let quiet = stage.actor("quiet", 'q', 3, 0);

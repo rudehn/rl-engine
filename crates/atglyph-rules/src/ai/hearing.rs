@@ -292,6 +292,21 @@ pub fn loudest(arrivals: impl IntoIterator<Item = (i32, Point)>) -> Option<Point
     arrivals.into_iter().max_by_key(|&(left, at)| (left, Reverse(at))).map(|(_, at)| at)
 }
 
+/// Whether a sleeper that heard something this turn wakes to it, at
+/// `wake_pct` percent a turn; `roll` is uniform in `0..100`.
+///
+/// Never at nought and always at a hundred or more, with no roll asked for
+/// at either, so a game that wakes its sleepers at once draws nothing; any
+/// other percent asks for one roll. A closure, so the caller's stream is
+/// untouched where nothing is rolled.
+pub fn wakes_to_sound(wake_pct: u32, roll: impl FnOnce() -> u32) -> bool {
+    match wake_pct {
+        0 => false,
+        100.. => true,
+        pct => roll() < pct,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -564,5 +579,14 @@ mod tests {
         let keen: HearingStats = ron::from_str("(threshold: 0, reach_pct: 200)").unwrap();
         assert_eq!(keen.reach_pct, 200);
         assert_eq!(HearingStats::default().reach_pct, 100);
+    }
+
+    #[test]
+    fn a_sleeper_wakes_to_sound_under_its_percent_and_rolls_for_it_only_between_nought_and_a_hundred() {
+        assert!(wakes_to_sound(25, || 24), "a roll under the percent wakes it");
+        assert!(!wakes_to_sound(25, || 25), "the percent itself does not");
+        assert!(wakes_to_sound(100, || unreachable!("a hundred rolls nothing")));
+        assert!(wakes_to_sound(150, || unreachable!("nor does more")));
+        assert!(!wakes_to_sound(0, || unreachable!("nor does nought")));
     }
 }

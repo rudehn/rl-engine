@@ -46,6 +46,7 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
             landing: 6,
             door_muffle: atglyph_rules::ai::Muffle::Steps(3),
             asleep_pct: 100,
+            wake_pct: 100,
         }),
         crate::props::PropsPlugin,
         crate::ammo::AmmoPlugin,

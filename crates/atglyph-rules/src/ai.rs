@@ -8,7 +8,7 @@
 //! after one player cost one flood, not fifty searches.
 //!
 //! - [`awareness`]: [`NoticeStats`], [`StealthStats`], [`notices`], [`RangeRules`] and [`Awareness`]: who has noticed whom.
-//! - [`hearing`]: [`HearingStats`], and how far a sound carries: [`carries`](hearing::carries), a closed door's [`Muffle`], the [`SoundFlood`](hearing::SoundFlood) a sound makes, [`left_after`](hearing::left_after) and [`heard`](hearing::heard).
+//! - [`hearing`]: [`HearingStats`], and how far a sound carries: [`carries`](hearing::carries), a closed door's [`Muffle`], the [`SoundFlood`](hearing::SoundFlood) a sound makes, [`left_after`](hearing::left_after) and [`heard`](hearing::heard), and whether a sleeper [`wakes_to_sound`](hearing::wakes_to_sound).
 //! - [`brain`]: [`Brain`], [`Tactic`], [`TacticCtx`], [`Decision`], [`Choice`], a decision of the game's own, and [`Fields`], the way toward or away from any cells.
 //! - [`profile`]: [`MovementProfile`], the movement class flow fields are shared by.
 //! - [`recent`]: [`Recent`](recent::Recent), a bounded cache that forgets what was asked for longest ago.

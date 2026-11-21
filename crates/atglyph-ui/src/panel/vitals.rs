@@ -419,7 +419,15 @@ mod tests {
     /// all along.
     #[test]
     fn a_tall_panel_shows_the_noise_reading_on_a_line_of_its_own() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = atglyph_bevy::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         let panel = VitalsPanel::new(GridRect::new(0, 0, 40, 7)).heading("Vitals").noise("noise", 1000);
         let mut stage = Stage::new((panel, atglyph_bevy::NoisePlugin::new(rules))).screen(40, 10);
         let player = stage.player;
@@ -438,7 +446,15 @@ mod tests {
     /// two are the same question asked of two senses.
     #[test]
     fn a_player_with_ears_is_told_how_loud_it_is_where_they_stand() {
-        let rules = atglyph_bevy::NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: atglyph_rules::ai::Muffle::Steps(0), asleep_pct: 100 };
+        let rules = atglyph_bevy::NoiseRules {
+            step: 0,
+            strike: 0,
+            door: 0,
+            landing: 0,
+            door_muffle: atglyph_rules::ai::Muffle::Steps(0),
+            asleep_pct: 100,
+            wake_pct: 100,
+        };
         let panel = VitalsPanel::new(GridRect::new(0, 0, 64, 1)).noise("noise", 1000);
         let mut stage = Stage::new((panel, atglyph_bevy::NoisePlugin::new(rules))).screen(64, 3);
         let player = stage.player;

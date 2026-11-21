@@ -10,9 +10,10 @@
 //! A status that holds takes its holder's turns: `pass_held_turns`
 //! spends each as a wait before its mind or its player is asked. A status
 //! that sleeps holds as well, and ends the moment its holder is woken:
-//! by harm landing on it (`wake_on_harm`), by a noise it hears
-//! (`wake_on_noise`), or by a foe close by that it notices
-//! (`wake_on_sight`). `Sleepers` answers who is asleep, which a blow
+//! by harm landing on it (`wake_on_harm`), by a noise it hears, on a
+//! chance a turn (`wake_on_noise`), or by a foe close by that it notices
+//! (`wake_on_sight`), unless the game shut its eyes ([`SleeperSight`]).
+//! `Sleepers` answers who is asleep, which a blow
 //! asks before it lands, since a sleeper is unaware of whoever strikes it.
 //!
 //! What a status lends its holder while it lasts is kept in
@@ -35,6 +36,7 @@ use atglyph_rules::faction::stance;
 use atglyph_rules::stats::{Modifier, ModifierSource, Op};
 use atglyph_rules::{Hit, Relation, Resistances, StatId, Stats, StatusId, Statuses};
 use bevy::prelude::*;
+use rand::Rng;
 
 use crate::combat::{CombatRules, DamageDealt, DamageEvent, Dead, Faction, Heal};
 use crate::components::{Actor, MyTurn, Position, Viewshed};
@@ -299,8 +301,9 @@ pub(crate) fn tick_statuses(
 /// only within [`SLEEPER_REACH`](atglyph_rules::SLEEPER_REACH), by its chance
 /// and never by its certain radius, so a hider can stand over it; what it
 /// notices there, or a foe that does not hide in its sight there, wakes it
-/// ([`wake_on_sight`]). It hears what anyone hears, and a noise it hears
-/// wakes it; harm landing on it wakes it whenever it lands.
+/// ([`wake_on_sight`]), unless the game shut its eyes ([`SleeperSight`]).
+/// It hears what anyone hears, and a noise it hears may wake it; harm
+/// landing on it wakes it whenever it lands.
 pub(crate) fn pass_held_turns(
     mut acting: ResMut<Acting>,
     mut spent: MessageWriter<ActionDone>,
@@ -337,6 +340,29 @@ impl Sleepers<'_, '_> {
         let Some(registries) = self.registries.as_deref() else { return false };
         self.statuses.get(actor).is_ok_and(|s| s.sleeping(&registries.statuses).is_some())
     }
+}
+
+/// Whether a sleeper's eyes are open to what stands around it: a rule of
+/// the statuses, which [`CorePlugin`](crate::plugin::CorePlugin) puts in
+/// at [`Stirs`](SleeperSight::Stirs) and a game replaces with
+/// `app.insert_resource(SleeperSight::Shut)`.
+///
+/// A resource rather than a part of stealth's rule, because a sleeper wakes
+/// on sight with or without stealth (`wake_on_sight`); and rather than a
+/// part of the sleeping status, because it is how a game's sleep works, not
+/// one sleep's flavour. Not saved: it is the game's setup, put back as the
+/// app is built.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SleeperSight {
+    /// A sleeper notices within its reach and wakes to what it notices or
+    /// to a foe close by, as `wake_on_sight` says: the engine's rule
+    /// before there was a choice.
+    #[default]
+    Stirs,
+    /// A sleeper's eyes are shut: it notices nobody, forgets what it knew
+    /// as it would out of sight, and nothing it sees wakes it, so only harm
+    /// landing on it and a sound it hears do.
+    Shut,
 }
 
 /// Wakes `target`: cures every status on it that sleeps and reports each.
@@ -382,10 +408,19 @@ pub(crate) fn wake_on_harm(
     }
 }
 
-/// Wakes whoever heard a noise this pass, which is a noise that reached
-/// it with at least its [`Hearing`](crate::noise::Hearing) threshold left
-/// on it; a sleeper with no hearing sleeps through any noise. It wakes
+/// Wakes a sleeper that heard a noise this pass, which is a noise that
+/// reached it with at least its [`Hearing`](crate::noise::Hearing)
+/// threshold left on it, on [`NoiseRules::wake_pct`](crate::noise::NoiseRules::wake_pct)
+/// a turn; a sleeper with no hearing sleeps through any noise. It wakes
 /// with the sound in mind, as anyone who heard it, and goes to look.
+///
+/// One roll a whole turn of the clock, [`WakeRolls`] keeping who has rolled
+/// this turn, so a turn of many passes and many blows is one chance and not
+/// one a sound; rolled in the order the noise plugin tells its listeners,
+/// which is where they stand, so the stream's draws do not depend on how
+/// the world is numbered. One that sleeps on forgets what it heard: it
+/// heard it in its sleep, and is not on its way to look, which is what a
+/// remembered sound would say to the minds and to a panel.
 ///
 /// Added by the [`NoisePlugin`](crate::noise::NoisePlugin), whose message
 /// it reads and which only it may register, in
@@ -396,12 +431,72 @@ pub(crate) fn wake_on_noise(
     mut heard: MessageReader<crate::noise::NoiseHeard>,
     mut events: MessageWriter<StatusEvent>,
     registries: Option<Res<Registries>>,
-    mut actors: Query<(&mut ActiveStatuses, &mut StatBlock)>,
+    mut chance: WakeChance,
+    mut actors: Query<(&mut ActiveStatuses, &mut StatBlock, Option<&mut crate::noise::Heard>)>,
 ) {
     let Some(registries) = registries else { return };
     for h in heard.read() {
-        let Ok((mut statuses, mut stats)) = actors.get_mut(h.listener) else { continue };
-        wake(h.listener, &mut statuses.0, &mut stats.0, &registries, &mut events);
+        let Ok((mut statuses, mut stats, memory)) = actors.get_mut(h.listener) else { continue };
+        if statuses.sleeping(&registries.statuses).is_none() {
+            continue;
+        }
+        if chance.wakes(h.listener) {
+            wake(h.listener, &mut statuses.0, &mut stats.0, &registries, &mut events);
+        } else if let Some(mut memory) = memory {
+            memory.0 = atglyph_rules::ai::awareness::Awareness::Unaware;
+        }
+    }
+}
+
+/// Everything a sleeper's roll to wake to a sound reads: the rule, the
+/// clock it rolls once a turn of, who has rolled this turn, and the stream.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct WakeChance<'w> {
+    rules: Res<'w, crate::noise::NoiseRules>,
+    turns: Res<'w, crate::turn::Turns>,
+    rolled: ResMut<'w, WakeRolls>,
+    rng: Option<ResMut<'w, WakeRng>>,
+}
+
+impl WakeChance<'_> {
+    /// Whether `sleeper`, which heard something, wakes to it: only on its
+    /// first roll this turn, and then on the rule's chance.
+    fn wakes(&mut self, sleeper: Entity) -> bool {
+        let Self { rules, turns, rolled, rng } = self;
+        rolled.first(turns.turn_number(), sleeper)
+            && atglyph_rules::ai::hearing::wakes_to_sound(rules.wake_pct, || {
+                rng.as_deref_mut()
+                    .expect("a sleeper waking to a sound on a chance draws from the run's seed, which NoisePlugin asks for")
+                    .0
+                    .random_range(0..100)
+            })
+    }
+}
+
+/// Which sleepers have rolled to wake to a sound this turn of the clock, so
+/// each rolls once a turn whatever the turn held.
+///
+/// Only this turn's, cleared as the next begins: a handful of entities at
+/// most, so a list. Put back as a run ends, so a sleeper of the next run
+/// numbered as one of the last is not taken to have rolled.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct WakeRolls {
+    turn: u32,
+    rolled: Vec<Entity>,
+}
+
+impl WakeRolls {
+    /// Whether `sleeper` has yet to roll in `turn`, noting that it now has.
+    fn first(&mut self, turn: u32, sleeper: Entity) -> bool {
+        if self.turn != turn {
+            self.turn = turn;
+            self.rolled.clear();
+        }
+        if self.rolled.contains(&sleeper) {
+            return false;
+        }
+        self.rolled.push(sleeper);
+        true
     }
 }
 
@@ -440,6 +535,9 @@ type Stirring = (Entity, &'static Position, &'static Faction, Option<&'static On
 /// notices by no rule, the player or a sleeper with no mind, wakes on
 /// sight under either rule as without stealth: to a foe within the reach.
 ///
+/// Under [`SleeperSight::Shut`] nothing wakes it here, under either rule
+/// or none: its eyes are shut.
+///
 /// In [`DecideSet::Notice`](crate::plugin::DecideSet::Notice), after the
 /// noticing, on the sleeper's own turn, which
 /// [`pass_held_turns`] has already spent: waking takes the turn it happens
@@ -449,9 +547,13 @@ pub(crate) fn wake_on_sight(
     others: Query<Stirring, (With<Actor>, Without<Dead>)>,
     rules: Option<Res<CombatRules>>,
     stealth: crate::stealth::StealthRunning,
+    eyes: Res<SleeperSight>,
     registries: Option<Res<Registries>>,
     mut events: MessageWriter<StatusEvent>,
 ) {
+    if *eyes == SleeperSight::Shut {
+        return;
+    }
     let (Some(rules), Some(registries)) = (rules.as_deref(), registries.as_deref()) else { return };
     let rule = stealth.rule();
     for (sleeper, pos, faction, sight, aware, on, mut statuses, mut stats) in &mut sleepers {
@@ -589,6 +691,19 @@ pub(crate) fn keep_while_holding(mut bodies: Query<(&WhileHolding, &ActiveStatus
     }
 }
 
+/// The draws a sleeper's waking to a sound is rolled from: a stream of the
+/// run's own, so a sleeper stirring never shifts a blow's roll or a
+/// stumble. Derived by the [`NoisePlugin`](crate::noise::NoisePlugin), whose
+/// rule it rolls.
+pub(crate) type WakeRng = crate::seed::RunRng<WakeDomain>;
+
+/// The domain [`WakeRng`] draws under.
+pub(crate) struct WakeDomain;
+
+impl crate::seed::StreamDomain for WakeDomain {
+    const DOMAIN: atglyph_core::SeedDomain = crate::seed::NOISE_WAKE;
+}
+
 /// The draws a stumbling holder's steps are turned by: a stream of the
 /// run's own, so a stumble never shifts a blow's roll or a cloud's spread.
 pub(crate) type StumbleRng = crate::seed::RunRng<StumbleDomain>;
@@ -661,8 +776,9 @@ fn any_stumbles(world: &World) -> bool {
 /// added combat to apply them; the messages are registered here either
 /// way, so a game without combat has statuses that hold and sleep and
 /// harm nobody. A sleeper wakes to harm and to a foe close by with this
-/// alone, and to a noise where the game added the
-/// [`NoisePlugin`](crate::noise::NoisePlugin) as well, which wakes it.
+/// alone, the latter unless [`SleeperSight`] shuts its eyes, and to a noise
+/// where the game added the [`NoisePlugin`](crate::noise::NoisePlugin) as
+/// well, which wakes it.
 ///
 /// Every [`Actor`] is given an empty [`ActiveStatuses`] and [`StatBlock`] the
 /// moment it is spawned, so a monster spawned without them still takes a
@@ -682,6 +798,7 @@ pub(crate) fn build(app: &mut App) {
         .add_message::<Heal>()
         .add_message::<DamageDealt>()
         .init_resource::<FellAsleep>()
+        .init_resource::<SleeperSight>()
         .add_systems(Turn, pass_held_turns.in_set(DecideSet::Sense))
         // After the noticing, which is stealth's and runs only if the
         // game added it; with no stealth there is nothing to be after.
@@ -1274,7 +1391,7 @@ mod tests {
     }
 
     /// Every engine noise silent, and a sleeper hearing as far as awake.
-    const QUIET: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100 };
+    const QUIET: NoiseRules = NoiseRules { step: 0, strike: 0, door: 0, landing: 0, door_muffle: Muffle::Steps(2), asleep_pct: 100, wake_pct: 100 };
 
     /// A sleeper at half of what it would hear awake hears a sound of six
     /// three cells off and wakes, and sleeps through it four cells off; an
@@ -1300,7 +1417,9 @@ mod tests {
 
     /// A sleeper four cells off that hears a sound with three steps of it
     /// left: one of six arrives with two and is not heard, one of eight
-    /// arrives with four and wakes it, and its next turn is its own.
+    /// arrives with four and wakes it, and its next turn is its own. At a
+    /// hundred percent it wakes to the first sound it hears, rolling
+    /// nothing, so it plays with no seed.
     #[test]
     fn a_noise_heard_wakes_a_sleeper_and_one_too_quiet_to_hear_does_not() {
         let mut room = bedroom(with_hearing);
@@ -1313,6 +1432,199 @@ mod tests {
         room.noise(8);
         assert!(!room.asleep(sleeper), "one it hears does");
         assert_eq!(asked.load(Ordering::Relaxed), 1, "in the player's pass, so the turn after is its own");
+    }
+
+    /// Hearing that wakes a sleeper on a quarter of the turns it hears
+    /// anything, rolled from the seed the test ground puts in.
+    fn waking_at_a_quarter(app: &mut App) {
+        app.add_plugins(NoisePlugin::new(NoiseRules { wake_pct: 25, ..QUIET }));
+    }
+
+    /// A sound of eight where the player stands, made in every pass while
+    /// it has a sleeper, and the turn of each pass with whether the sleeper
+    /// was asleep as it was made.
+    #[derive(Resource, Default)]
+    struct Din {
+        sleeper: Option<Entity>,
+        passes: Vec<(u32, bool)>,
+    }
+
+    fn din(mut din: ResMut<Din>, turns: Res<Turns>, sleepers: Sleepers, player: Query<&Position, With<Player>>, mut noise: MessageWriter<MakeNoise>) {
+        let (Some(sleeper), Ok(at)) = (din.sleeper, player.single()) else { return };
+        noise.write(MakeNoise { at: at.0, loudness: 8, sound: Sounds::STRIKE, maker: None });
+        let asleep = sleepers.asleep(sleeper);
+        din.passes.push((turns.turn_number(), asleep));
+    }
+
+    /// What a sleeper four cells off did over `turns` turns of a sound in
+    /// every pass, put back to sleep each time it woke: the turns it heard
+    /// the sound asleep in, how many of those held more than one such pass,
+    /// and how many times it woke. Checks as it goes that one sleeping on
+    /// keeps nothing of what it heard, so it never reads as on its way to
+    /// look while it sleeps.
+    fn din_for(room: &mut Bedroom, turns: usize) -> (std::collections::BTreeSet<u32>, usize, usize) {
+        room.app.init_resource::<Din>().add_systems(crate::plugin::Turn, din.in_set(crate::plugin::TurnSet::React));
+        room.app.init_resource::<Heard>().add_systems(PostUpdate, hear);
+        let (sleeper, _) = room.sleeper(4);
+        room.app.world_mut().entity_mut(sleeper).insert(Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 }));
+        pass(&mut room.app, room.player);
+        assert!(room.asleep(sleeper), "asleep before the din");
+        room.app.world_mut().resource_mut::<Din>().sleeper = Some(sleeper);
+        for _ in 0..turns {
+            pass(&mut room.app, room.player);
+            if room.asleep(sleeper) {
+                assert!(!room.app.world().get::<crate::noise::Heard>(sleeper).unwrap().is_alert(), "a sleeper that slept on forgot the sound");
+            } else {
+                room.app.world_mut().write_message(ApplyStatus { target: sleeper, status: room.asleep, turns: UNTIL_CURED, by: None, held_by: None });
+            }
+        }
+        let passes = &room.app.world().resource::<Din>().passes;
+        let asleep: std::collections::BTreeSet<u32> = passes.iter().filter(|(_, asleep)| *asleep).map(|(turn, _)| *turn).collect();
+        let crowded = asleep.iter().filter(|&&t| passes.iter().filter(|&&(turn, a)| turn == t && a).count() > 1).count();
+        let woke = room.app.world().resource::<Heard>().0.iter().filter(|e| matches!(e, StatusEvent::Cured { target, .. } if *target == sleeper)).count();
+        (asleep, crowded, woke)
+    }
+
+    /// How many draws the stream sleepers wake to sound by has made this
+    /// run, up to `most`: replayed from the run's seed until its next word
+    /// is the app's.
+    fn wake_draws(app: &App, most: usize) -> usize {
+        use crate::seed::Stream;
+        use rand::Rng;
+        let now = app.world().resource::<WakeRng>().0.clone().random::<u64>();
+        let mut fresh = WakeRng::for_run(crate::testing::TEST_SEED).0;
+        for drawn in 0..=most {
+            if fresh.clone().random::<u64>() == now {
+                return drawn;
+            }
+            fresh.random_range(0..100u32);
+        }
+        panic!("more than {most} draws");
+    }
+
+    /// At a quarter, a sleeper that hears a sound in every pass of a turn,
+    /// the player's and its own, rolls once that turn, not once a pass:
+    /// exactly as many draws as turns it heard anything in asleep.
+    #[test]
+    fn a_sleeper_hearing_a_sound_every_pass_of_a_turn_rolls_to_wake_once_that_turn() {
+        let mut room = bedroom(waking_at_a_quarter);
+        let (asleep, crowded, _) = din_for(&mut room, 20);
+        assert!(crowded > 0, "some turn held two passes it heard the sound asleep in: the test can fail");
+        assert_eq!(wake_draws(&room.app, 100), asleep.len(), "one draw a turn heard in, over {} turns", asleep.len());
+    }
+
+    /// At a quarter, over four hundred turns of a sound in every pass, a
+    /// sleeper put back to sleep each time it wakes wakes on about a
+    /// quarter of the turns it heard anything in.
+    #[test]
+    fn at_a_quarter_a_sleeper_wakes_on_about_a_quarter_of_the_turns_it_hears_anything_in() {
+        let mut room = bedroom(waking_at_a_quarter);
+        let (asleep, _, woke) = din_for(&mut room, 400);
+        assert!(asleep.len() >= 390, "it heard the sound asleep nearly every turn: {}", asleep.len());
+        let pct = woke * 100 / asleep.len();
+        assert!((15..=35).contains(&pct), "woke on {woke} of {} turns, {pct}%", asleep.len());
+    }
+
+    /// Waking to sound on a chance draws from the run's seed, which is
+    /// asked for when play begins.
+    #[test]
+    #[should_panic(expected = "a sleeper waking to a sound on a chance draws from")]
+    fn a_game_whose_sleepers_wake_to_sound_on_a_chance_and_has_no_seed_is_told_so_when_play_begins() {
+        play_without_a_seed(NoiseRules { wake_pct: 25, ..QUIET });
+    }
+
+    /// At nought or a hundred nothing is rolled, so nothing asks for a seed.
+    #[test]
+    fn a_game_whose_sleepers_wake_to_sound_at_once_or_never_plays_with_no_seed() {
+        play_without_a_seed(QUIET);
+        play_without_a_seed(NoiseRules { wake_pct: 0, ..QUIET });
+    }
+
+    /// Hearing by `rules` on ground with no seed, play begun.
+    fn play_without_a_seed(rules: NoiseRules) {
+        let mut app = headless_app();
+        app.add_plugins((crate::fov::FovPlugin, NoisePlugin::new(rules)));
+        let start = crate::testing::ground(&mut app);
+        app.world_mut().remove_resource::<crate::seed::Seed>();
+        app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap));
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+    }
+
+    /// The ways a sleeper might see what stands beside it.
+    #[derive(Debug, Clone, Copy)]
+    enum Eyes {
+        /// With no stealth, a foe within the reach on sight.
+        Bare,
+        /// Per observer, by a notice certain to pick out a hider.
+        PerObserver,
+        /// By range, at the player's own range, by a chance that never fails.
+        ByRange,
+    }
+
+    /// The by-range rule with a chance that never fails, so a sleeper whose
+    /// eyes are open notices the player beside it on its first turn.
+    const SURE: atglyph_rules::ai::awareness::by_range::RangeRules = atglyph_rules::ai::awareness::by_range::RangeRules {
+        base: 7,
+        shadow_divisor: 1,
+        dark_divisor: 2,
+        cover_divisor: 2,
+        still_divisor: 2,
+        attack_multiplier: 2,
+        floor: 2,
+        chance_pct: 100,
+        hold: 3,
+        memory: 6,
+    };
+
+    /// A sleeper a step east of the player, foes in full view of each
+    /// other, seeing by `eyes` while its eyes are as `sight` says.
+    fn beside(eyes: Eyes, sight: SleeperSight) -> (Bedroom, Entity) {
+        let mut room = bedroom(|app| {
+            app.insert_resource(sight);
+            match eyes {
+                Eyes::Bare => {}
+                Eyes::PerObserver => {
+                    app.add_plugins(StealthPlugin::per_observer());
+                }
+                Eyes::ByRange => {
+                    app.add_plugins(StealthPlugin::by_range(SURE));
+                }
+            }
+        });
+        let (sleeper, _) = room.sleeper(1);
+        if let Eyes::PerObserver = eyes {
+            room.app.world_mut().entity_mut(room.player).insert(Stealth::default());
+            room.app.world_mut().entity_mut(sleeper).insert(Notice(NoticeStats { certain: 10, chance_pct: 100, lit_bonus: 0, memory: 6 }));
+        }
+        (room, sleeper)
+    }
+
+    /// Eyes shut, a sleeper with a foe beside it in full view sleeps on
+    /// through two hundred turns knowing nothing of it, under every way of
+    /// seeing; eyes open, the same sleeper wakes, as it always has; and
+    /// eyes shut or not, a blow wakes it.
+    #[test]
+    fn with_its_eyes_shut_a_sleeper_neither_notices_nor_wakes_to_a_foe_beside_it_and_a_blow_still_wakes_it() {
+        for eyes in [Eyes::Bare, Eyes::PerObserver, Eyes::ByRange] {
+            let (mut room, sleeper) = beside(eyes, SleeperSight::Shut);
+            for _ in 0..200 {
+                pass(&mut room.app, room.player);
+            }
+            assert!(room.asleep(sleeper), "{eyes:?}: eyes shut, it slept on");
+            let aware = room.app.world().get::<Aware>(sleeper);
+            assert!(aware.is_none_or(|a| !a.knows(room.player)), "{eyes:?}: and knows nothing of the player");
+            room.strike(sleeper);
+            assert!(!room.asleep(sleeper), "{eyes:?}: until a blow woke it");
+
+            let (mut room, sleeper) = beside(eyes, SleeperSight::Stirs);
+            let woke = (0..200).any(|_| {
+                pass(&mut room.app, room.player);
+                !room.asleep(sleeper)
+            });
+            assert!(woke, "{eyes:?}: eyes open, it woke to the player beside it");
+        }
     }
 
     /// The blow that wakes a sleeper is still a blow on a sleeper: decided
