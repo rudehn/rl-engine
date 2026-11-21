@@ -128,11 +128,10 @@ const UNREACHED: i32 = i32::MAX;
 /// Eight-way, a diagonal only where both cells beside it carry sound, as
 /// a mover's corner rule is, and bounded by a limit, the most any listener
 /// could still hear it at, so a whisper floods a handful of cells. Under
-/// [`Muffle::Halves`] a way is priced by
-/// the doors it has passed as well as the steps it has taken, so the flood
-/// runs over a cell and the doors passed on the way to it, as many doors as
-/// can still leave a step within the limit; the cheapest of those is the
-/// cell's cost.
+/// [`Muffle::Halves`] a way is priced by the doors it has passed as well as
+/// the steps it has taken, so the flood runs over a cell and the doors
+/// passed on the way to it, as many doors as can still leave a step within
+/// the limit; the cheapest of those is the cell's cost.
 ///
 /// Its buffers are kept from one build to the next, so a flood allocates
 /// nothing once it has grown to the loudest sound in play.

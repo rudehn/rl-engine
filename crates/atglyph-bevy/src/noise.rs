@@ -223,7 +223,7 @@ pub struct NoiseHeard {
     /// [`Muffle::Halves`] it is what is left once each door on the way has
     /// halved it, by the way that leaves the most
     /// ([`SoundFlood::left_at`](hearing::SoundFlood::left_at)): 20 with 18
-    /// left at a door has 9 left beyond it and 8 a step on.
+    /// left at a door has 9 left in it and 8 a step on.
     pub left: i32,
 }
 

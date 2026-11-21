@@ -479,6 +479,10 @@ impl WakeChance<'_> {
 /// Only this turn's, cleared as the next begins: a handful of entities at
 /// most, so a list. Put back as a run ends, so a sleeper of the next run
 /// numbered as one of the last is not taken to have rolled.
+///
+/// Transient, not saved, as what a listener has heard is not: a game loaded
+/// part way through a turn starts that turn with no one rolled, so a sleeper
+/// that rolled before the save may roll once more in it after the load.
 #[derive(Resource, Debug, Default)]
 pub(crate) struct WakeRolls {
     turn: u32,
