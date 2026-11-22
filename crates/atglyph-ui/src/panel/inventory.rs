@@ -643,19 +643,19 @@ fn letters(rows: usize) -> Option<String> {
 /// take off, drop or throw a worn thing that will not come off. Short
 /// enough for a narrow frame: the direction keys walk the rows on every
 /// screen and need no saying here.
-fn hints(view: &InventoryView, menu: &InventoryMenu, binds: &InventoryKeys, confirm: String, close: String) -> String {
+fn hints(view: &InventoryView, menu: &InventoryMenu, binds: &InventoryKeys, words: PackWords, confirm: String, close: String) -> String {
     let mut keys = Vec::new();
     if let Some(row) = view.row(menu.selected).filter(|_| menu.opened) {
         if row.worn() && !row.stuck {
-            keys.push(format!("{} take off", binds.wear.label()));
+            keys.push(format!("{} {}", binds.wear.label(), words.take_off));
         } else if !row.worn() && row.wearable() {
-            keys.push(format!("{} wear", binds.wear.label()));
+            keys.push(format!("{} {}", binds.wear.label(), words.wear));
         }
         if !row.stuck {
             keys.push(format!("{} drop", binds.drop.label()));
         }
         if row.usable() {
-            keys.push(format!("{confirm} use"));
+            keys.push(format!("{confirm} {}", row.use_word));
         }
         if row.throw_range.is_some() && !row.stuck {
             keys.push(format!("{} throw", binds.throw.label()));
@@ -1107,6 +1107,8 @@ pub(crate) struct BagScreen<'w> {
     keys: ControlInput<'w>,
     modals: Res<'w, Modals>,
     palette: Res<'w, Palette>,
+    /// What the game calls wearing; the engine's own words when it sets none.
+    words: Option<Res<'w, PackWords>>,
 }
 
 /// Paints the bag while its modal is open: the rows, a rule, and the row
@@ -1115,7 +1117,8 @@ pub(crate) struct BagScreen<'w> {
 /// Rows past the list's room are counted on the frame above it and the
 /// rule below, since a bag cut short without a word reads as a short bag.
 pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<InventoryMenu>, screen: BagScreen, mut top: Local<usize>) {
-    let BagScreen { layout, view, binds, keys, modals, palette } = &screen;
+    let BagScreen { layout, view, binds, keys, modals, palette, words } = &screen;
+    let words = words.as_deref().copied().unwrap_or_default();
     if !modals.is_open(inventory_modal(modals)) {
         return;
     }
@@ -1137,7 +1140,7 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
         }
         None => {
             menu.selected = menu.selected.min(view.rows.len().saturating_sub(1));
-            (layout.title.clone(), view.rows.iter().collect(), menu.selected, hints(view, &menu, binds, confirm, close))
+            (layout.title.clone(), view.rows.iter().collect(), menu.selected, hints(view, &menu, binds, words, confirm, close))
         }
     };
     clear(&mut terminal, rect, palette);
@@ -2910,5 +2913,39 @@ mod tests {
 
         stage.press(KeyCode::KeyI);
         assert!(detail(&stage).iter().any(|l| l == "ready in 1 turn"), "{:?}", detail(&stage));
+    }
+
+    /// An item with a word for its use is offered under that word, and one
+    /// with none under `use`, since the engine cannot know what drinking is.
+    #[test]
+    fn the_footer_offers_a_use_under_the_word_the_item_names_and_use_without_one() {
+        let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
+        let player = stage.player;
+        let flask = stage.app.world_mut().spawn((Item, Name::new("flask"), triggers.clone(), atglyph_bevy::UseWord("drink"))).id();
+        let salve = stage.app.world_mut().spawn((Item, Name::new("salve"), triggers)).id();
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![flask, salve] });
+        stage.tick();
+
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        assert!(stage.row(13).contains("enter drink") && !stage.row(13).contains("enter use"), "{:?}", stage.row(13));
+        stage.press(KeyCode::Escape);
+        stage.press(KeyCode::KeyB);
+        assert!(stage.row(13).contains("enter use"), "{:?}", stage.row(13));
+    }
+
+    /// A game says what wearing is called, and the footer reads it for both
+    /// the thing to put on and the thing worn.
+    #[test]
+    fn the_footer_offers_wearing_and_taking_off_under_the_games_words() {
+        let (mut stage, _, _, _) = staged();
+        stage.app.insert_resource(atglyph_bevy::PackWords { wear: "equip", take_off: "unequip" });
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
+        assert!(stage.row(13).contains("e unequip \u{2022} d drop"), "the worn blade: {:?}", stage.row(13));
+        stage.press(KeyCode::Escape);
+        stage.press(KeyCode::ArrowDown);
+        stage.press(KeyCode::Enter);
+        assert!(stage.row(13).contains("e equip \u{2022} d drop"), "the hat: {:?}", stage.row(13));
     }
 }

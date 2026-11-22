@@ -97,6 +97,9 @@ pub struct ItemRow {
     /// Whether it has a `use` trigger at all, which is not the same as
     /// having something to say about it.
     pub uses_something: bool,
+    /// What using it is called, its [`UseWord`], or
+    /// `use` for a thing that names none.
+    pub use_word: &'static str,
     /// How its use is pointed, for a thing used at somewhere rather than on
     /// whoever uses it: the bag asks for the targeting cursor for it rather
     /// than using it at once, and says how far it reaches.
@@ -501,6 +504,8 @@ pub(crate) struct ItemRows<'w, 's> {
     moments: Option<Res<'w, TriggerKinds>>,
     items: Query<'w, 's, (Looks, Arms, Does, Marks, Lends), With<Item>>,
     tags: Query<'w, 's, &'static Tagged>,
+    /// What using each thing is called.
+    words: Query<'w, 's, &'static atglyph_bevy::UseWord>,
     /// What each wearer will not put on.
     bans: Query<'w, 's, &'static atglyph_bevy::WearBans>,
     throws: atglyph_bevy::Throws<'w, 's>,
@@ -668,6 +673,7 @@ impl ItemRows<'_, '_> {
             entity: item,
             used,
             uses_something: triggers.is_some_and(|t| t.on(TriggerKinds::USE).next().is_some()),
+            use_word: self.words.get(item).map_or("use", |w| w.0),
             targeting: triggers.and_then(Triggers::targeting),
             asks,
             charges: consumable.filter(|c| c.max > 1).map(|c| (c.left, c.max)),

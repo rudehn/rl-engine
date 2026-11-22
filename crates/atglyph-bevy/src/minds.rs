@@ -2368,6 +2368,15 @@ mod tests {
     /// thrower's reach for `None`, and every thrower reaching `reach`, if
     /// throws reach at all.
     fn knife_scene(wits: Wits, range: Option<i32>, reach: Option<i32>) -> (App, Entity, Entity) {
+        let (app, player, knife, _) = knife_scene_with(wits, range, reach, false, &[]);
+        (app, player, knife)
+    }
+
+    /// As [`knife_scene`], the knife between them
+    /// [`LeftAlone`](crate::items::LeftAlone) when `alone`, and a knife more
+    /// lying `dx` steps from the player for each of `spare`, left alone where
+    /// it says so; the entities of those knives in the order given.
+    fn knife_scene_with(wits: Wits, range: Option<i32>, reach: Option<i32>, alone: bool, spare: &[(i32, bool)]) -> (App, Entity, Entity, Vec<Entity>) {
         use atglyph_rules::ai::tactics::{Scavenge, ThrowAtRange};
         let mut app = headless_app();
         app.add_plugins((crate::fov::FovPlugin, CombatPlugin, MindsPlugin, crate::items::ItemsPlugin, crate::throwing::ThrowingPlugin));
@@ -2390,6 +2399,19 @@ mod tests {
             app.world_mut().resource_mut::<crate::combat::CombatRules>().reach = Some(crate::combat::ThrowReach { base, stat: None });
         }
         let knife = app.world_mut().spawn((Item, Position(start.offset(5, 0)), Throwable::new(range, Some((sides.kind, DiceRoll::flat(4)))))).id();
+        if alone {
+            app.world_mut().entity_mut(knife).insert(crate::items::LeftAlone);
+        }
+        let spares: Vec<Entity> = spare
+            .iter()
+            .map(|(dx, alone)| {
+                let spare = app.world_mut().spawn((Item, Position(start.offset(*dx, 0)), Throwable::new(range, Some((sides.kind, DiceRoll::flat(4)))))).id();
+                if *alone {
+                    app.world_mut().entity_mut(spare).insert(crate::items::LeftAlone);
+                }
+                spare
+            })
+            .collect();
         app.world_mut().spawn((
             Actor,
             Blocks,
@@ -2408,7 +2430,23 @@ mod tests {
             }
             app.update();
         }
-        (app, player, knife)
+        (app, player, knife, spares)
+    }
+
+    /// A knife beside the scavenger that is left alone is passed over for
+    /// an ordinary one further off, and is where it lay at the end, never
+    /// taken up with it where they lie together.
+    #[test]
+    fn a_scavenger_passes_over_a_thing_left_alone_for_an_ordinary_one_further_off() {
+        // The knife a step off is left alone; one three steps off is not, and
+        // another left alone lies on its cell, which a pick-up there takes
+        // whole unless the scavenger is told what to leave.
+        let (app, player, near, spares) = knife_scene_with(Wits::SAPIENT, Some(6), None, true, &[(9, false), (9, true)]);
+        let start = app.world().get::<Position>(player).unwrap().0;
+        let [far, far_alone] = spares[..] else { unreachable!() };
+        assert_eq!(app.world().get::<Position>(near).map(|p| p.0), Some(start.offset(5, 0)), "the one beside it was left where it lay");
+        assert_eq!(app.world().get::<Position>(far_alone).map(|p| p.0), Some(start.offset(9, 0)), "and so was the one lying with the ordinary one");
+        assert!(app.world().get::<Position>(far).is_none(), "the ordinary one was fetched, and is carried now");
     }
 
     #[test]

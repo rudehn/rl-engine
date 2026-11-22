@@ -17,6 +17,11 @@
 //! ability: the aimed use is still the thing's own trigger. A thing that
 //! can be worn is used only while it is worn.
 //!
+//! A thing may name its use, [`UseWord`], and a game its wearing,
+//! [`PackWords`], so the pack and the log say `drink` and `equip` where the
+//! engine would say `use` and `wear`; [`LeftAlone`] keeps a thing out of
+//! every mind's hands.
+//!
 //! Two markers are the game's to put on and take off. [`Unknown`] keeps a
 //! thing's numbers and what it does off every panel and changes nothing it
 //! does; [`Stuck`] keeps a worn thing on, refusing whatever would take it
@@ -304,6 +309,43 @@ pub struct Unknown;
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct Stuck;
 
+/// The word for using a thing, `drink` for a flask and `read` for a scroll,
+/// said in the pack's footer and in the log: `You drink the flask.`,
+/// `The rat drinks the flask.`
+///
+/// The engine cannot know what using a thing is called, so a thing with no
+/// word is `use`. The word is the bare present-tense verb; the third person
+/// is made from it.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseWord(pub &'static str);
+
+/// What the pack's footer calls putting a thing on and taking it off.
+///
+/// The default is `wear` and `take off`, what the footer said before a game
+/// could choose; a game whose gear is equipped says `equip` and `unequip`.
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackWords {
+    /// Putting a thing on.
+    pub wear: &'static str,
+    /// Taking a worn thing off.
+    pub take_off: &'static str,
+}
+
+impl Default for PackWords {
+    fn default() -> Self {
+        Self { wear: "wear", take_off: "take off" }
+    }
+}
+
+/// A thing no mind goes for, picks up or throws.
+///
+/// Minds that scavenge walk past it, one that picks up what lies under it
+/// leaves it, and one that carries it never throws it. It is for what the
+/// game would rather the player found, a potion or a scroll, and changes
+/// nothing for the player or for what a mind may use of its own.
+#[derive(Component, Debug, Clone, Copy, Default)]
+pub struct LeftAlone;
+
 /// A worn thing's own clock: its `pulse` moment comes round every `every`
 /// hundredths of a step it is worn, with `progress` counted towards the
 /// next.
@@ -439,6 +481,8 @@ pub struct ItemWorld<'w, 's> {
     bystanders: Bystanders<'w, 's>,
     /// What will not come off while it is worn.
     stuck: Query<'w, 's, (), With<Stuck>>,
+    /// What no mind picks up.
+    left_alone: Query<'w, 's, (), With<LeftAlone>>,
     /// What a thing counts as, for whether a use may be made on it and
     /// whether it may be worn.
     tagged: Query<'w, 's, &'static Tagged>,
@@ -692,7 +736,15 @@ impl ItemWorld<'_, '_> {
         match ask {
             ItemAsk::PickUp => {
                 let here = self.map.current();
-                facts.here = self.ground.iter().filter(|(_, p, on)| p.0 == pos && on.map(|m| m.0).unwrap_or(MapId::ZERO) == here).map(|(e, _, _)| e).collect();
+                // A mind takes up what it is left for it to take, and the
+                // player everything.
+                let mind = !self.players.contains(actor);
+                facts.here = self
+                    .ground
+                    .iter()
+                    .filter(|(e, p, on)| p.0 == pos && on.map(|m| m.0).unwrap_or(MapId::ZERO) == here && !(mind && self.left_alone.contains(*e)))
+                    .map(|(e, _, _)| e)
+                    .collect();
             }
             ItemAsk::Drop(item) | ItemAsk::Unequip(item) => facts.carried = bag.contains(item),
             ItemAsk::PickUpItem(item) => facts.underfoot = self.lies_at(item, pos),
@@ -1285,6 +1337,8 @@ pub struct Belongings<'w, 's> {
     adds: Query<'w, 's, (), With<crate::combat::AddsOwnBlow>>,
     /// What will not come off, which no gain pushes off.
     stuck: Query<'w, 's, (), With<Stuck>>,
+    /// What no mind goes for or throws.
+    left_alone: Query<'w, 's, (), With<LeftAlone>>,
     /// What a carried thing does when used, how it is pointed and whether
     /// it asks for another thing, and what its use spends.
     uses: Query<'w, 's, &'static Triggers>,
@@ -1307,7 +1361,7 @@ impl Belongings<'_, '_> {
         if self.traders.contains(thinker) {
             return Vec::new();
         }
-        let spare = |item: &&Entity| worn.is_none_or(|w| !w.contains(**item));
+        let spare = |item: &&Entity| worn.is_none_or(|w| !w.contains(**item)) && !self.left_alone.contains(**item);
         bag.items
             .iter()
             .filter(spare)
@@ -1381,7 +1435,7 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
     let carried = if wits.has(atglyph_rules::Wits::USES) { belongings.carried(thinker) } else { Vec::new() };
     let mut items = Vec::new();
     if wits.has(atglyph_rules::Wits::PICKS_UP) || wits.has(atglyph_rules::Wits::EQUIPS) {
-        for (item, pos, on, wearable, score) in belongings.lying.iter() {
+        for (item, pos, on, wearable, score) in belongings.lying.iter().filter(|(item, ..)| !belongings.left_alone.contains(*item)) {
             let underfoot = pos.0 == thinking.at() && on.map(|m| m.0).unwrap_or(MapId::ZERO) == sight.current_map();
             if !underfoot && !sight.perceives(&thinking, pos.0, on) {
                 continue;
@@ -1417,6 +1471,7 @@ impl Plugin for ItemsPlugin {
         use crate::app::EngineApp;
         use crate::plugin::{CleanupSet, ResolveSet, Turn, TurnSet};
         app.init_resource::<ItemRules>()
+            .init_resource::<PackWords>()
             .add_message::<ItemEvent>()
             // Read to let the dead drop what they carried. A game without
             // combat has no deaths, and the reader reads nothing.

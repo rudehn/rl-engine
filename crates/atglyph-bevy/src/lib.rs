@@ -129,9 +129,9 @@ pub use fov::FovPlugin;
 pub use gas::{Breathed, GasPlugin, Gases, Release, Vents};
 pub use hotbar::{Hotbar, HotbarLoaded};
 pub use items::{
-    Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LitWhenWorn, OwnBlowScore, PickUp,
-    PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, WearBan, WearBans, Wearable, WornStatuses, WornTimer, banned,
-    may_use, may_use_on,
+    Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LeftAlone, LitWhenWorn, OwnBlowScore,
+    PackWords, PickUp, PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, UseWord, WearBan, WearBans, Wearable,
+    WornStatuses, WornTimer, banned, may_use, may_use_on,
 };
 pub use knowledge::{Knowledge, KnowledgeSave, Recalled};
 pub use lighting::{
@@ -211,9 +211,9 @@ pub mod prelude {
     pub use crate::gas::{Breathed, GasPlugin, Gases, Release, Vents};
 
     pub use crate::items::{
-        Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LitWhenWorn, OwnBlowScore, PickUp,
-        PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, WearBan, WearBans, Wearable, WornStatuses, WornTimer,
-        banned,
+        Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LeftAlone, LitWhenWorn,
+        OwnBlowScore, PackWords, PickUp, PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, UseWord, WearBan, WearBans,
+        Wearable, WornStatuses, WornTimer, banned,
     };
 
     pub use crate::knowledge::Knowledge;

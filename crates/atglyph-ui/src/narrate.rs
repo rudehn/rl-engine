@@ -337,6 +337,10 @@ pub struct Said {
     pub whom: Option<Entity>,
     /// With what, if anything: `{what}`, named as the thing is named.
     pub what: Option<Entity>,
+    /// What using `what` is called, for `{use}` and `{uses}`: its
+    /// [`UseWord`], read when the row was made since
+    /// a thing used up is gone by the time it is said; `use` for none.
+    pub use_word: Option<&'static str>,
     /// What `who` did it with, when a line names that as well as `what`:
     /// `{whose with}`, the thing thrown in a block's line, where `what` is
     /// the shield it was caught on.
@@ -424,6 +428,7 @@ impl Said {
             who: None,
             whom: None,
             what: None,
+            use_word: None,
             with: None,
             named: String::new(),
             called: [None, None],
@@ -699,6 +704,8 @@ pub(crate) struct Witness<'w, 's> {
     /// What a thing does at its moments, to tell a use the engine landed
     /// from one the game answers itself.
     does: Query<'w, 's, &'static atglyph_bevy::Triggers>,
+    /// What using a thing is called.
+    use_words: Query<'w, 's, &'static atglyph_bevy::UseWord>,
     /// What things are called while the pass is still running.
     names: Query<'w, 's, (Option<&'static Name>, Option<&'static Stack>, Has<MassNoun>)>,
     /// Who stands with whom, for a death on the player's side; absent in
@@ -1064,6 +1071,7 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
         };
         let mut said = say(phrase, Some(actor), None);
         said.what = Some(item);
+        said.use_word = witness.use_words.get(item).ok().map(|w| w.0);
         rows.push(said);
     }
     // A miss is said where a hit would have been, ahead of the damage the
@@ -1376,7 +1384,9 @@ type Entry = Option<(String, ToneId)>;
 /// said by it alone, `the Widow's Fang`, and a thing with no name is
 /// `something`; `{with}` is the same thing said as `{what}` is, `a knife`;
 /// `{What}`, `{Your what}`, `{Whose what}`, `{With}` and `{Whose with}` are
-/// capitalised; `{n}` the amount;
+/// capitalised; `{n}` the amount; `{use}` and `{uses}` what using `{what}`
+/// is called, a [`UseWord`] such as `drink` and
+/// `drinks`, and `use` and `uses` for a thing that names none;
 /// `{named}` the registry's name for the status, kind or ability; and
 /// `{detail}` whatever more there is to say. A name other than the player's
 /// is coloured as the thing is drawn, an owner's name and the thing it
@@ -1483,8 +1493,8 @@ impl Default for Phrasebook {
             (Throws, "{Who} throws {what}.", Tones::NOTICE),
             (YouLaunch, "You shoot {what}.", Tones::TEXT),
             (Launches, "{Who} shoots {what}.", Tones::NOTICE),
-            (YouUseThing, "You use {what}.", Tones::TEXT),
-            (UsesThing, "{Who} uses {what}.", Tones::NOTICE),
+            (YouUseThing, "You {use} {what}.", Tones::TEXT),
+            (UsesThing, "{Who} {uses} {what}.", Tones::NOTICE),
             (YouOpen, "You open the door.", Tones::MUTED),
             (YouClose, "You close the door.", Tones::MUTED),
             (OpensDoor, "{Who} opens a door.", Tones::NOTICE),
@@ -1672,6 +1682,8 @@ pub(crate) fn render(template: &str, said: &Said, names: &Names<'_, '_>, speak_u
             "your what" => Some(one(names.thing(said.what, &said.called_thing, Called::yours))),
             // The bare name, one of it, for a game's words that bring their
             // own article: `The {item} chafes.`
+            "use" => Some(one(Named { text: said.use_word.unwrap_or("use").to_string(), color: None })),
+            "uses" => Some(one(Named { text: atglyph_core::noun::third_person(said.use_word.unwrap_or("use")), color: None })),
             "item" => Some(one(names.thing(said.what, &said.called_thing, |called| called.name.clone()))),
             "whose what" => Some(names.owned(said.whom, whom_unseen, &said.called[1], said.what, &said.called_thing)),
             "whose with" => Some(names.owned(said.who, !(said.who_seen || speak_unseen), &said.called[0], said.with, &said.called_with)),
@@ -2197,6 +2209,26 @@ mod tests {
         stage.tick();
         assert_eq!(spoken(&stage, &["You use"]), ["You use a stim.", "You use a ration."]);
         assert!(stage.app.world().get_entity(last).is_err(), "the last stim is gone");
+    }
+
+    /// A thing names its use, and the log says it in that word, in the third
+    /// person for someone else; with no word it is `use`, as it always was.
+    #[test]
+    fn a_use_is_said_in_the_word_the_item_names_and_use_without_one() {
+        let (mut stage, triggers) = with_things(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "1"))])]"#);
+        let player = stage.player;
+        let rat = stage.actor("rat", 'r', 2, 0);
+        let flask = stage.app.world_mut().spawn((Item, Name::new("flask"), triggers.clone(), atglyph_bevy::UseWord("drink"))).id();
+        let other = stage.app.world_mut().spawn((Item, Name::new("flask"), triggers.clone(), atglyph_bevy::UseWord("drink"))).id();
+        let plain = stage.app.world_mut().spawn((Item, Name::new("stim"), triggers)).id();
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![flask, plain] });
+        stage.app.world_mut().entity_mut(rat).insert(Inventory { items: vec![other] });
+        stage.tick();
+        stage.app.world_mut().write_message(ItemEvent::Used { actor: player, item: flask });
+        stage.app.world_mut().write_message(ItemEvent::Used { actor: rat, item: other });
+        stage.app.world_mut().write_message(ItemEvent::Used { actor: player, item: plain });
+        stage.tick();
+        assert_eq!(spoken(&stage, &["You ", "The rat"]), ["You drink a flask.", "The rat drinks a flask.", "You use a stim."]);
     }
 
     /// The last of a thing, used up, is named in the log in its own colour,

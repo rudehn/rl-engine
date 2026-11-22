@@ -98,6 +98,32 @@ pub fn plural(name: &str) -> String {
     format!("{owner}{before}{}{tail}", plural_word(word))
 }
 
+/// `verb` said of one other than you: `drink` to `drinks`, `quaff` to
+/// `quaffs`, `wash` to `washes`, `carry` to `carries`, `go` to `goes`.
+///
+/// Only its first word is said so, since a phrasal verb is `takes off`,
+/// not `take offs`. Regular verbs and the few that end in a sibilant or `o`
+/// are covered, which is every verb a thing's use is called.
+///
+/// ```
+/// use atglyph_core::noun::third_person;
+/// assert_eq!(third_person("drink"), "drinks");
+/// assert_eq!(third_person("pass"), "passes");
+/// assert_eq!(third_person("carry"), "carries");
+/// assert_eq!(third_person("play"), "plays");
+/// assert_eq!(third_person("take off"), "takes off");
+/// ```
+pub fn third_person(verb: &str) -> String {
+    let (word, rest) = verb.split_once(' ').map_or((verb, ""), |(word, rest)| (word, rest));
+    let said = match word.as_bytes() {
+        [.., b's' | b'x' | b'z' | b'o'] => format!("{word}es"),
+        [.., b'c', b'h'] | [.., b's', b'h'] => format!("{word}es"),
+        [.., c, b'y'] if !b"aeiou".contains(c) => format!("{}ies", &word[..word.len() - 1]),
+        _ => format!("{word}s"),
+    };
+    if rest.is_empty() { said } else { format!("{said} {rest}") }
+}
+
 /// A proper name split after its last possessive, the owner with its
 /// space and what is owned: `Queen of Thorns's ` and `Crown`. Anything
 /// else is all owned.
