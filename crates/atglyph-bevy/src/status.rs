@@ -440,9 +440,16 @@ pub(crate) fn wake_on_noise(
         if statuses.sleeping(&registries.statuses).is_none() {
             continue;
         }
-        if chance.wakes(h.listener) {
-            wake(h.listener, &mut statuses.0, &mut stats.0, &registries, &mut events);
-        } else if let Some(mut memory) = memory {
+        // A sleep too deep for sound draws no roll, so a deep sleeper
+        // changes nobody else's.
+        if statuses.sleeping_lightly(&registries.statuses) && chance.wakes(h.listener) {
+            for status in statuses.rouse(&registries.statuses, &mut stats.0) {
+                events.write(StatusEvent::Cured { target: h.listener, status });
+            }
+        }
+        if statuses.sleeping(&registries.statuses).is_some()
+            && let Some(mut memory) = memory
+        {
             memory.0 = atglyph_rules::ai::awareness::Awareness::Unaware;
         }
     }
@@ -1300,6 +1307,8 @@ mod tests {
         snared: StatusId,
         /// A sleep that bites every turn it lasts.
         drowsing: StatusId,
+        /// A sleep no sound wakes.
+        deep: StatusId,
         kind: atglyph_rules::damage::DamageKindId,
     }
 
@@ -1310,9 +1319,14 @@ mod tests {
         let start = crate::testing::ground(&mut app);
         let sides = crate::testing::two_sides(&mut app);
         app.world_mut().resource_mut::<CombatRules>().unaware = Some(300);
-        let defs = vec![StatusDef::new("asleep").sleeps(), StatusDef::new("snared").skips_turns(), StatusDef::new("drowsing").sleeps().ticks(sides.kind, 1)];
+        let defs = vec![
+            StatusDef::new("asleep").sleeps(),
+            StatusDef::new("snared").skips_turns(),
+            StatusDef::new("drowsing").sleeps().ticks(sides.kind, 1),
+            StatusDef::new("deep").sleeps().deep(),
+        ];
         let statuses = Registry::from_defs(defs).unwrap();
-        let (asleep, snared, drowsing) = (statuses.expect("asleep"), statuses.expect("snared"), statuses.expect("drowsing"));
+        let (asleep, snared, drowsing, deep) = (statuses.expect("asleep"), statuses.expect("snared"), statuses.expect("drowsing"), statuses.expect("deep"));
         app.world_mut().resource_mut::<Registries>().statuses = statuses;
         app.init_resource::<Spent>().add_systems(crate::plugin::Turn, record_spent.in_set(crate::plugin::TurnSet::Record));
         let blow = MeleeAttack::new(sides.kind, DiceRoll::flat(2));
@@ -1320,7 +1334,7 @@ mod tests {
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
         app.update();
-        Bedroom { app, start, player, theirs: sides.theirs, asleep, snared, drowsing, kind: sides.kind }
+        Bedroom { app, start, player, theirs: sides.theirs, asleep, snared, drowsing, deep, kind: sides.kind }
     }
 
     impl Bedroom {
@@ -1328,12 +1342,23 @@ mod tests {
         /// is asked, put to sleep until something wakes it; and the count
         /// of the askings. Asleep from the next pass on.
         fn sleeper(&mut self, dx: i32) -> (Entity, Arc<AtomicU32>) {
+            self.sleeper_under(dx, &[self.asleep])
+        }
+
+        /// As [`sleeper`](Self::sleeper), asleep under each of `statuses`.
+        fn sleeper_under(&mut self, dx: i32, statuses: &[StatusId]) -> (Entity, Arc<AtomicU32>) {
             let asked = Arc::new(AtomicU32::new(0));
             let brain = Arc::new(Brain::new().then(Stand(asked.clone())));
             let at = Position(self.start.offset(dx, 0));
             let sleeper = self.app.world_mut().spawn((Actor, Blocks, at, Health::full(20), Perception(6), Faction(self.theirs), Mind(brain))).id();
-            self.app.world_mut().write_message(ApplyStatus { target: sleeper, status: self.asleep, turns: UNTIL_CURED, by: None, held_by: None });
+            for status in statuses {
+                self.app.world_mut().write_message(ApplyStatus { target: sleeper, status: *status, turns: UNTIL_CURED, by: None, held_by: None });
+            }
             (sleeper, asked)
+        }
+
+        fn has(&self, who: Entity, status: StatusId) -> bool {
+            self.app.world().get::<ActiveStatuses>(who).unwrap().has(status)
         }
 
         fn asleep(&self, who: Entity) -> bool {
@@ -1535,6 +1560,66 @@ mod tests {
     #[should_panic(expected = "a sleeper waking to a sound on a chance draws from")]
     fn a_game_whose_sleepers_wake_to_sound_on_a_chance_and_has_no_seed_is_told_so_when_play_begins() {
         play_without_a_seed(NoiseRules { wake_pct: 25, ..QUIET });
+    }
+
+    /// A sleeper in a sleep too deep for sound, hearing a sound in every
+    /// turn of two hundred at a quarter, stays asleep and draws nothing from
+    /// the wake stream, so adding it changes no other sleeper's rolls; one
+    /// that sleeps on has forgotten what it heard.
+    #[test]
+    fn a_deep_sleeper_hearing_a_sound_every_turn_sleeps_on_and_draws_nothing_from_the_wake_stream() {
+        let mut room = bedroom(waking_at_a_quarter);
+        let (sleeper, _) = room.sleeper_under(4, &[room.deep]);
+        room.app.world_mut().entity_mut(sleeper).insert(Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 }));
+        pass(&mut room.app, room.player);
+        for _ in 0..200 {
+            room.noise(8);
+            assert!(room.has(sleeper, room.deep), "no sound wakes it");
+            assert!(!room.app.world().get::<crate::noise::Heard>(sleeper).unwrap().is_alert(), "and it keeps nothing of what it heard");
+        }
+        assert_eq!(wake_draws(&room.app, 10), 0, "it rolled nothing");
+    }
+
+    /// A blow wakes a deep sleeper, and its turns running out ends it.
+    #[test]
+    fn a_blow_wakes_a_deep_sleeper_and_its_turns_running_out_end_it() {
+        let mut room = bedroom(|app| {
+            with_hearing(app);
+            app.insert_resource(SleeperSight::Shut);
+        });
+        let (sleeper, _) = room.sleeper_under(1, &[room.deep]);
+        pass(&mut room.app, room.player);
+        assert!(room.has(sleeper, room.deep));
+        room.strike(sleeper);
+        assert!(!room.has(sleeper, room.deep), "a blow woke it");
+
+        let (brief, _) = room.sleeper_under(4, &[]);
+        room.app.world_mut().write_message(ApplyStatus { target: brief, status: room.deep, turns: 3, by: None, held_by: None });
+        pass(&mut room.app, room.player);
+        assert!(room.has(brief, room.deep));
+        for _ in 0..4 {
+            pass(&mut room.app, room.player);
+        }
+        assert!(!room.has(brief, room.deep), "it wore off");
+    }
+
+    /// A sound that wakes a holder of both ends the ordinary sleep and
+    /// leaves the deep one; a blow ends both.
+    #[test]
+    fn a_sound_cures_the_ordinary_sleep_of_a_holder_of_both_and_a_blow_cures_both() {
+        let mut room = bedroom(|app| {
+            with_hearing(app);
+            app.insert_resource(SleeperSight::Shut);
+        });
+        let (sleeper, _) = room.sleeper_under(1, &[room.asleep, room.deep]);
+        room.app.world_mut().entity_mut(sleeper).insert(Hearing(HearingStats { threshold: 0, memory: 3, reach_pct: 100 }));
+        pass(&mut room.app, room.player);
+        assert!(room.has(sleeper, room.asleep) && room.has(sleeper, room.deep));
+        room.noise(8);
+        assert!(!room.has(sleeper, room.asleep), "the sound cured the ordinary sleep");
+        assert!(room.has(sleeper, room.deep), "and left the deep one");
+        room.strike(sleeper);
+        assert!(!room.has(sleeper, room.deep), "a blow cured it");
     }
 
     /// At nought or a hundred nothing is rolled, so nothing asks for a seed.

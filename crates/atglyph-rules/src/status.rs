@@ -125,6 +125,13 @@ pub struct StatusDef {
     /// a sleeper is the engine's, so every game's sleepers wake alike;
     /// who is put to sleep, and for how long, is the game's.
     pub sleeps: bool,
+    /// Whether the sleep is too deep for a noise to wake: a holder hears
+    /// sounds as a sleeper does and none rolls to wake it, though harm
+    /// still wakes it and it wears off as any status does. Meaningful only
+    /// on a status that [`sleeps`](Self::sleeps); [`load`] refuses it on one
+    /// that does not. A holder of both a deep sleep and an ordinary one
+    /// is woken from the ordinary one only by a noise.
+    pub deep: bool,
     /// The most instances held at once, read only under
     /// [`Stacking::Stack`]: at the cap a new one is refused, so a stat a
     /// stacking curse lowers stops falling. `None` stacks without limit.
@@ -169,6 +176,7 @@ impl StatusDef {
             boon: false,
             skips_turns: false,
             sleeps: false,
+            deep: false,
             max: None,
             resists: Resistances::new(),
             side: None,
@@ -241,6 +249,13 @@ impl StatusDef {
         self
     }
 
+    /// Makes its sleep too deep for a noise to wake, for a status that
+    /// [`sleeps`](Self::sleeps).
+    pub fn deep(mut self) -> Self {
+        self.deep = true;
+        self
+    }
+
     /// Caps how many instances may be held at once, for a status that
     /// [`Stacking::Stack`]s.
     pub fn at_most(mut self, instances: u32) -> Self {
@@ -307,6 +322,8 @@ struct Authored {
     #[serde(default)]
     sleeps: bool,
     #[serde(default)]
+    deep: bool,
+    #[serde(default)]
     max: Option<u32>,
     #[serde(default)]
     resists: Vec<(String, i32)>,
@@ -355,6 +372,9 @@ impl Named for Authored {
 /// - `sleeps`: `true` for sleep, a status that holds its holder until a
 ///   noise, harm or a foe close by wakes it and ends it; `false`, the
 ///   default, otherwise. It holds whether or not `holds` is written.
+/// - `deep`: `true` for a sleep no noise wakes, which draws no roll to
+///   wake; harm still wakes it. Only on a status that `sleeps`; refused
+///   on one that does not. `false`, the default, otherwise.
 /// - `max`: the most instances held at once, at least 1, for a status
 ///   whose `stacking` is `Stack` and only there; a further one is refused.
 ///   Absent, it stacks without limit.
@@ -424,6 +444,9 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, Conten
             }
             _ => {}
         }
+        if a.deep && !a.sleeps {
+            errors.push(format!("{}: `deep` is a sleep no noise wakes, and only a status that `sleeps` has one", a.name));
+        }
         if let Some(pct) = a.stumbles.filter(|pct| !(1..=100).contains(pct)) {
             errors.push(format!("{}: `stumbles` of {pct} is not a percent of steps; it runs from 1 to 100", a.name));
         }
@@ -455,6 +478,7 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, Conten
             boon: a.boon,
             skips_turns: a.holds,
             sleeps: a.sleeps,
+            deep: a.deep,
             max: a.max,
             resists,
             side,
@@ -648,6 +672,15 @@ impl Statuses {
         self.active.iter().map(|s| s.id).find(|id| defs.get(*id).sleeps)
     }
 
+    /// Whether any active status sleeps and is not [`deep`](StatusDef::deep):
+    /// whether a noise may wake the actor.
+    pub fn sleeping_lightly(&self, defs: &Registry<StatusDef>) -> bool {
+        self.active.iter().any(|s| {
+            let def = defs.get(s.id);
+            def.sleeps && !def.deep
+        })
+    }
+
     /// What every active status makes the actor resist, instance by
     /// instance, so two stacks of a status that resists a tenth resist a
     /// fifth.
@@ -685,6 +718,22 @@ impl Statuses {
             self.cure(*id, stats);
         }
         sleeping
+    }
+
+    /// Wakes the actor from the sleeps a noise may end: as [`wake`](Self::wake),
+    /// but a [`deep`](StatusDef::deep) sleep stays.
+    pub fn rouse(&mut self, defs: &Registry<StatusDef>, stats: &mut Stats) -> Vec<StatusId> {
+        let mut light: Vec<StatusId> = Vec::new();
+        for s in &self.active {
+            let def = defs.get(s.id);
+            if def.sleeps && !def.deep && !light.contains(&s.id) {
+                light.push(s.id);
+            }
+        }
+        for id in &light {
+            self.cure(*id, stats);
+        }
+        light
     }
 
     /// Advances one turn: collects the damage each status deals, then
@@ -1147,6 +1196,32 @@ mod tests {
         assert!(loaded.get(loaded.expect("asleep")).sleeps);
         assert!(!loaded.get(loaded.expect("snared")).sleeps);
         assert!(StatusDef::new("asleep").sleeps().sleeps);
+    }
+
+    #[test]
+    fn a_deep_sleep_is_written_deep_and_only_on_a_status_that_sleeps() {
+        let names = Names::new();
+        let loaded = load(r#"[(name: "under", sleeps: true, deep: true), (name: "light", sleeps: true)]"#, &names).expect("it loads");
+        assert!(loaded.get(loaded.expect("under")).deep);
+        assert!(!loaded.get(loaded.expect("light")).deep);
+        assert!(StatusDef::new("under").sleeps().deep().deep);
+        let err = load(r#"[(name: "stiff", holds: true, deep: true)]"#, &names).unwrap_err().to_string();
+        assert!(err.contains("stiff") && err.contains("deep"), "{err}");
+    }
+
+    #[test]
+    fn rousing_cures_the_ordinary_sleeps_and_leaves_a_deep_one() {
+        let (mut stats, mut statuses) = (Stats::new(), Statuses::new());
+        let defs = Registry::from_defs(vec![StatusDef::new("asleep").sleeps(), StatusDef::new("under").sleeps().deep()]).unwrap();
+        let (asleep, under) = (defs.expect("asleep"), defs.expect("under"));
+        statuses.apply(under, UNTIL_CURED, None, &defs, &mut stats);
+        assert!(!statuses.sleeping_lightly(&defs), "only a deep sleep is no light one");
+        assert!(statuses.rouse(&defs, &mut stats).is_empty());
+        statuses.apply(asleep, UNTIL_CURED, None, &defs, &mut stats);
+        assert!(statuses.sleeping_lightly(&defs));
+        assert_eq!(statuses.rouse(&defs, &mut stats), vec![asleep]);
+        assert_eq!(statuses.sleeping(&defs), Some(under), "still asleep under the deep one");
+        assert_eq!(statuses.wake(&defs, &mut stats), vec![under], "harm wakes it");
     }
 
     /// Sleeping is holding that something can end early, so a status that
