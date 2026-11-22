@@ -1178,7 +1178,7 @@ mod tests {
         use atglyph_bevy::registries::Registries;
         use atglyph_bevy::turn::{Intent, Wait};
         use atglyph_rules::gas::GasDef;
-        let drawn = |darkens: Option<u8>| {
+        let drawn = |darkens: Option<(u8, u8)>| {
             let mut app = atglyph_bevy::testing::headless_app();
             app.add_plugins((FovPlugin, LightingPlugin, GasPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
             app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
@@ -1193,7 +1193,9 @@ mod tests {
             look.set(tiles.expect("floor"), Cell::new('.', Color::srgb(0.5, 0.5, 0.5)).on(Color::srgb(0.4, 0.4, 0.4)));
             app.insert_resource(look);
             let mut def = GasDef::new("cloud").spread(0).fade(0).veils_at(1);
-            def.darkens = darkens;
+            if let Some((pct, full_at)) = darkens {
+                def = def.darkens(pct, full_at);
+            }
             let gases = atglyph_rules::Registry::from_defs(vec![def]).expect("the gas");
             let gas = gases.expect("cloud");
             app.insert_resource(Registries { gases, ..Default::default() });
@@ -1213,7 +1215,7 @@ mod tests {
             }
             (bare, drawn_at(&app, beside))
         };
-        let ((bare, plain), (_, shrouded)) = (drawn(None), drawn(Some(100)));
+        let ((bare, plain), (_, shrouded)) = (drawn(None), drawn(Some((100, 255))));
         assert_ne!(plain.bg, bare.bg, "the plain cloud is drawn on the ground it fills");
         let brightness = |c: Color| {
             let l = c.to_linear();

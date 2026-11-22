@@ -41,14 +41,27 @@ pub struct GasDef {
     pub fade: u8,
     /// The concentration at or above which it hides what is behind it.
     pub veils_at: Option<u8>,
-    /// The percent of the light in its cell it takes at full concentration,
-    /// and in proportion to its concentration below that: a darkness that
-    /// spreads and fades as a gas does.
-    pub darkens: Option<u8>,
+    /// How much of the light in its cell it takes: a darkness that spreads
+    /// and fades as a gas does.
+    pub darkens: Option<Darkens>,
     /// Whether fire catches in it, burning it away.
     pub burns: bool,
     /// What breathing enough of it does.
     pub inflicts: Option<Breath>,
+}
+
+/// How a gas takes the light from the cells it fills.
+///
+/// Whole from `full_at` up and in proportion below it, rather than in
+/// proportion all the way to a full cell, since a cloud that spreads is thin
+/// for most of its life: a share that needed a full cell would be gone from
+/// all but the heart of a cloud a turn after it was let go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Darkens {
+    /// The percent of the light it takes at `full_at` and above, 0 to 100.
+    pub pct: u8,
+    /// The concentration from which it takes all of `pct`, at least 1.
+    pub full_at: u8,
 }
 
 /// A status for whoever breathes a gas at or above a concentration.
@@ -98,10 +111,10 @@ impl GasDef {
         self
     }
 
-    /// Builder: at full concentration it takes `pct` percent of the light in
-    /// its cell, and in proportion to its concentration below that.
-    pub fn darkens(mut self, pct: u8) -> Self {
-        self.darkens = Some(pct);
+    /// Builder: it takes `pct` percent of the light in its cell at a
+    /// concentration of `full_at` or more, and in proportion below that.
+    pub fn darkens(mut self, pct: u8, full_at: u8) -> Self {
+        self.darkens = Some(Darkens { pct, full_at });
         self
     }
 
@@ -126,10 +139,17 @@ impl GasDef {
     /// The share of the light in its cell `concentration` of it takes, out of
     /// 255, the unit a darkness is measured in, so a gas and a
     /// [`Glow::darkness`](atglyph_grid::Glow::darkness) blend as two darknesses
-    /// do. Nothing for a gas that does not darken, and never more than all of
-    /// it, whatever percent was written.
+    /// do: all of its percent from [`Darkens::full_at`] up, in proportion
+    /// below it, rounded down, so the thinnest gas may take nothing. Nothing
+    /// for a gas that does not darken, and never more than all of the light,
+    /// whatever percent was written. A `full_at` of 0, which a file is refused
+    /// for, reads as 1.
     pub fn shade(&self, concentration: u8) -> u8 {
-        self.darkens.map_or(0, |pct| (u32::from(concentration) * u32::from(pct.min(100)) / 100) as u8)
+        self.darkens.map_or(0, |d| {
+            let whole = 255 * u32::from(d.pct.min(100)) / 100;
+            let full_at = u32::from(d.full_at.max(1));
+            (whole * u32::from(concentration).min(full_at) / full_at) as u8
+        })
     }
 
     /// What breathing `concentration` of it inflicts, if that is enough to.
@@ -150,7 +170,7 @@ struct Authored {
     #[serde(default)]
     veils_at: Option<u8>,
     #[serde(default)]
-    darkens: Option<u8>,
+    darkens: Option<(u8, u8)>,
     #[serde(default)]
     burns: bool,
     #[serde(default)]
@@ -180,9 +200,12 @@ impl Named for Authored {
 /// - `fade`: percent lost from each cell a turn, and at least one unit; 10.
 /// - `veils_at`: the concentration, 1 to 255, at or above which it hides what
 ///   is behind it; hides nothing when left out.
-/// - `darkens`: the percent, 0 to 100, of the light in its cell it takes at
-///   full concentration, and in proportion below that; takes none when left
-///   out.
+/// - `darkens`: `(pct, full_at)`, the percent, 0 to 100, of the light in its
+///   cell it takes at a concentration of `full_at` or more, and in proportion
+///   below that, `full_at` being 1 to 255; `darkens: (90, 40)` in a file with
+///   `#![enable(implicit_some)]` and `darkens: Some((90, 40))` in one without;
+///   takes none when left out, and a `full_at` of 0 is refused by the gas's
+///   name.
 /// - `burns`: whether fire catches in it; false.
 /// - `inflicts`: `(at, status, turns)`, a status for whoever breathes `at` or
 ///   more, a turn at a time, for `turns`, a number or dice, `"1d3+1"`;
@@ -216,12 +239,15 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<GasDef>, ContentEr
                 None
             }
         });
+        if a.darkens.is_some_and(|(_, full_at)| full_at == 0) {
+            errors.push(format!("{}: `darkens` has a `full_at` of 0, and it must be full at a concentration of 1 or more", a.name));
+        }
         defs.push(GasDef {
             name: a.name.clone(),
             spread: a.spread.min(100),
             fade: a.fade.min(100),
             veils_at: a.veils_at,
-            darkens: a.darkens.map(|pct| pct.min(100)),
+            darkens: a.darkens.map(|(pct, full_at)| Darkens { pct: pct.min(100), full_at }),
             burns: a.burns,
             inflicts,
         });
@@ -420,24 +446,65 @@ mod tests {
         assert!(refused.contains("spreads"), "{refused}");
     }
 
-    /// A darkening gas takes a share of the light that grows with how thick
-    /// it is, up to its percent at full concentration and never past all of
-    /// it; a gas with no `darkens` takes nothing however thick.
+    /// Whole from `full_at` up and in proportion below it, whatever the two
+    /// numbers: nothing from no gas, never less for more of it, and never
+    /// past the percent written.
     #[test]
-    fn a_darkening_gas_takes_a_share_of_the_light_in_proportion_to_how_thick_it_is() {
-        let shroud = GasDef::new("shroud").darkens(90);
-        assert_eq!((shroud.shade(0), shroud.shade(128), shroud.shade(FULL)), (0, 115, 229), "ninety percent of 255 at full");
-        for c in 0..FULL {
-            assert!(shroud.shade(c) <= shroud.shade(c + 1), "thicker never takes less, at {c}");
+    fn a_darkening_gas_takes_its_whole_share_from_full_at_up_and_in_proportion_below_it() {
+        let shroud = GasDef::new("shroud").darkens(90, 40);
+        assert_eq!([0, 1, 20, 39, 40, 41, FULL].map(|c| shroud.shade(c)), [0, 5, 114, 223, 229, 229, 229], "ninety percent of 255 from forty up");
+        for pct in [1, 50, 90, 100] {
+            for full_at in [1, 2, 40, 128, FULL] {
+                let def = GasDef::new("cloud").darkens(pct, full_at);
+                let whole = (255 * u32::from(pct) / 100) as u8;
+                assert_eq!(def.shade(0), 0, "({pct}, {full_at}): no gas takes nothing");
+                for c in 0..FULL {
+                    assert!(def.shade(c) <= def.shade(c + 1), "({pct}, {full_at}): thicker never takes less, at {c}");
+                }
+                for c in full_at..=FULL {
+                    assert_eq!(def.shade(c), whole, "({pct}, {full_at}): the whole share at {c}");
+                }
+            }
         }
         assert_eq!(GasDef::new("reek").shade(FULL), 0, "a gas with no `darkens` takes nothing");
-        assert_eq!(GasDef::new("pitch").darkens(100).shade(FULL), 255, "all of it");
-        assert_eq!(GasDef::new("pitch").darkens(200).shade(FULL), 255, "and never more");
+        assert_eq!(GasDef::new("pitch").darkens(200, 40).shade(FULL), 255, "and none takes more than all of it");
+    }
+
+    /// The thinnest gas takes something only where the proportion comes to
+    /// something.
+    #[test]
+    fn a_gas_at_a_concentration_of_one_takes_something_only_if_the_proportion_rounds_to_it() {
+        assert_eq!(GasDef::new("shroud").darkens(90, 40).shade(1), 5, "229 over forty");
+        assert_eq!(GasDef::new("trace").darkens(1, FULL).shade(1), 0, "2 over 255 rounds to nothing");
+        assert_eq!(GasDef::new("pitch").darkens(100, 1).shade(1), 255, "whole from the first unit");
+    }
+
+    #[test]
+    fn a_file_writes_darkens_as_a_percent_and_where_it_is_full() {
         let names = Names::new();
-        let gases = load(r#"[(name: "shroud", darkens: Some(90)), (name: "pitch", darkens: Some(150)), (name: "reek")]"#, &names).unwrap();
-        assert_eq!(gases.get(gases.expect("shroud")).darkens, Some(90), "read from a file");
-        assert_eq!(gases.get(gases.expect("pitch")).darkens, Some(100), "held to a hundred, as `spread` and `fade` are");
-        assert_eq!(gases.get(gases.expect("reek")).darkens, None, "none when left out");
+        let darkens = |text: &str| {
+            let gases = load(text, &names).unwrap();
+            gases.get(atglyph_core::Id::from_raw(0)).darkens
+        };
+        let written = Some(Darkens { pct: 90, full_at: 40 });
+        assert_eq!(darkens("#![enable(implicit_some)]\n[(name: \"shroud\", darkens: (90, 40))]"), written, "bare, with `implicit_some`");
+        assert_eq!(darkens(r#"[(name: "shroud", darkens: Some((90, 40)))]"#), written, "in `Some` without it");
+        assert_eq!(darkens(r#"[(name: "pitch", darkens: Some((150, 40)))]"#), Some(Darkens { pct: 100, full_at: 40 }), "held to a hundred");
+        assert_eq!(darkens(r#"[(name: "reek")]"#), None, "none when left out");
+    }
+
+    /// A gas full at nothing would darken cells that hold none of it, so a
+    /// file saying so is refused, every such gas named at once.
+    #[test]
+    fn a_gas_that_darkens_in_full_at_a_concentration_of_nought_is_refused_by_name() {
+        let refused = load(
+            r#"[(name: "shroud", darkens: Some((90, 0))), (name: "pall", darkens: Some((50, 0))), (name: "fine", darkens: Some((50, 1)))]"#,
+            &Names::new(),
+        )
+        .expect_err("full at nothing")
+        .to_string();
+        assert!(refused.contains("shroud") && refused.contains("pall") && refused.contains("full_at"), "{refused}");
+        assert!(!refused.contains("fine"), "{refused}");
     }
 
     /// A turn's rolls, hashed from `salt` and the cell as a caller hashes

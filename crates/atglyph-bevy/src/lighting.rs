@@ -918,7 +918,7 @@ mod tests {
     use atglyph_core::PlaceSeed;
     use atglyph_grid::{Terrain, TileId, TileRegistry, TileTables};
     use atglyph_mapgen::BuildError;
-    use atglyph_rules::gas::{GasDef, GasId};
+    use atglyph_rules::gas::{FULL, GasDef, GasId};
     use bevy::ecs::system::RunSystemOnce;
 
     const ROOM: [&str; 9] = [
@@ -1657,7 +1657,7 @@ mod tests {
 
     #[test]
     fn a_darkening_gas_lowers_the_band_of_its_cell_and_leaves_cells_outside_it_alone() {
-        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let (heart, beside) = (Point::new(12, 4), Point::new(13, 4));
         let before = rig.room_light();
         assert_eq!(rig.band(heart), LightBand::Lit);
@@ -1674,7 +1674,7 @@ mod tests {
 
     #[test]
     fn the_thicker_a_darkening_gas_the_more_light_it_takes() {
-        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let (thin, thick) = (Point::new(9, 2), Point::new(12, 6));
         rig.release("shroud", thin, 60);
         rig.release("shroud", thick, 240);
@@ -1688,7 +1688,7 @@ mod tests {
     /// two questions.
     #[test]
     fn a_lantern_s_own_tile_falls_to_the_dark_band_in_a_thick_cloud_and_keeps_its_shadow() {
-        let mut rig = gassed(Light::DARK, vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::DARK, vec![GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let here = rig.app.world().get::<Position>(rig.player).unwrap().0;
         let player = rig.player;
         rig.app.world_mut().entity_mut(player).insert((LightSource::new(110, 14, Rgb::WHITE), KeepsShadow));
@@ -1709,7 +1709,7 @@ mod tests {
     /// and so is what the viewer sees.
     #[test]
     fn a_viewer_sees_less_in_a_darkening_gas_and_all_of_it_again_once_it_has_faded() {
-        let mut rig = gassed(Light::white(40), vec![GasDef::new("shroud").spread(0).fade(20).darkens(100)]);
+        let mut rig = gassed(Light::white(40), vec![GasDef::new("shroud").spread(0).fade(20).darkens(100, FULL)]);
         let (before, seen) = (rig.room_light(), rig.seen_count());
         let far = Point::new(12, 4);
         assert!(rig.sees(far));
@@ -1734,7 +1734,7 @@ mod tests {
     /// ranges read.
     #[test]
     fn a_gas_with_no_darkens_changes_no_light_and_costs_no_recast() {
-        let mut rig = gassed(Light::white(100), vec![GasDef::new("reek").spread(0).fade(0), GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("reek").spread(0).fade(0), GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let before = rig.room_light();
         rig.release("reek", Point::new(12, 4), 255);
         assert_eq!(rig.room_light(), before, "the light is what it was");
@@ -1758,12 +1758,62 @@ mod tests {
         assert!(!rig.app.world_mut().run_system(changed).expect("asked"), "more of a gas that takes no light, and nothing was recast");
     }
 
+    /// A lantern of intensity 110 on its bearer's tile, in nothing but its
+    /// own light, with `concentration` of a gas darkening by `darkens` let
+    /// go there: the rig, the tile, and the room's light before the gas.
+    fn lantern_in(darkens: (u8, u8), concentration: u8) -> (Rig, Point, Vec<Light>) {
+        let mut rig = gassed(Light::DARK, vec![GasDef::new("shroud").spread(0).fade(0).darkens(darkens.0, darkens.1)]);
+        let (player, here) = (rig.player, rig.app.world().get::<Position>(rig.player).unwrap().0);
+        rig.app.world_mut().entity_mut(player).insert(LightSource::new(110, 14, Rgb::WHITE));
+        rig.act(Wait);
+        let before = rig.room_light();
+        // A turn takes one unit from a gas that does not otherwise fade.
+        rig.release("shroud", here, u16::from(concentration) + 1);
+        let shroud = rig.gas("shroud");
+        assert_eq!(rig.app.world().resource::<Gases>().at(shroud, here), concentration, "the cell holds what the test is about");
+        (rig, here, before)
+    }
+
+    /// Nothing but the cell the gas is on has changed.
+    fn only_changed(rig: &Rig, here: Point, before: &[Light]) {
+        for (p, (was, is)) in GridRect::new(0, 0, 20, 9).cells().zip(before.iter().zip(rig.room_light())) {
+            if p != here {
+                assert_eq!(is, *was, "{p:?} holds none of it");
+            }
+        }
+    }
+
+    /// The ruling this shape answers: a reader stands in the dark for the
+    /// life of a cloud that has thinned as it spread, so a cell as thick as
+    /// `full_at` is as dark as a full one.
+    #[test]
+    fn a_lantern_s_own_tile_is_in_the_dark_band_wherever_the_gas_is_as_thick_as_its_full_at() {
+        for concentration in [40, 41, 120, 254] {
+            let (rig, here, before) = lantern_in((90, 40), concentration);
+            assert_eq!(rig.band(here), LightBand::Dark, "at {concentration}");
+            only_changed(&rig, here, &before);
+        }
+        let (rig, here, before) = lantern_in((90, 40), 30);
+        assert_eq!(rig.band(here), LightBand::Dim, "thinner than that it takes a proportion, and leaves some");
+        only_changed(&rig, here, &before);
+    }
+
+    #[test]
+    fn the_thinnest_gas_takes_light_only_if_its_proportion_rounds_to_some() {
+        let (rig, here, before) = lantern_in((90, 40), 1);
+        assert_eq!(rig.light(here).intensity, 107, "a share of 5 of 255 from 110");
+        only_changed(&rig, here, &before);
+        let (rig, here, before) = lantern_in((1, FULL), 1);
+        assert_eq!(rig.light(here), Light::white(110), "a share that rounds to nothing takes nothing");
+        only_changed(&rig, here, &before);
+    }
+
     /// A cloud left on a floor stays with that floor's field, and the frame
     /// the player is back the light is what the cloud makes it, however
     /// long the player was away.
     #[test]
     fn a_darkening_gas_on_a_floor_left_and_come_back_to_darkens_it_from_the_frame_of_arrival() {
-        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let heart = Point::new(12, 4);
         rig.release("shroud", heart, 255);
         assert_eq!(rig.band(heart), LightBand::Dark);
@@ -1782,7 +1832,7 @@ mod tests {
     /// A save puts a cloud back, and the light with it.
     #[test]
     fn a_darkening_gas_a_save_put_back_darkens_the_light_it_darkened() {
-        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90, FULL)]);
         let heart = Point::new(12, 4);
         rig.release("shroud", heart, 255);
         let saved = rig.app.world().resource::<Gases>().export();

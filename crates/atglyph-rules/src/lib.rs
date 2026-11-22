@@ -181,7 +181,7 @@ pub use events::{Change, CounterDef, CounterId, Fact, FactDef, FactKind, Ledger,
 pub use faction::{FactionId, Factions, Relation};
 pub use fire::Tinder;
 pub use forecast::{Combatant, Duel, Outlook, duel};
-pub use gas::{Breath, GasDef, GasId};
+pub use gas::{Breath, Darkens, GasDef, GasId};
 pub use layout::LayoutDef;
 pub use loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
 pub use namegen::{NameBook, NameSet};
@@ -216,7 +216,7 @@ pub mod prelude {
     pub use crate::fire::Tinder;
     pub use crate::forecast::{Combatant, Duel, Outlook, duel};
 
-    pub use crate::gas::{Breath, GasDef, GasId};
+    pub use crate::gas::{Breath, Darkens, GasDef, GasId};
     pub use crate::loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
     pub use crate::namegen::{NameBook, NameSet};
 

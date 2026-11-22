@@ -185,7 +185,7 @@ pub mod world {
         Change, CounterDef, CounterId, Fact, FactDef, FactKind, Ledger, Matcher, Need, Objective, QuestDef, QuestId, QuestState, Tally, Tracker,
     };
     pub use atglyph_rules::fire::Tinder;
-    pub use atglyph_rules::gas::{Breath, GasDef, GasId};
+    pub use atglyph_rules::gas::{Breath, Darkens, GasDef, GasId};
     pub use atglyph_rules::names::{NameRef, Names};
     pub use atglyph_rules::prop::{ContainerDef, ContentRoll, HiddenDef, OfferDef, PropDef, PropId, Stock};
 }
