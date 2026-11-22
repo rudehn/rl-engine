@@ -2934,6 +2934,25 @@ mod tests {
         assert!(stage.row(13).contains("enter use"), "{:?}", stage.row(13));
     }
 
+    /// The row opened describes its use under the word the item names, and
+    /// under `use` with none, as its footer offers it.
+    #[test]
+    fn the_detail_leads_a_use_with_the_word_the_item_names() {
+        let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
+        let player = stage.player;
+        let flask = stage.app.world_mut().spawn((Item, Name::new("flask"), triggers.clone(), atglyph_bevy::UseWord("drink"))).id();
+        let salve = stage.app.world_mut().spawn((Item, Name::new("salve"), triggers)).id();
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![flask, salve] });
+        stage.tick();
+
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        assert!(detail(&stage).iter().any(|l| l == "drink: mends 5"), "{:?}", detail(&stage));
+        stage.press(KeyCode::Escape);
+        stage.press(KeyCode::KeyB);
+        assert!(detail(&stage).iter().any(|l| l == "use: mends 5"), "{:?}", detail(&stage));
+    }
+
     /// A game says what wearing is called, and the footer reads it for both
     /// the thing to put on and the thing worn.
     #[test]

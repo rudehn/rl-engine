@@ -9,8 +9,9 @@
 //! and a game says nothing twice.
 //!
 //! What an item does is its [`Triggers`], one line per effect, each named
-//! by the moment that sets it off: `use: mends 5`, `on landing: 3 kinetic
-//! in a burst of 1`, and how its use is pointed when it is used at
+//! by the moment that sets it off: `use: mends 5`, or `drink: mends 5` for
+//! a thing whose [`UseWord`] is `drink`, `on landing: 3 kinetic in a burst
+//! of 1`, and how its use is pointed when it is used at
 //! somewhere. What a use costs it is its [`Consumable`], counted on the
 //! row when it holds more than one charge, and a use that asks for another
 //! of the player's things lists what it may be made on. Anything else an
@@ -91,8 +92,9 @@ pub struct ItemRow {
     /// thing with an [`AttackSpeed`]: below a hundred is slower.
     pub attack_speed: Option<u32>,
     /// What it does, one line per effect that has something to say, each
-    /// named by the moment that sets it off: `use: mends 5`, `on landing:
-    /// 3 kinetic in a burst of 1`. Empty for most of a bag.
+    /// named by the moment that sets it off, a `use` by the thing's
+    /// [`use_word`](Self::use_word): `use: mends 5`, `drink: mends 5`, `on
+    /// landing: 3 kinetic in a burst of 1`. Empty for most of a bag.
     pub used: Vec<String>,
     /// Whether it has a `use` trigger at all, which is not the same as
     /// having something to say about it.
@@ -406,10 +408,11 @@ type Lends = (
 
 /// How a trigger's lines are introduced on a bag's row: by what the player
 /// does to set it off, in the engine's own moments, and by the moment's
-/// name for one a game registered. A pulse says how often it comes round.
-fn lead_in(moment: TriggerKindId, moments: Option<&TriggerKinds>, pulse: Option<&atglyph_bevy::WornTimer>) -> String {
+/// name for one a game registered. A use is said by `word`, what the thing
+/// calls using it. A pulse says how often it comes round.
+fn lead_in(moment: TriggerKindId, word: &str, moments: Option<&TriggerKinds>, pulse: Option<&atglyph_bevy::WornTimer>) -> String {
     match moment {
-        m if m == TriggerKinds::USE => "use".to_string(),
+        m if m == TriggerKinds::USE => word.to_string(),
         // Not "thrown": the row already says how far it flies, and the
         // word twice over reads as two things.
         m if m == TriggerKinds::LAND => "on landing".to_string(),
@@ -430,7 +433,8 @@ fn lead_in(moment: TriggerKindId, moments: Option<&TriggerKinds>, pulse: Option<
 ///
 /// A `use` trigger and a `land` trigger that would say the same lines, a
 /// thing used or thrown to the same end, say them once under `use or
-/// thrown` rather than twice under their own names; any other trigger, or
+/// thrown`, or `drink or thrown` by `word`, what the thing calls using it,
+/// rather than twice under their own names; any other trigger, or
 /// a `use` and a `land` whose lines differ, keeps its own lead-in. The
 /// merge only ever looks at a carrier with exactly one of each: a second
 /// `use` trigger (legal unless the first is aimed or asks for a thing) or
@@ -440,6 +444,7 @@ fn lead_in(moment: TriggerKindId, moments: Option<&TriggerKinds>, pulse: Option<
 /// lines or dropped for repeating it.
 fn describe_uses(
     triggers: &Triggers,
+    word: &str,
     registries: &Registries,
     moments: Option<&TriggerKinds>,
     pulse: Option<&atglyph_bevy::WornTimer>,
@@ -476,9 +481,9 @@ fn describe_uses(
             continue; // said once already, under the `use` trigger below.
         }
         match (&shared, trigger.on == TriggerKinds::USE) {
-            (Some(lines), true) => used.extend(lines.iter().map(|line| format!("use or thrown: {line}"))),
+            (Some(lines), true) => used.extend(lines.iter().map(|line| format!("{word} or thrown: {line}"))),
             _ => {
-                let lead = lead_in(trigger.on, moments, pulse);
+                let lead = lead_in(trigger.on, word, moments, pulse);
                 used.extend(lines_of(trigger).into_iter().map(|line| format!("{lead}: {line}")));
             }
         }
@@ -660,8 +665,9 @@ impl ItemRows<'_, '_> {
         // What it does, in the effects' own words: the same lines the
         // ability list shows under an ability, since they are the same
         // effects described by the same code.
+        let use_word = self.words.get(item).map_or("use", |w| w.0);
         let used = match (triggers, registries) {
-            (Some(triggers), Some(registries)) => describe_uses(triggers, registries, moments, pulse, bonus.copied().unwrap_or_default()),
+            (Some(triggers), Some(registries)) => describe_uses(triggers, use_word, registries, moments, pulse, bonus.copied().unwrap_or_default()),
             _ => Vec::new(),
         };
         let clock_runs = !attuned || slot.is_some();
@@ -673,7 +679,7 @@ impl ItemRows<'_, '_> {
             entity: item,
             used,
             uses_something: triggers.is_some_and(|t| t.on(TriggerKinds::USE).next().is_some()),
-            use_word: self.words.get(item).map_or("use", |w| w.0),
+            use_word,
             targeting: triggers.and_then(Triggers::targeting),
             asks,
             charges: consumable.filter(|c| c.max > 1).map(|c| (c.left, c.max)),
@@ -897,14 +903,14 @@ mod tests {
     /// round.
     #[test]
     fn a_pulse_is_introduced_by_how_often_it_comes_round() {
-        assert_eq!(lead_in(TriggerKinds::PULSE, None, Some(&atglyph_bevy::WornTimer::every(800))), "every 8 turns worn");
+        assert_eq!(lead_in(TriggerKinds::PULSE, "use", None, Some(&atglyph_bevy::WornTimer::every(800))), "every 8 turns worn");
         assert_eq!(
-            lead_in(TriggerKinds::PULSE, None, Some(&atglyph_bevy::WornTimer::every(750))),
+            lead_in(TriggerKinds::PULSE, "use", None, Some(&atglyph_bevy::WornTimer::every(750))),
             "every 8 turns worn",
             "a part turn rounds up, never promising early"
         );
-        assert_eq!(lead_in(TriggerKinds::PULSE, None, Some(&atglyph_bevy::WornTimer::every(100))), "every turn worn", "one turn is no count at all");
-        assert_eq!(lead_in(TriggerKinds::PULSE, None, Some(&atglyph_bevy::WornTimer::every(50))), "every turn worn", "nor is less than one");
+        assert_eq!(lead_in(TriggerKinds::PULSE, "use", None, Some(&atglyph_bevy::WornTimer::every(100))), "every turn worn", "one turn is no count at all");
+        assert_eq!(lead_in(TriggerKinds::PULSE, "use", None, Some(&atglyph_bevy::WornTimer::every(50))), "every turn worn", "nor is less than one");
     }
 
     /// A row's effects are described with its item's own `EffectBonus`
@@ -992,6 +998,37 @@ mod tests {
             "a use and a land that differ keep their own lead-in: {:?}",
             view.rows[1].used
         );
+    }
+
+    /// A thing's word for its use leads its `use` line, alone and merged
+    /// with a `land` that says the same, and a thing with no word reads
+    /// `use`; a `land` that differs keeps its own lead-in whatever the word.
+    #[test]
+    fn a_things_use_word_leads_the_lines_of_its_use() {
+        let mut stage = Stage::new(InventoryViewPlugin);
+        let player = stage.player;
+        let registries = stage.app.world().resource::<Registries>().clone();
+        let mut kinds = EffectKinds::default();
+        kinds.declare::<atglyph_bevy::Mend>();
+        let (shared, different) = (mend(&registries, &kinds, "3d6+4"), mend(&registries, &kinds, "1d4"));
+        let pair = Triggers(vec![plain_trigger(TriggerKinds::USE, &shared), plain_trigger(TriggerKinds::LAND, &shared)]);
+        let apart = Triggers(vec![plain_trigger(TriggerKinds::USE, &different), plain_trigger(TriggerKinds::LAND, &shared)]);
+        let alone = Triggers(vec![plain_trigger(TriggerKinds::USE, &different)]);
+        let world = stage.app.world_mut();
+        let items = vec![
+            world.spawn((Item, Name::new("ember"), pair.clone(), atglyph_bevy::UseWord("drink"))).id(),
+            world.spawn((Item, Name::new("tonic"), apart, atglyph_bevy::UseWord("drink"))).id(),
+            world.spawn((Item, Name::new("scroll"), alone, atglyph_bevy::UseWord("read"))).id(),
+            world.spawn((Item, Name::new("salve"), pair)).id(),
+        ];
+        world.entity_mut(player).insert(Inventory { items });
+        stage.tick();
+        let view = stage.app.world().resource::<InventoryView>();
+        let used: Vec<&[String]> = view.rows.iter().map(|row| row.used.as_slice()).collect();
+        assert_eq!(used[0], ["drink or thrown: mends 3d6+4"]);
+        assert_eq!(used[1], ["drink: mends 1d4", "on landing: mends 3d6+4"]);
+        assert_eq!(used[2], ["read: mends 1d4"]);
+        assert_eq!(used[3], ["use or thrown: mends 3d6+4"], "no word reads as it always did");
     }
 
     /// Two `use` triggers, a weapon's plain second shot or the like
