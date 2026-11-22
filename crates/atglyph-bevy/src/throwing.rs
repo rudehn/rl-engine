@@ -551,12 +551,14 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
     // from the blocks its bearer has then. The shield first, so a throw
     // turned aside is never rolled to land. A block or a miss reports whom
     // it was at and then lands as a throw that struck nobody, at their feet.
+    // A throw with no strike is no blow to raise a shield to.
     let thrown = crate::combat::DamageRoute::Thrown;
+    let shielded = target.filter(|_| strike.is_some());
     let (blocked, missed) = if on.dodge_first {
         let missed = target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
-        (if missed { None } else { target.and_then(|target| Some((target, on.block(target, actor, rng)?))) }, missed)
+        (if missed { None } else { shielded.and_then(|target| Some((target, on.block(target, actor, rng)?))) }, missed)
     } else {
-        let blocked = target.and_then(|target| Some((target, on.block(target, actor, rng)?)));
+        let blocked = shielded.and_then(|target| Some((target, on.block(target, actor, rng)?)));
         let missed = blocked.is_none() && target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
         (blocked, missed)
     };

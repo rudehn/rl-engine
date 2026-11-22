@@ -50,6 +50,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Fixed
 
+- A thrown thing with no strike, a flask that only breaks where it comes down, is no longer turned aside by a shield: no block is rolled, spent or reported, and it lands on its target's cell as it would on anyone's.
 - The look wraps what someone wields and wears onto as many rows as it takes, in place of cutting it short at the panel's edge, so a gatherer wearing three things reads all of them; the fitted panel grows to hold them.
 - The targeting box keeps a cell between its lines and its frame on either side, as every other framed panel does, in place of writing against the border; a box loses two cells of its lines' width.
 

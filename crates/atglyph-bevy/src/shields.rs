@@ -407,6 +407,29 @@ mod tests {
         assert_eq!(rig.app.world().get::<Position>(knife).map(|p| p.0), Some(rig.start.offset(3, 0)), "the knife lies at the bearer's feet");
     }
 
+    /// A thing thrown that strikes no blow, a flask that only breaks where it
+    /// comes down, is nothing to raise a shield to, whichever is asked
+    /// first: no block is spent or said, and it lands all the same.
+    #[test]
+    fn a_thrown_thing_with_no_strike_spends_no_block_and_still_lands() {
+        for dodge_first in [false, true] {
+            let mut rig = Rig::new(|_| {});
+            rig.app.world_mut().resource_mut::<crate::combat::CombatRules>().dodge_first = dodge_first;
+            let bearer = rig.foe(3, false);
+            let shield = rig.shield("kite shield", 100, 1);
+            rig.wear(bearer, &[shield]);
+            let flask = rig.app.world_mut().spawn((Item, Throwable::new(Some(5), None), Name::new("flask"))).id();
+            let player = rig.player;
+            rig.app.world_mut().get_mut::<Inventory>(player).unwrap().items.push(flask);
+            rig.heard();
+            rig.throw(flask, bearer);
+            let heard = rig.heard();
+            assert_eq!(rig.spent(bearer), 0, "no block was spent with dodge first {dodge_first}");
+            assert!(heard.blocked.is_empty(), "and none was said: {:?}", heard.blocked);
+            assert!(heard.moments.contains(&(flask, TriggerKinds::LAND)), "and the flask landed: {:?}", heard.moments);
+        }
+    }
+
     /// Damage that came as an effect is never a blow to raise a shield to:
     /// it lands whole, and the stream draws what a world with no shield
     /// draws.

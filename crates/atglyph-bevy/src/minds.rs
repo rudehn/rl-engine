@@ -2537,6 +2537,53 @@ mod tests {
         assert_eq!(app.world().get::<Inventory>(trader).unwrap().items.len(), 4, "its stock is all there");
     }
 
+    /// A thrower carrying one knife, [`LeftAlone`](crate::items::LeftAlone)
+    /// when `alone`, with the player four off and in its range, run for a
+    /// dozen turns of the player waiting: the player, and the knife.
+    fn carrying_a_knife(alone: bool) -> (App, Entity, Entity) {
+        use atglyph_rules::ai::tactics::ThrowAtRange;
+        let (mut app, start, _) = arena();
+        app.add_plugins((crate::items::ItemsPlugin, crate::throwing::ThrowingPlugin));
+        let sides = crate::testing::two_sides(&mut app);
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), Health::full(30), Faction(sides.ours))).id();
+        let knife = app.world_mut().spawn((Item, Throwable::new(Some(6), Some((sides.kind, DiceRoll::flat(4)))))).id();
+        if alone {
+            app.world_mut().entity_mut(knife).insert(crate::items::LeftAlone);
+        }
+        app.world_mut().spawn((
+            Actor,
+            Blocks,
+            Position(start.offset(4, 0)),
+            Health::full(10),
+            Faction(sides.theirs),
+            Perception(8),
+            Inventory { items: vec![knife] },
+            Mind(Arc::new(Brain::new().then(ThrowAtRange::default()))),
+            Intelligence(Wits::SAPIENT),
+        ));
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        for _ in 0..12 {
+            if app.world().get::<MyTurn>(player).is_some() {
+                app.world_mut().write_message(Intent::new(player, Wait));
+            }
+            app.update();
+        }
+        (app, player, knife)
+    }
+
+    /// What a mind is told to leave alone it does not throw, even carried
+    /// with a target in range, where the same knife not so marked is thrown.
+    #[test]
+    fn a_mind_carrying_a_thing_left_alone_never_throws_it_at_a_target_in_range() {
+        let (app, player, knife) = carrying_a_knife(false);
+        assert_eq!(app.world().get::<Health>(player).unwrap().current, 26, "an ordinary knife is thrown");
+        assert!(app.world().get::<Position>(knife).is_some(), "and lies where it came down");
+
+        let (app, player, knife) = carrying_a_knife(true);
+        assert_eq!(app.world().get::<Health>(player).unwrap().current, 30, "the one left alone never was");
+        assert!(app.world().get::<Position>(knife).is_none(), "and is still carried");
+    }
+
     #[test]
     fn a_mind_counts_a_rangeless_missile_by_its_own_reach() {
         let (app, player, _) = knife_scene(Wits::SAPIENT, None, Some(6));
