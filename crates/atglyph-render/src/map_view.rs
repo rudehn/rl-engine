@@ -300,13 +300,21 @@ impl FieldAppearance {
     /// `cell` as `amount` of a gas tinted `tint` over it; `hides` when it is
     /// thick enough to hide what is behind it, and then drawn in the haze
     /// its thickness picks, the heaviest only near full.
-    pub(crate) fn under_gas(&self, mut cell: Cell, tint: Color, amount: u8, hides: bool) -> Cell {
+    pub(crate) fn under_gas(&self, cell: Cell, tint: Color, amount: u8, hides: bool) -> Cell {
+        self.under_gas_lit(cell, tint, amount, hides, |c| c)
+    }
+
+    /// [`under_gas`](Self::under_gas) with the cloud's own colours passed
+    /// through `lit`. A gas's haze is otherwise drawn at full strength over
+    /// a tile already lit, which for a gas that takes the light would light
+    /// the very cell it darkens.
+    pub(crate) fn under_gas_lit(&self, mut cell: Cell, tint: Color, amount: u8, hides: bool, lit: impl Fn(Color) -> Color) -> Cell {
         let share = f32::from(amount) / 255.0;
-        cell.bg = cell.bg.mix(&tint, 0.15 + share * 0.6);
+        cell.bg = cell.bg.mix(&lit(tint), 0.15 + share * 0.6);
         if hides && !self.haze.is_empty() {
             let step = ((share * share * self.haze.len() as f32) as usize).min(self.haze.len() - 1);
             cell.glyph = self.haze[step];
-            cell.fg = tint.mix(&Color::WHITE, 0.3);
+            cell.fg = lit(tint.mix(&Color::WHITE, 0.3));
         }
         cell
     }
@@ -721,9 +729,13 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         if let Some((gas, amount)) = here.gas.filter(|_| cloud.contains(&p)) {
             // Hazed by how thick it shows, not by how it stirs, so the haze
             // does not blink on and off at the edge of a cloud.
-            let hides = registries.as_deref().is_some_and(|r| r.gases.get(gas).veils(amount));
+            let def = registries.as_deref().map(|r| r.gases.get(gas));
+            let hides = def.is_some_and(|d| d.veils(amount));
             let stirred = (f32::from(amount) * (1.0 + 0.45 * churn(p, now))).clamp(1.0, 255.0) as u8;
-            cell = fields.under_gas(cell, fields.gas(gas), stirred, hides);
+            cell = match lighting.filter(|_| def.is_some_and(|d| d.darkens.is_some())) {
+                Some(l) => fields.under_gas_lit(cell, fields.gas(gas), stirred, hides, |c| look.shading.light(c, l.at(p), p, t)),
+                None => fields.under_gas(cell, fields.gas(gas), stirred, hides),
+            };
         }
         if sees(p) {
             if here.burning {
@@ -1152,6 +1164,64 @@ mod tests {
         assert_eq!(coloured.gas(GasId::from_raw(2)), tint);
         assert_ne!(coloured.gas(GasId::from_raw(0)), tint, "a gas nobody coloured is grey");
         assert_eq!(fields.burning(Point::new(3, 4), 0.5).glyph, fields.flame.glyph);
+    }
+
+    /// A cloud that takes the light must not light the cell it darkens with
+    /// its own haze, however pale its tint: the same cloud over the same lit
+    /// ground is darker for darkening, its ground and its haze both, and
+    /// darker than the ground with no cloud on it at all.
+    #[test]
+    fn a_cell_a_darkening_gas_fills_is_drawn_darker_than_one_a_plain_gas_fills() {
+        use atglyph_bevy::components::RevealsMap;
+        use atglyph_bevy::gas::{GasPlugin, Release};
+        use atglyph_bevy::lighting::{Lighting, LightingPlugin};
+        use atglyph_bevy::registries::Registries;
+        use atglyph_bevy::turn::{Intent, Wait};
+        use atglyph_rules::gas::GasDef;
+        let drawn = |darkens: Option<u8>| {
+            let mut app = atglyph_bevy::testing::headless_app();
+            app.add_plugins((FovPlugin, LightingPlugin, GasPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
+            app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
+            // A clock of its own, so the cloud has finished blending in
+            // however fast the frames below run.
+            app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)));
+            app.insert_resource(atglyph_bevy::seed::Seed(atglyph_bevy::testing::TEST_SEED));
+            let start = atglyph_bevy::testing::ground(&mut app);
+            let tiles = atglyph_grid::TileRegistry::standard();
+            let mut look = TileAppearance::new();
+            look.set(tiles.expect("wall"), Cell::new('#', Color::WHITE));
+            look.set(tiles.expect("floor"), Cell::new('.', Color::srgb(0.5, 0.5, 0.5)).on(Color::srgb(0.4, 0.4, 0.4)));
+            app.insert_resource(look);
+            let mut def = GasDef::new("cloud").spread(0).fade(0).veils_at(1);
+            def.darkens = darkens;
+            let gases = atglyph_rules::Registry::from_defs(vec![def]).expect("the gas");
+            let gas = gases.expect("cloud");
+            app.insert_resource(Registries { gases, ..Default::default() });
+            app.world_mut().resource_mut::<FieldAppearance>().set_gas(gas, Color::srgb(0.8, 0.8, 0.8));
+            let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
+            app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
+            app.update();
+            app.update();
+            app.world_mut().resource_mut::<Lighting>().ambient = atglyph_grid::Light::white(200);
+            let beside = start.offset(1, 0);
+            app.update();
+            let bare = drawn_at(&app, beside);
+            app.world_mut().write_message(Release { gas, at: beside, amount: 255 });
+            app.world_mut().write_message(Intent::new(player, Wait));
+            for _ in 0..8 {
+                app.update();
+            }
+            (bare, drawn_at(&app, beside))
+        };
+        let ((bare, plain), (_, shrouded)) = (drawn(None), drawn(Some(100)));
+        assert_ne!(plain.bg, bare.bg, "the plain cloud is drawn on the ground it fills");
+        let brightness = |c: Color| {
+            let l = c.to_linear();
+            l.red + l.green + l.blue
+        };
+        assert!(brightness(shrouded.bg) < brightness(plain.bg) / 2.0, "its ground: {:?} against {:?}", shrouded.bg, plain.bg);
+        assert!(brightness(shrouded.bg) < brightness(bare.bg), "darker than bare ground: {:?} against {:?}", shrouded.bg, bare.bg);
+        assert!(brightness(shrouded.fg) < brightness(plain.fg) / 2.0, "its haze: {:?} against {:?}", shrouded.fg, plain.fg);
     }
 
     #[test]

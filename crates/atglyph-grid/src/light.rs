@@ -392,8 +392,10 @@ impl LightField {
 
     /// Takes `shade / 255` of the light at `p` away, blended with any
     /// darkness already there as two lights blend, so two half shades
-    /// leave a quarter of the light rather than none.
-    pub(crate) fn darken(&mut self, p: Point, shade: u8) {
+    /// leave a quarter of the light rather than none. Off the field it does
+    /// nothing. [`LightField::clear`] and [`LightField::compose`] both drop
+    /// it, so a caller darkening a composed field does so after each compose.
+    pub fn darken(&mut self, p: Point, shade: u8) {
         if let Some(cell) = self.shade.get_mut(p) {
             *cell = screen(*cell, shade);
             self.shaded |= shade > 0;
@@ -452,7 +454,8 @@ impl LightField {
     /// Sets this field to `a` screened with `b` and then `ambient`, cell
     /// by cell, less what the darkness cast into either takes. All three
     /// fields must share a shape, and the result carries no darkness of its
-    /// own, since it is already applied.
+    /// own, since it is already applied, until [`LightField::darken`] gives
+    /// it some.
     ///
     /// The darkness goes last so it takes from the ambient too: a pool of
     /// it is dark on a sunlit surface as well as in a lit room.

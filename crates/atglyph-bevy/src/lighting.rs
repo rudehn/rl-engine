@@ -32,6 +32,15 @@
 //! covers reads darker in every band below, sight and stealth included,
 //! and it can never light or reveal a cell.
 //!
+//! A gas may take light too, [`GasDef::darkens`](method@atglyph_rules::gas::GasDef::darkens):
+//! what it takes from each cell is laid over the composed light by the same
+//! rule, a share, so a shroud dims the ambient and every light alike, a
+//! carried one included, and takes nothing that is not there. Over the
+//! composed field rather than cast as a source per cell, since a cloud is
+//! dozens of cells that change every turn and a share needs no shadowcast.
+//! It changes the band a cell falls in and never whose light it is, so
+//! [`Lighting::in_shadow`] reads the same through it.
+//!
 //! Apart from how bright a tile is, [`Lighting::in_shadow`] says whose
 //! light it is: a tile is in shadow unless a light reaches it that is not
 //! [`KeepsShadow`], its carrier's own. A lantern so marked lights its
@@ -210,6 +219,13 @@ pub struct Lighting {
     glow: (MapId, Vec<(Point, LightSource)>),
     /// Whether the glow was replaced by a different one since the last cast.
     glow_moved: bool,
+    /// What gas takes from the light, and the map it is on: world cells and
+    /// shares out of 255, sorted. Empty in a game with no darkening gas.
+    shroud: (MapId, Vec<(Point, u8)>),
+    /// The world cells whose shroud changed since the last cast, if any did.
+    shroud_moved: Option<GridRect>,
+    /// How stirred the gas was when the shroud was last read from it.
+    shroud_read: Option<u64>,
     /// The place whose ambient was last taken, and the map's arrival
     /// then, which a switch of maps and a restored run both move and a
     /// window moving does not. `None` while no place is current.
@@ -237,6 +253,9 @@ impl Lighting {
             static_dirty: true,
             glow: (MapId::ZERO, Vec::new()),
             glow_moved: false,
+            shroud: (MapId::ZERO, Vec::new()),
+            shroud_moved: None,
+            shroud_read: None,
             followed: None,
         }
     }
@@ -283,6 +302,38 @@ impl Lighting {
         self.glow = glow;
     }
 
+    /// How stirred the gas was when the shroud was last read from it.
+    pub(crate) fn shroud_read(&self) -> Option<u64> {
+        self.shroud_read
+    }
+
+    /// Notes that the shroud has been read from gas stirred `stirred` times.
+    /// Written past change detection by its caller, since reading a cloud
+    /// that takes no light is no change to the light.
+    pub(crate) fn mark_shroud_read(&mut self, stirred: u64) {
+        self.shroud_read = Some(stirred);
+    }
+
+    /// Whether `cells` on `map` is any different from the shroud held. Asked
+    /// through a shared borrow, so a reading that finds the same shroud does
+    /// not mark the lighting changed.
+    pub(crate) fn shroud_differs(&self, map: MapId, cells: &[(Point, u8)]) -> bool {
+        self.held_shroud(map) != cells
+    }
+
+    /// What gas takes from the light on `map`, replacing what was set
+    /// before: world cells and shares out of 255, sorted. Nothing is taken
+    /// while another map is current.
+    pub(crate) fn set_shroud(&mut self, map: MapId, cells: Vec<(Point, u8)>) {
+        self.shroud_moved = union(self.shroud_moved, shroud_area(self.held_shroud(map), &cells));
+        self.shroud = (map, cells);
+    }
+
+    /// The shroud held for `map`, which is none if it was read on another.
+    fn held_shroud(&self, map: MapId) -> &[(Point, u8)] {
+        if self.shroud.0 == map { &self.shroud.1 } else { &[] }
+    }
+
     /// Takes the current place's ambient, once per arrival: when the place
     /// or the map's arrival differs from the last one taken, which is a
     /// switch of maps or a restored run, and never otherwise, so an
@@ -318,12 +369,13 @@ impl Lighting {
 
     /// Whether something only this resource and the map know of has changed
     /// since the last cast: the window, what blocks light, the fixtures
-    /// marked dirty, the ambient, or the glow.
+    /// marked dirty, the ambient, the glow, or the shroud.
     fn is_behind(&self, map: &WorldMap) -> bool {
         self.generation != Some(map.generation())
             || self.epoch != map.opacity_epoch()
             || self.static_dirty
             || self.glow_moved
+            || self.shroud_moved.is_some()
             || self.composed_with != self.ambient
     }
 
@@ -391,16 +443,27 @@ fn emitter(source: &LightSource, kept: bool, at: Point) -> Emitter {
 /// the same and nothing moved.
 fn changed_area(was: &[Emitter], now: &[Emitter]) -> Option<GridRect> {
     let mut area: Option<GridRect> = None;
-    let mut cover = |e: &Emitter| {
+    for_each_difference(was, now, |e| {
         // The rim, where light reaches exactly zero, is still a cell whose
         // value can change, so the disc is taken inclusive of it.
         let r = e.glow.radius;
         let disc = GridRect::from_corners(e.origin.offset(-r, -r), e.origin.offset(r, r));
-        area = Some(match area {
-            Some(a) => a.union(&disc),
-            None => disc,
-        });
-    };
+        area = union(area, Some(disc));
+    });
+    area
+}
+
+/// The cells whose share of the light taken differs between two shrouds.
+/// `None` means they are the same.
+fn shroud_area(was: &[(Point, u8)], now: &[(Point, u8)]) -> Option<GridRect> {
+    let mut area: Option<GridRect> = None;
+    for_each_difference(was, now, |(p, _)| area = union(area, Some(GridRect::new(p.x, p.y, 1, 1))));
+    area
+}
+
+/// Calls `cover` with everything in one of two sorted lists and not the
+/// other, a merge of the two.
+fn for_each_difference<T: Ord>(was: &[T], now: &[T], mut cover: impl FnMut(&T)) {
     let (mut i, mut j) = (0, 0);
     while i < was.len() || j < now.len() {
         match (was.get(i), now.get(j)) {
@@ -427,7 +490,6 @@ fn changed_area(was: &[Emitter], now: &[Emitter]) -> Option<GridRect> {
             (None, None) => break,
         }
     }
-    area
 }
 
 /// A viewer whose sight the light may have cut differently: where it
@@ -521,6 +583,7 @@ fn recast(map: &WorldMap, lighting: &mut Lighting, sources: &Sources, viewsheds:
     // judged by the light it leaves on each viewer's sight.
     let mut everywhere = matches!(refit, Refit::Arrived);
     lighting.glow_moved = false;
+    let shroud_moved = lighting.shroud_moved.take();
     if lighting.epoch != map.opacity_epoch() {
         lighting.epoch = map.opacity_epoch();
         recast_all = true;
@@ -580,11 +643,20 @@ fn recast(map: &WorldMap, lighting: &mut Lighting, sources: &Sources, viewsheds:
         lighting.dynamic_emitters = dynamics;
         changed = true;
     }
-    if changed || lighting.composed_with != lighting.ambient {
+    if changed || shroud_moved.is_some() || lighting.composed_with != lighting.ambient {
         // Ambient lands on every cell, so a change to it reaches everyone.
         everywhere |= lighting.composed_with != lighting.ambient;
+        touched = union(touched, shroud_moved.map(|r| GridRect::new(r.x - origin.x, r.y - origin.y, r.width, r.height)));
         lighting.combined.compose(&lighting.statics, &lighting.dynamics, lighting.ambient);
         lighting.composed_with = lighting.ambient;
+        // Last, so a shroud takes from the ambient and every light alike,
+        // and composing afresh is what gives back what a thinner one no
+        // longer takes.
+        if lighting.shroud.0 == here {
+            for (p, share) in &lighting.shroud.1 {
+                lighting.combined.darken(*p - origin, *share);
+            }
+        }
         match refit {
             // Every emitter's place in the field moved with the window, so
             // what moved is told by the light itself: a viewer is marked
@@ -835,6 +907,7 @@ impl Plugin for LightingPlugin {
 mod tests {
     use super::*;
     use crate::components::{Blocks, MyTurn, Player, RevealsMap};
+    use crate::gas::{GasPlugin, Gases, Release, darken_by_gas};
     use crate::items::{DropItem, PickUp};
     use crate::knowledge::Knowledge;
     use crate::places::{PlaceBuild, PlaceRules, PlaceRulesRes, WarpRequest};
@@ -845,6 +918,7 @@ mod tests {
     use atglyph_core::PlaceSeed;
     use atglyph_grid::{Terrain, TileId, TileRegistry, TileTables};
     use atglyph_mapgen::BuildError;
+    use atglyph_rules::gas::{GasDef, GasId};
     use bevy::ecs::system::RunSystemOnce;
 
     const ROOM: [&str; 9] = [
@@ -892,6 +966,12 @@ mod tests {
         /// The player in a room on map 1, lit when `ambients` is given,
         /// map `n` by its `n`th.
         fn rooms(ambients: Option<Vec<Light>>, dark_sight: Option<i32>) -> Self {
+            Self::rooms_with(ambients, dark_sight, |_| {})
+        }
+
+        /// [`rooms`](Self::rooms), with `setup` adding to the app before
+        /// play begins.
+        fn rooms_with(ambients: Option<Vec<Light>>, dark_sight: Option<i32>, setup: impl FnOnce(&mut App)) -> Self {
             let mut app = headless_app();
             app.add_plugins((crate::fov::FovPlugin, crate::items::ItemsPlugin));
             let tiles = TileRegistry::standard();
@@ -904,6 +984,7 @@ mod tests {
             }
             app.insert_resource(PlaceRulesRes(Box::new(Room(tiles, ambients.unwrap_or_default()))))
                 .insert_resource(crate::seed::Seed(crate::testing::TEST_SEED));
+            setup(&mut app);
             let mut player = app.world_mut().spawn((Actor, Player, Blocks, Position(Point::ZERO), Viewshed::new(12), RevealsMap, Inventory::default()));
             if let Some(d) = dark_sight {
                 player.insert(DarkSight(d));
@@ -1537,6 +1618,180 @@ mod tests {
         let lighting = app.world().resource::<Lighting>();
         assert!(!lighting.in_shadow(Point::new(10, 1)), "below the lamp");
         assert!(lighting.in_shadow(Point::new(3, 7)), "beyond its reach");
+    }
+
+    /// The room on map 1, and map 2 alike, under `ambient`, with `gases`
+    /// registered.
+    fn gassed(ambient: Light, gases: Vec<GasDef>) -> Rig {
+        let gases = atglyph_rules::Registry::from_defs(gases).expect("the gases");
+        Rig::rooms_with(Some(vec![ambient, ambient]), None, move |app| {
+            app.add_plugins(GasPlugin).insert_resource(Registries { gases, ..Default::default() });
+        })
+    }
+
+    impl Rig {
+        fn gas(&self, name: &str) -> GasId {
+            self.app.world().resource::<Registries>().gases.expect(name)
+        }
+
+        /// Lets `amount` of the gas called `name` go at `at`, and a turn pass.
+        fn release(&mut self, name: &str, at: Point, amount: u16) {
+            let gas = self.gas(name);
+            self.app.world_mut().write_message(Release { gas, at, amount });
+            self.act(Wait);
+        }
+
+        fn light(&self, p: Point) -> Light {
+            self.app.world().resource::<Lighting>().at(p)
+        }
+
+        fn band(&self, p: Point) -> LightBand {
+            self.app.world().resource::<Lighting>().band(p)
+        }
+
+        /// The light on every cell of the room.
+        fn room_light(&self) -> Vec<Light> {
+            GridRect::new(0, 0, 20, 9).cells().map(|p| self.light(p)).collect()
+        }
+    }
+
+    #[test]
+    fn a_darkening_gas_lowers_the_band_of_its_cell_and_leaves_cells_outside_it_alone() {
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let (heart, beside) = (Point::new(12, 4), Point::new(13, 4));
+        let before = rig.room_light();
+        assert_eq!(rig.band(heart), LightBand::Lit);
+        rig.release("shroud", heart, 255);
+        assert_eq!(rig.band(heart), LightBand::Dark, "a thick cloud takes it below what is seen");
+        assert_eq!(rig.light(beside), Light::white(100), "the cell beside it is untouched");
+        for (p, (was, is)) in GridRect::new(0, 0, 20, 9).cells().zip(before.into_iter().zip(rig.room_light())) {
+            assert!(is.intensity <= was.intensity, "{p:?} is never lighter for it");
+            if p != heart {
+                assert_eq!(is, was, "{p:?} holds none of it");
+            }
+        }
+    }
+
+    #[test]
+    fn the_thicker_a_darkening_gas_the_more_light_it_takes() {
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let (thin, thick) = (Point::new(9, 2), Point::new(12, 6));
+        rig.release("shroud", thin, 60);
+        rig.release("shroud", thick, 240);
+        let (thin, thick) = (rig.light(thin).intensity, rig.light(thick).intensity);
+        assert!(thick < thin && thin < 100, "{thick} under the thick, {thin} under the thin, of 100");
+    }
+
+    /// A lantern of the strength a game hands its player, on its own tile:
+    /// the cloud takes its light as it takes any other, and whose light it
+    /// is stays as it was, since what the band says and what shadow says are
+    /// two questions.
+    #[test]
+    fn a_lantern_s_own_tile_falls_to_the_dark_band_in_a_thick_cloud_and_keeps_its_shadow() {
+        let mut rig = gassed(Light::DARK, vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let here = rig.app.world().get::<Position>(rig.player).unwrap().0;
+        let player = rig.player;
+        rig.app.world_mut().entity_mut(player).insert((LightSource::new(110, 14, Rgb::WHITE), KeepsShadow));
+        let lamp = Point::new(14, 4);
+        rig.app.world_mut().spawn((Position(lamp), LightSource::new(200, 4, amber())));
+        rig.act(Wait);
+        assert_eq!(rig.band(here), LightBand::Lit, "the lantern lights its bearer");
+        let shadow = |rig: &Rig, p: Point| rig.app.world().resource::<Lighting>().in_shadow(p);
+        assert!(shadow(&rig, here) && !shadow(&rig, lamp), "its own light keeps shadow, the fixture's lifts it");
+        rig.release("shroud", here, 255);
+        rig.release("shroud", lamp, 255);
+        assert_eq!(rig.band(here), LightBand::Dark, "its own tile falls to the dark band");
+        assert!(shadow(&rig, here) && !shadow(&rig, lamp), "and the cloud moved no shadow either way");
+    }
+
+    /// What a viewer sees shrinks as the cloud takes the light from it, and
+    /// when the cloud has gone the light is what it was, to the last byte,
+    /// and so is what the viewer sees.
+    #[test]
+    fn a_viewer_sees_less_in_a_darkening_gas_and_all_of_it_again_once_it_has_faded() {
+        let mut rig = gassed(Light::white(40), vec![GasDef::new("shroud").spread(0).fade(20).darkens(100)]);
+        let (before, seen) = (rig.room_light(), rig.seen_count());
+        let far = Point::new(12, 4);
+        assert!(rig.sees(far));
+        let shroud = rig.gas("shroud");
+        for y in 2..=6 {
+            rig.app.world_mut().write_message(Release { gas: shroud, at: Point::new(12, y), amount: 255 });
+        }
+        rig.act(Wait);
+        assert!(!rig.sees(far) && rig.in_line(far), "in line, and unseen for the dark");
+        assert!(rig.seen_count() < seen, "the viewer sees less");
+        for _ in 0..40 {
+            rig.act(Wait);
+        }
+        assert_eq!(rig.app.world().resource::<Gases>().at(shroud, far), 0, "the cloud has gone");
+        assert_eq!(rig.room_light(), before, "and the light is exactly what it was");
+        assert_eq!(rig.seen_count(), seen, "as is what the viewer sees");
+    }
+
+    /// A gas that does not darken moves no light, and neither its cloud nor
+    /// a darkening gas's empty field asks for a cast: the pass finds nothing
+    /// to do and leaves the lighting unmarked, which is what the stealth
+    /// ranges read.
+    #[test]
+    fn a_gas_with_no_darkens_changes_no_light_and_costs_no_recast() {
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("reek").spread(0).fade(0), GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let before = rig.room_light();
+        rig.release("reek", Point::new(12, 4), 255);
+        assert_eq!(rig.room_light(), before, "the light is what it was");
+
+        let darken = rig.app.world_mut().register_system(darken_by_gas);
+        let pass = rig.app.world_mut().register_system(relight);
+        let changed = rig.app.world_mut().register_system(|lighting: Res<Lighting>| lighting.is_changed());
+        let settle = |rig: &mut Rig| {
+            rig.app.world_mut().run_system(darken).expect("the gas's light ran");
+            rig.app.world_mut().run_system(pass).expect("the pass ran");
+        };
+        settle(&mut rig);
+        rig.app.world_mut().run_system(changed).expect("asked");
+        let reek = rig.gas("reek");
+        let salt = 0;
+        rig.app.world_mut().resource_scope(|world, mut gases: Mut<Gases>| {
+            let map = world.resource::<WorldMap>();
+            gases.release(reek, Point::new(9, 4), 200, map, salt);
+        });
+        settle(&mut rig);
+        assert!(!rig.app.world_mut().run_system(changed).expect("asked"), "more of a gas that takes no light, and nothing was recast");
+    }
+
+    /// A cloud left on a floor stays with that floor's field, and the frame
+    /// the player is back the light is what the cloud makes it, however
+    /// long the player was away.
+    #[test]
+    fn a_darkening_gas_on_a_floor_left_and_come_back_to_darkens_it_from_the_frame_of_arrival() {
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let heart = Point::new(12, 4);
+        rig.release("shroud", heart, 255);
+        assert_eq!(rig.band(heart), LightBand::Dark);
+        let player = rig.player;
+        rig.app.world_mut().write_message(WarpRequest::into_place(player, MapId(2)));
+        rig.app.update();
+        assert_eq!(rig.app.world().resource::<WorldMap>().current(), MapId(2));
+        assert_eq!(rig.band(heart), LightBand::Lit, "the other floor holds none of it");
+        rig.act(Wait);
+        rig.app.world_mut().write_message(WarpRequest::into_place(player, MapId(1)));
+        rig.app.update();
+        assert_eq!(rig.app.world().resource::<WorldMap>().current(), MapId(1));
+        assert_eq!(rig.band(heart), LightBand::Dark, "back, and dark in the frame of arrival");
+    }
+
+    /// A save puts a cloud back, and the light with it.
+    #[test]
+    fn a_darkening_gas_a_save_put_back_darkens_the_light_it_darkened() {
+        let mut rig = gassed(Light::white(100), vec![GasDef::new("shroud").spread(0).fade(0).darkens(90)]);
+        let heart = Point::new(12, 4);
+        rig.release("shroud", heart, 255);
+        let saved = rig.app.world().resource::<Gases>().export();
+        rig.app.world_mut().resource_mut::<Gases>().import(Vec::new());
+        rig.app.update();
+        assert_eq!(rig.band(heart), LightBand::Lit, "the cloud is gone");
+        rig.app.world_mut().resource_mut::<Gases>().import(saved);
+        rig.app.update();
+        assert_eq!(rig.band(heart), LightBand::Dark, "and back");
     }
 
     /// Whether the player is shown `e`, by the one question every view asks.

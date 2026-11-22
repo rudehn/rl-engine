@@ -43,8 +43,8 @@ impl<T: Copy + Default + PartialEq> Default for MapFields<T> {
 impl<T: Copy + Default + PartialEq> MapFields<T> {
     /// Follows the map readers read: sets the field aside and takes up the
     /// next map's when the current map changes, and moves it with the window
-    /// when the window moves.
-    pub(crate) fn follow(&mut self, map: &WorldMap) {
+    /// when the window moves. Says whether it did either.
+    pub(crate) fn follow(&mut self, map: &WorldMap) -> bool {
         let (here, window) = (map.current(), map.window_tiles());
         if self.map != Some(here) {
             if let Some(left) = self.map {
@@ -61,9 +61,13 @@ impl<T: Copy + Default + PartialEq> MapFields<T> {
                 self.field.set(p - window.origin(), v);
             }
             self.map = Some(here);
+            true
         } else if window != self.window {
             self.field.reframe(window.origin() - self.window.origin(), window.width, window.height);
             self.window = window;
+            true
+        } else {
+            false
         }
     }
 

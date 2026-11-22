@@ -2,9 +2,9 @@
 //! fades and hides what is behind it is the engine's.
 //!
 //! A [`GasDef`] holds only what the engine acts on: how fast it spreads and
-//! fades, the concentration that hides what is behind it, whether fire
-//! catches in it, and a status it inflicts on whoever breathes enough of it.
-//! Anything else a gas does is the game's.
+//! fades, the concentration that hides what is behind it, how much of the
+//! light it takes, whether fire catches in it, and a status it inflicts on
+//! whoever breathes enough of it. Anything else a gas does is the game's.
 //!
 //! A gas is a [`TileField<u8>`] of concentrations. [`release`] puts some down
 //! at a point, and what the cell has no room for spills outward at once, so a
@@ -41,6 +41,10 @@ pub struct GasDef {
     pub fade: u8,
     /// The concentration at or above which it hides what is behind it.
     pub veils_at: Option<u8>,
+    /// The percent of the light in its cell it takes at full concentration,
+    /// and in proportion to its concentration below that: a darkness that
+    /// spreads and fades as a gas does.
+    pub darkens: Option<u8>,
     /// Whether fire catches in it, burning it away.
     pub burns: bool,
     /// What breathing enough of it does.
@@ -70,9 +74,10 @@ impl Named for GasDef {
 
 impl GasDef {
     /// A gas called `name` that spreads at half speed, fades a tenth a turn,
-    /// hides nothing, does not burn and does nothing to whoever breathes it.
+    /// hides nothing, takes no light, does not burn and does nothing to
+    /// whoever breathes it.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), spread: 50, fade: 10, veils_at: None, burns: false, inflicts: None }
+        Self { name: name.into(), spread: 50, fade: 10, veils_at: None, darkens: None, burns: false, inflicts: None }
     }
 
     /// Builder: sets `spread`.
@@ -90,6 +95,13 @@ impl GasDef {
     /// Builder: it hides what is behind it at or above `concentration`.
     pub fn veils_at(mut self, concentration: u8) -> Self {
         self.veils_at = Some(concentration);
+        self
+    }
+
+    /// Builder: at full concentration it takes `pct` percent of the light in
+    /// its cell, and in proportion to its concentration below that.
+    pub fn darkens(mut self, pct: u8) -> Self {
+        self.darkens = Some(pct);
         self
     }
 
@@ -111,6 +123,15 @@ impl GasDef {
         self.veils_at.is_some_and(|at| concentration >= at)
     }
 
+    /// The share of the light in its cell `concentration` of it takes, out of
+    /// 255, the unit a darkness is measured in, so a gas and a
+    /// [`Glow::darkness`](atglyph_grid::Glow::darkness) blend as two darknesses
+    /// do. Nothing for a gas that does not darken, and never more than all of
+    /// it, whatever percent was written.
+    pub fn shade(&self, concentration: u8) -> u8 {
+        self.darkens.map_or(0, |pct| (u32::from(concentration) * u32::from(pct.min(100)) / 100) as u8)
+    }
+
     /// What breathing `concentration` of it inflicts, if that is enough to.
     pub fn breathed(&self, concentration: u8) -> Option<Breath> {
         self.inflicts.filter(|b| concentration > 0 && concentration >= b.at)
@@ -128,6 +149,8 @@ struct Authored {
     fade: u8,
     #[serde(default)]
     veils_at: Option<u8>,
+    #[serde(default)]
+    darkens: Option<u8>,
     #[serde(default)]
     burns: bool,
     #[serde(default)]
@@ -157,6 +180,9 @@ impl Named for Authored {
 /// - `fade`: percent lost from each cell a turn, and at least one unit; 10.
 /// - `veils_at`: the concentration, 1 to 255, at or above which it hides what
 ///   is behind it; hides nothing when left out.
+/// - `darkens`: the percent, 0 to 100, of the light in its cell it takes at
+///   full concentration, and in proportion below that; takes none when left
+///   out.
 /// - `burns`: whether fire catches in it; false.
 /// - `inflicts`: `(at, status, turns)`, a status for whoever breathes `at` or
 ///   more, a turn at a time, for `turns`, a number or dice, `"1d3+1"`;
@@ -190,7 +216,15 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<GasDef>, ContentEr
                 None
             }
         });
-        defs.push(GasDef { name: a.name.clone(), spread: a.spread.min(100), fade: a.fade.min(100), veils_at: a.veils_at, burns: a.burns, inflicts });
+        defs.push(GasDef {
+            name: a.name.clone(),
+            spread: a.spread.min(100),
+            fade: a.fade.min(100),
+            veils_at: a.veils_at,
+            darkens: a.darkens.map(|pct| pct.min(100)),
+            burns: a.burns,
+            inflicts,
+        });
     }
     if !errors.is_empty() {
         return Err(ContentError::Invalid(errors));
@@ -384,6 +418,26 @@ mod tests {
         );
         let refused = load(r#"[(name: "smoke", spreads: 50)]"#, &names).expect_err("no such field").to_string();
         assert!(refused.contains("spreads"), "{refused}");
+    }
+
+    /// A darkening gas takes a share of the light that grows with how thick
+    /// it is, up to its percent at full concentration and never past all of
+    /// it; a gas with no `darkens` takes nothing however thick.
+    #[test]
+    fn a_darkening_gas_takes_a_share_of_the_light_in_proportion_to_how_thick_it_is() {
+        let shroud = GasDef::new("shroud").darkens(90);
+        assert_eq!((shroud.shade(0), shroud.shade(128), shroud.shade(FULL)), (0, 115, 229), "ninety percent of 255 at full");
+        for c in 0..FULL {
+            assert!(shroud.shade(c) <= shroud.shade(c + 1), "thicker never takes less, at {c}");
+        }
+        assert_eq!(GasDef::new("reek").shade(FULL), 0, "a gas with no `darkens` takes nothing");
+        assert_eq!(GasDef::new("pitch").darkens(100).shade(FULL), 255, "all of it");
+        assert_eq!(GasDef::new("pitch").darkens(200).shade(FULL), 255, "and never more");
+        let names = Names::new();
+        let gases = load(r#"[(name: "shroud", darkens: Some(90)), (name: "pitch", darkens: Some(150)), (name: "reek")]"#, &names).unwrap();
+        assert_eq!(gases.get(gases.expect("shroud")).darkens, Some(90), "read from a file");
+        assert_eq!(gases.get(gases.expect("pitch")).darkens, Some(100), "held to a hundred, as `spread` and `fade` are");
+        assert_eq!(gases.get(gases.expect("reek")).darkens, None, "none when left out");
     }
 
     /// A turn's rolls, hashed from `salt` and the cell as a caller hashes

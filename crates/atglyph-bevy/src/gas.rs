@@ -4,7 +4,8 @@
 //! [`atglyph_rules::gas`]. This keeps one field per gas per map in [`Gases`],
 //! gives off what [`Release`] asks for and what a [`Vents`] entity puts out,
 //! steps every gas a whole turn at a time, writes the gas thick enough to hide
-//! what is behind it into the map's veil, and reports whoever breathes it.
+//! what is behind it into the map's veil, tells the [`Lighting`] what a gas
+//! that darkens takes from each cell, and reports whoever breathes it.
 //!
 //! What spills where and which way a cloud swirls are hashed from the run's
 //! seed, the turn and the cell, as fire's rolls are, so a cloud spreads the
@@ -16,11 +17,13 @@
 use crate::app::EngineApp;
 use atglyph_core::Point;
 use atglyph_core::seed::position_hash;
-use atglyph_rules::gas::{self, GasId};
+use atglyph_rules::Registry;
+use atglyph_rules::gas::{self, GasDef, GasId};
 use bevy::prelude::*;
 
 use crate::components::{Actor, Position};
 use crate::fields::{MapFields, SavedField};
+use crate::lighting::Lighting;
 use crate::places::{MapId, OnMap};
 use crate::registries::Registries;
 use crate::seed::Seed;
@@ -33,6 +36,9 @@ use crate::world::WorldMap;
 pub struct Gases {
     /// One per registered gas, by id.
     layers: Vec<MapFields<u8>>,
+    /// Moved whenever what a darkening gas holds may have, so the light asks
+    /// again only then rather than reading every cell on every pass.
+    stirred: u64,
 }
 
 impl Gases {
@@ -60,12 +66,14 @@ impl Gases {
         let Some(layer) = self.layers.get_mut(gas.index()) else { return };
         let origin = layer.origin();
         gas::release(layer.field_mut(), p - origin, amount, |q| !map.blocks_projectiles(q + origin), |q| roll(salt, q + origin));
+        self.stirred += 1;
     }
 
     /// Takes every bit of `gas` out of `p`.
     pub(crate) fn clear_at(&mut self, gas: GasId, p: Point) {
         if let Some(layer) = self.layers.get_mut(gas.index()) {
             layer.update(p, |_| 0);
+            self.stirred += 1;
         }
     }
 
@@ -76,8 +84,24 @@ impl Gases {
             self.layers.resize_with(kinds, MapFields::default);
         }
         for layer in &mut self.layers {
-            layer.follow(map);
+            self.stirred += u64::from(layer.follow(map));
         }
+    }
+
+    /// What every darkening gas on the current map takes from the light, as
+    /// world cells and shares out of 255, sorted so two readings of the same
+    /// cloud are equal. A cell two gases darken is listed for each, and the
+    /// light blends them as it blends any two darknesses.
+    fn shades(&self, defs: &Registry<GasDef>) -> Vec<(Point, u8)> {
+        let mut cells: Vec<(Point, u8)> = defs
+            .iter()
+            .filter(|(_, def)| def.darkens.is_some())
+            .filter_map(|(id, def)| self.layers.get(id.index()).map(|layer| (layer, def)))
+            .flat_map(|(layer, def)| layer.cells().map(move |(p, c)| (p, def.shade(c))))
+            .filter(|(_, share)| *share > 0)
+            .collect();
+        cells.sort_unstable();
+        cells
     }
 
     /// Every gas on every map, for saving.
@@ -88,6 +112,7 @@ impl Gases {
     /// Replaces every gas with what a save held.
     pub fn import(&mut self, saved: impl IntoIterator<Item = (GasId, Vec<SavedField<u8>>)>) {
         self.layers.clear();
+        self.stirred += 1;
         for (gas, maps) in saved {
             if self.layers.len() <= gas.index() {
                 self.layers.resize_with(gas.index() + 1, MapFields::default);
@@ -166,6 +191,34 @@ pub(crate) fn release_gas(
     }
 }
 
+/// Tells the light what darkening gas on the current map takes from it,
+/// just before each recast, in the pass and in the frame.
+///
+/// Here rather than at the end of [`step_gases`] because a cloud's light also
+/// changes with no turn passing: the frame the player comes back to a floor
+/// that holds one, or a save puts one back, the field is fitted to the map
+/// and the light read from it before anybody decides or anything is drawn.
+///
+/// A game with no darkening gas, or no [`Lighting`], stops at the first
+/// question, and one with a cloud reads it only when [`Gases`] says it may
+/// have moved. A reading that finds the same shroud leaves the lighting
+/// unmarked, so nothing is recast for it.
+pub(crate) fn darken_by_gas(mut gases: ResMut<Gases>, registries: Res<Registries>, map: Res<WorldMap>, lighting: Option<ResMut<Lighting>>) {
+    let Some(mut lighting) = lighting else { return };
+    if registries.gases.iter().all(|(_, def)| def.darkens.is_none()) {
+        return;
+    }
+    gases.fit(registries.gases.len(), &map);
+    if lighting.shroud_read() == Some(gases.stirred) {
+        return;
+    }
+    lighting.bypass_change_detection().mark_shroud_read(gases.stirred);
+    let shades = gases.shades(&registries.gases);
+    if lighting.shroud_differs(map.current(), &shades) {
+        lighting.set_shroud(map.current(), shades);
+    }
+}
+
 /// What stepping gas reads and writes besides the gases themselves.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Air<'w, 's> {
@@ -205,7 +258,9 @@ pub(crate) fn step_gases(mut ends: MessageReader<TurnEnd>, mut gases: ResMut<Gas
         for (id, def) in registries.gases.iter() {
             let Some(layer) = gases.layers.get_mut(id.index()) else { continue };
             let origin = layer.origin();
+            let stirs = def.darkens.is_some() && !layer.field_mut().is_clear();
             gas::diffuse(layer.field_mut(), def, |p| !map.blocks_projectiles(p + origin), |p| roll(swirl, p + origin));
+            gases.stirred += u64::from(stirs);
         }
     }
     // Thick enough to hide what is behind it: into the veil the map reads
@@ -244,8 +299,8 @@ pub(crate) fn step_gases(mut ends: MessageReader<TurnEnd>, mut gases: ResMut<Gas
 }
 
 /// Gas: [`Gases`], given off by [`Release`] and [`Vents`], spread and faded
-/// every whole turn, hiding what is behind it and breathed by whoever stands
-/// in it.
+/// every whole turn, hiding what is behind it, taking the light where it
+/// darkens and breathed by whoever stands in it.
 ///
 /// Needs [`Registries`] with the gases in it and the run's [`Seed`]. A
 /// status a gas inflicts is landed by the engine's own
@@ -256,7 +311,8 @@ pub struct GasPlugin;
 impl Plugin for GasPlugin {
     fn build(&self, app: &mut App) {
         use crate::app::EngineApp;
-        use crate::plugin::{FieldSet, Turn};
+        use crate::lighting::{light_places, relight, update_lighting};
+        use crate::plugin::{DecideSet, EngineSet, FieldSet, Turn};
         app.init_resource::<Gases>()
             .reset_on_new_run::<Gases>()
             .add_message::<Release>()
@@ -265,7 +321,9 @@ impl Plugin for GasPlugin {
             .needs::<Registries>("GasPlugin", "`Registries`, with the gases in it, loaded with `gas::load`")
             .needs::<Seed>("GasPlugin", "`Seed(RunSeed(n))`, which a cloud's spill and swirls are hashed from")
             .add_effect::<crate::effects::Emit>()
-            .add_systems(Turn, (release_gas, step_gases).chain().in_set(FieldSet::Gas));
+            .add_systems(Turn, (release_gas, step_gases).chain().in_set(FieldSet::Gas))
+            .add_systems(Turn, darken_by_gas.in_set(DecideSet::Light).after(light_places).before(relight))
+            .add_systems(Update, darken_by_gas.in_set(EngineSet::Light).after(light_places).before(update_lighting));
     }
 
     fn finish(&self, app: &mut App) {
@@ -283,8 +341,7 @@ mod tests {
     use crate::testing::headless_app;
     use crate::turn::{Intent, Wait};
     use atglyph_grid::TileId;
-    use atglyph_rules::gas::GasDef;
-    use atglyph_rules::{Registry, StatusDef, StatusId};
+    use atglyph_rules::{StatusDef, StatusId};
 
     struct Rig {
         app: App,
