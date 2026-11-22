@@ -2821,6 +2821,7 @@ mod spotting {
         map.install_place(
             PLACE,
             PlaceBuild {
+                surface: Default::default(),
                 terrain,
                 entry: START,
                 exit: None,

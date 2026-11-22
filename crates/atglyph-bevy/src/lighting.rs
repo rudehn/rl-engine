@@ -824,7 +824,10 @@ pub(crate) fn tick_fuel(
 /// for every place it restores. Lit when built rather than when first
 /// entered, since a fixture on a map nobody reads is never cast. A tile
 /// that changes later keeps the fixture it was given: what a game does to
-/// the map after it is built is the game's to light.
+/// the map after it is built is the game's to light. What lies on the
+/// surface is the exception, marked [`SurfaceLight`] and kept true by
+/// [`relight_surface`], since it comes and goes in play by the engine's own
+/// fire.
 ///
 /// A streamed place is lit a chunk at a time, each time a chunk loads:
 /// the fixtures of a chunk that left stay where they were, and are cast
@@ -837,25 +840,66 @@ pub(crate) fn light_places(mut commands: Commands, map: Option<ResMut<WorldMap>>
     if map.unlit_places().next().is_none() && chunks.is_empty() {
         return;
     }
-    let mut glow_at = |map: &WorldMap, id: MapId, p: Point, tile: atglyph_grid::TileId| {
+    let mut glow_at = |map: &WorldMap, id: MapId, p: Point, tile: atglyph_grid::TileId, lying: bool| {
         if let Some(glow) = map.tables().lights.get(tile.index()).copied().flatten() {
-            commands.spawn((Position(p), OnMap(id), LightSource(glow)));
+            let mut fixture = commands.spawn((Position(p), OnMap(id), LightSource(glow)));
+            if lying {
+                fixture.insert(SurfaceLight);
+            }
         }
     };
     let unlit: Vec<MapId> = map.unlit_places().collect();
     for id in unlit {
-        if let Some(terrain) = map.place(id).and_then(|place| place.terrain()) {
+        if let Some((place, terrain)) = map.place(id).and_then(|place| Some((place, place.terrain()?))) {
             for (p, tile) in terrain.iter() {
-                glow_at(&map, id, p, tile);
+                glow_at(&map, id, p, tile, false);
+            }
+            for (p, tile) in place.surface_tiles() {
+                glow_at(&map, id, p, tile, true);
             }
         }
         map.mark_lit(id);
     }
     for (id, chunk) in chunks {
         for (p, tile) in map.chunk_tiles(id, chunk) {
-            glow_at(&map, id, p, tile);
+            glow_at(&map, id, p, tile, false);
+            if let Some(lying) = map.place(id).and_then(|place| place.surface(p)) {
+                glow_at(&map, id, p, lying, true);
+            }
         }
         map.mark_chunk_lit(id, chunk);
+    }
+}
+
+/// The light of a tile lying on the surface, which goes out when the tile
+/// does.
+#[derive(Component, Debug)]
+pub(crate) struct SurfaceLight;
+
+/// Puts the light of every cell whose surface changed right: what it shed
+/// goes, and what lies there now sheds its own.
+///
+/// Before [`light_places`], which reads the surface as it is, so a cell
+/// whose light is not up yet is left to it rather than lit twice.
+pub(crate) fn relight_surface(mut commands: Commands, map: Option<ResMut<WorldMap>>, fixtures: Query<(Entity, &Position, &OnMap), With<SurfaceLight>>) {
+    let Some(mut map) = map else { return };
+    // Asked through a shared borrow first, so a pass with nothing to put
+    // right never marks the map changed.
+    if !map.has_surface_lights() {
+        return;
+    }
+    let changed = map.take_surface_lights();
+    for (entity, at, on) in &fixtures {
+        if changed.contains(&(on.0, at.0)) {
+            commands.entity(entity).despawn();
+        }
+    }
+    for (id, p) in changed {
+        let lying = map.place(id).and_then(|place| place.surface(p));
+        let glow = lying.and_then(|tile| map.tables().lights[tile.index()]);
+        if let Some(glow) = glow.filter(|_| map.has_light_up(id, p)) {
+            commands.spawn((Position(p), OnMap(id), LightSource(glow), SurfaceLight));
+        }
     }
 }
 
@@ -892,8 +936,8 @@ impl Plugin for LightingPlugin {
             // Dark rather than the ambient the game chose: a new run writes
             // its own ambient in `NewRun`, as the first one did.
             .reset_on_new_run_with::<Lighting>(Lighting::dark)
-            .add_systems(Update, (light_places, update_lighting).chain().in_set(EngineSet::Light))
-            .add_systems(Turn, (light_places, relight).chain().in_set(DecideSet::Light))
+            .add_systems(Update, (relight_surface, light_places, update_lighting).chain().in_set(EngineSet::Light))
+            .add_systems(Turn, (relight_surface, light_places, relight).chain().in_set(DecideSet::Light))
             .add_observer(light_prop)
             .add_systems(Turn, tick_fuel.in_set(ResolveSet::Effects));
     }
@@ -942,7 +986,17 @@ mod tests {
             let (wall, floor) = (self.0.expect("wall"), self.0.expect("floor"));
             let terrain = Terrain::from_fn(20, 9, |p| if ROOM[p.y as usize].as_bytes()[p.x as usize] == b'#' { wall } else { floor });
             let ambient = self.1.get((map.0 as usize).wrapping_sub(1)).copied().unwrap_or(Light::DARK);
-            Ok(PlaceBuild { terrain, entry: Point::new(5, 4), exit: None, spots: Vec::new(), locks: Vec::new(), secrets: Vec::new(), ambient, peaceful: false })
+            Ok(PlaceBuild {
+                surface: Default::default(),
+                terrain,
+                entry: Point::new(5, 4),
+                exit: None,
+                spots: Vec::new(),
+                locks: Vec::new(),
+                secrets: Vec::new(),
+                ambient,
+                peaceful: false,
+            })
         }
 
         fn tiles(&self) -> TileTables {
@@ -1871,5 +1925,54 @@ mod tests {
         rig.act(Wait);
         assert_eq!(rig.app.world().resource::<Lighting>().band(Point::new(9, 5)), LightBand::Lit);
         assert!(shown(&mut rig, hiding), "and in a light's pool it is seen");
+    }
+
+    /// A glowing thing on the ground lights its cell from the moment it is
+    /// laid, in a place built with it or in play, and takes its light with
+    /// it when it goes.
+    #[test]
+    fn a_glowing_tile_on_the_ground_lights_the_dark_until_it_is_gone() {
+        let glow = atglyph_grid::Glow::new(200, 3, atglyph_grid::Rgb::new(120, 200, 160));
+        let mut tiles = TileRegistry::standard();
+        let cap = tiles.register(atglyph_grid::TileProps::floor("cap").on_surface().light(glow)).unwrap();
+        let dull = tiles.register(atglyph_grid::TileProps::floor("dull").on_surface()).unwrap();
+        let floor = tiles.expect("floor");
+        let built = Point::new(2, 2);
+        let mut surface = atglyph_grid::SurfaceLayer::default();
+        surface.set(built, Some(cap));
+        let mut map = WorldMap::new(tiles.tables());
+        let place = PlaceBuild {
+            surface,
+            terrain: Terrain::filled(16, 5, floor),
+            entry: Point::new(14, 2),
+            exit: None,
+            spots: Vec::new(),
+            locks: Vec::new(),
+            secrets: Vec::new(),
+            ambient: Light::DARK,
+            peaceful: false,
+        };
+        map.install_place(MapId::FIRST, place);
+        map.switch_to(MapId::FIRST);
+        let mut app = headless_app();
+        app.add_plugins((crate::fov::FovPlugin, LightingPlugin)).insert_resource(map);
+        app.world_mut().resource_mut::<NextState<crate::state::EngineState>>().set(crate::state::EngineState::Playing);
+        app.update();
+        app.update();
+        let light = |app: &App, p: Point| app.world().resource::<Lighting>().at(p).intensity;
+        assert!(light(&app, built) > 0, "laid when the place was built");
+
+        let laid = Point::new(9, 2);
+        assert_eq!(light(&app, laid), 0);
+        app.world_mut().resource_mut::<WorldMap>().set_surface(laid, Some(cap));
+        app.update();
+        assert!(light(&app, laid) > 0, "laid in play");
+
+        app.world_mut().resource_mut::<WorldMap>().set_surface(laid, Some(dull));
+        app.world_mut().resource_mut::<WorldMap>().set_surface(built, None);
+        app.update();
+        assert_eq!((light(&app, laid), light(&app, built)), (0, 0), "replaced or cleared, its light is gone");
+        let fixtures = app.world_mut().query_filtered::<(), With<SurfaceLight>>().iter(app.world()).count();
+        assert_eq!(fixtures, 0, "and nothing is left shining");
     }
 }

@@ -47,7 +47,7 @@ pub(crate) fn drawn(look: &TileLook) -> Look {
         cell = cell.on(color(bg));
     }
     let vary = look.vary.map_or(Vary::NONE, |(brightness, hue)| Vary::new(brightness, hue)).shimmering(look.shimmer);
-    Look { cell, glyphs: look.glyph.clone(), vary }
+    Look { cell, glyphs: look.glyph.clone(), vary, clear: look.bg.is_none() }
 }
 
 impl TileAppearance {

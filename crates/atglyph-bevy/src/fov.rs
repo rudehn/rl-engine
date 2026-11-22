@@ -223,4 +223,30 @@ mod tests {
             assert_ne!(app.world().get::<Viewshed>(kept).unwrap().origin, window.origin(), "lit {lit}: and stays kept");
         }
     }
+
+    /// Laying something that hides a cell and taking it away recasts sight
+    /// with nobody having moved.
+    #[test]
+    fn what_lies_on_the_ground_hides_what_is_behind_it_until_it_is_gone() {
+        let mut app = headless_app();
+        app.add_plugins(FovPlugin);
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let screen = tiles.register(atglyph_grid::TileProps::floor("screen").on_surface().opaque(true)).unwrap();
+        let start = crate::testing::ground_with(&mut app, tiles);
+        let player = app.world_mut().spawn((crate::components::Actor, Player, crate::components::Position(start), crate::components::Viewshed::new(8))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        let (near, behind) = (start.offset(2, 0), start.offset(4, 0));
+        let sees = |app: &App, p| app.world().get::<crate::components::Viewshed>(player).unwrap().can_see(p);
+        assert!(sees(&app, behind), "open ground");
+
+        app.world_mut().resource_mut::<WorldMap>().set_surface(near, Some(screen));
+        app.update();
+        assert!(sees(&app, near) && !sees(&app, behind), "the thing is seen and what is behind it is not");
+
+        app.world_mut().resource_mut::<WorldMap>().set_surface(near, None);
+        app.update();
+        assert!(sees(&app, behind), "and with it gone, it is seen again");
+    }
 }

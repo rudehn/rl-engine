@@ -27,6 +27,8 @@
 //! assert!(!seen.contains(Point::new(5, 1)), "a cell behind the wall is not");
 //! ```
 //!
+//! - [`SurfaceLayer`], [`TileStack`]: what lies on a cell's ground, and the one
+//!   reading of a cell's two tiles every rule goes through.
 //! - [`TileId`], [`TileProps`], [`TileRegistry`]: what a tile *is* lives in a
 //!   registry the game populates. Engine code asks the registry and never
 //!   matches on a tile enum, which is what lets a game add force fields or
@@ -66,6 +68,7 @@ pub mod light;
 pub mod region;
 pub mod slide;
 pub mod spatial;
+pub mod surface;
 pub mod targeting;
 pub mod terrain;
 pub mod tile;
@@ -76,6 +79,7 @@ pub use dijkstra::DijkstraMap;
 pub use field::{Around, TileField};
 pub use light::{Emitter, Glow, Light, LightBand, LightField, Rgb};
 pub use spatial::SpatialGrid;
+pub use surface::{SurfaceLayer, TileStack};
 pub use targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
 pub use terrain::{CostSource, OpacitySource, Terrain, TerrainView};
 pub use tile::{Burn, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
@@ -90,6 +94,7 @@ pub mod prelude {
     pub use crate::light::{Emitter, Glow, Light, LightBand, LightField, Rgb};
 
     pub use crate::spatial::SpatialGrid;
+    pub use crate::surface::{SurfaceLayer, TileStack};
     pub use crate::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use crate::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
     pub use crate::tile::{Burn, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};

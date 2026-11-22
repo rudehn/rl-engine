@@ -10,13 +10,13 @@
 //! does. A tile outside the window is not there to read, as a tile off the
 //! map is not.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atglyph_core::{Grid2D, GridRect, Point};
-use atglyph_grid::{BitGrid, CostSource, OpacitySource, Terrain, TileId, TileTables};
+use atglyph_grid::{BitGrid, CostSource, OpacitySource, SurfaceLayer, Terrain, TileId, TileStack, TileTables};
 use bevy::prelude::*;
 
-use crate::ground::{Ground, Loaded, Surface};
+use crate::ground::{Chunked, Ground, Loaded};
 use crate::places::{BuildError, ChunkLoaded, Lock, MapId, PlaceBuild, Spot, Streamed};
 use crate::secrets::Secret;
 
@@ -26,6 +26,9 @@ use crate::secrets::Secret;
 pub struct PlaceMap {
     /// The tiles, edits included.
     ground: Ground,
+    /// What lies on them. Kept beside the ground rather than in it, so a
+    /// streamed place keeps it whichever chunks are loaded.
+    surface: SurfaceLayer,
     /// Where an arrival from above stands.
     pub entry: Point,
     /// Where an arrival from below stands, if it goes deeper.
@@ -65,6 +68,21 @@ impl PlaceMap {
         self.ground.get(p)
     }
 
+    /// What lies on the ground at `p`, if anything.
+    pub fn surface(&self, p: Point) -> Option<TileId> {
+        self.surface.get(p)
+    }
+
+    /// Everything lying on the ground of the place, by cell in order.
+    pub fn surface_tiles(&self) -> impl Iterator<Item = (Point, TileId)> + '_ {
+        self.surface.iter()
+    }
+
+    /// Both tiles at `p`, or `None` where [`tile`](Self::tile) has none.
+    pub fn stack(&self, p: Point) -> Option<TileStack> {
+        Some(TileStack::new(self.ground.get(p)?, self.surface.get(p)))
+    }
+
     /// Every tile of a place built whole; `None` for a streamed one, which
     /// is never all there at once.
     pub fn terrain(&self) -> Option<&Terrain> {
@@ -78,7 +96,7 @@ impl PlaceMap {
     pub fn streamed(&self) -> Option<&Streamed> {
         match &self.ground {
             Ground::Whole(_) => None,
-            Ground::Streamed(surface) => Some(&surface.layout),
+            Ground::Streamed(chunked) => Some(&chunked.layout),
         }
     }
 }
@@ -108,6 +126,9 @@ pub struct WorldMap {
     /// reason other than their tile, such as thick smoke, and the world cell
     /// at its top-left.
     veil: (Point, BitGrid),
+    /// Cells whose surface changed what light they shed, for the lighting
+    /// to put right. A set, so a cell changed twice in a pass is lit once.
+    surface_lights: BTreeSet<(MapId, Point)>,
 }
 
 impl WorldMap {
@@ -122,6 +143,7 @@ impl WorldMap {
             current: MapId::ZERO,
             places: BTreeMap::new(),
             veil: (Point::ZERO, BitGrid::new(0, 0)),
+            surface_lights: BTreeSet::new(),
         }
     }
 
@@ -209,6 +231,7 @@ impl WorldMap {
         let secrets = build.secrets.into_iter().map(|s| Secret::hidden(s, build.terrain.get(s.at).unwrap_or(s.is))).collect();
         let place = PlaceMap {
             ground: Ground::Whole(build.terrain),
+            surface: build.surface,
             entry: build.entry,
             exit: build.exit,
             spots: build.spots,
@@ -288,8 +311,7 @@ impl WorldMap {
     /// one being read: an arrival on a map nobody is looking at still has
     /// to land on floor. False where the tile is not known.
     pub fn is_walkable_on(&self, map: MapId, p: Point) -> bool {
-        let tile = self.places.get(&map).and_then(|place| place.ground.get(p));
-        tile.is_some_and(|t| self.tables.walkable[t.index()])
+        self.places.get(&map).and_then(|place| place.stack(p)).is_some_and(|s| s.walkable(&self.tables))
     }
 
     /// Makes the built place `map` the one readers read. Returns whether it
@@ -318,7 +340,8 @@ impl WorldMap {
     /// it; [`stream`](Self::stream) loads what is round whoever arrives.
     pub fn install_streamed(&mut self, map: MapId, layout: Streamed) {
         let place = PlaceMap {
-            ground: Ground::Streamed(Surface::new(layout)),
+            ground: Ground::Streamed(Chunked::new(layout)),
+            surface: SurfaceLayer::default(),
             entry: layout.entry,
             exit: None,
             spots: Vec::new(),
@@ -345,13 +368,13 @@ impl WorldMap {
     /// kept, and whatever else was cast over the window is cast again by
     /// whoever cast it, as far as the move reaches it.
     pub fn stream(&mut self, map: MapId, around: Point, build: impl FnMut(Point) -> Result<Terrain, BuildError>) -> Result<Vec<ChunkLoaded>, BuildError> {
-        let Some(Ground::Streamed(surface)) = self.places.get_mut(&map).map(|p| &mut p.ground) else { return Ok(Vec::new()) };
-        let Some((centre, wanted)) = surface.following(around) else { return Ok(Vec::new()) };
-        if surface.holds(wanted) {
+        let Some(Ground::Streamed(chunked)) = self.places.get_mut(&map).map(|p| &mut p.ground) else { return Ok(Vec::new()) };
+        let Some((centre, wanted)) = chunked.following(around) else { return Ok(Vec::new()) };
+        if chunked.holds(wanted) {
             return Ok(Vec::new());
         }
-        let loaded = surface.load_round(centre, build)?;
-        let layout = surface.layout;
+        let loaded = chunked.load_round(centre, build)?;
+        let layout = chunked.layout;
         if map == self.current {
             self.generation += 1;
             self.lift_veil();
@@ -363,8 +386,8 @@ impl WorldMap {
     /// round `around`: false for a place built whole, or one already
     /// loaded round it, slack and all.
     pub(crate) fn wants_streaming(&self, map: MapId, around: Point) -> bool {
-        let Some(Ground::Streamed(surface)) = self.places.get(&map).map(|p| &p.ground) else { return false };
-        surface.following(around).is_some_and(|(_, wanted)| !surface.holds(wanted))
+        let Some(Ground::Streamed(chunked)) = self.places.get(&map).map(|p| &p.ground) else { return false };
+        chunked.following(around).is_some_and(|(_, wanted)| !chunked.holds(wanted))
     }
 
     /// Whether `p` on `map` is there to read, whether or not `map` is the
@@ -379,7 +402,7 @@ impl WorldMap {
         self.places
             .iter()
             .filter_map(|(id, p)| match &p.ground {
-                Ground::Streamed(surface) => Some(surface.unlit().map(move |c| (*id, c))),
+                Ground::Streamed(chunked) => Some(chunked.unlit().map(move |c| (*id, c))),
                 Ground::Whole(_) => None,
             })
             .flatten()
@@ -389,15 +412,15 @@ impl WorldMap {
     /// The tiles of a loaded chunk of the streamed place `map`, by cell.
     pub(crate) fn chunk_tiles(&self, map: MapId, chunk: Point) -> Vec<(Point, TileId)> {
         match self.places.get(&map).map(|p| &p.ground) {
-            Some(Ground::Streamed(surface)) => surface.chunk_tiles(chunk).collect(),
+            Some(Ground::Streamed(chunked)) => chunked.chunk_tiles(chunk).collect(),
             _ => Vec::new(),
         }
     }
 
     /// Notes that `chunk` of `map` has its light up.
     pub(crate) fn mark_chunk_lit(&mut self, map: MapId, chunk: Point) {
-        if let Some(Ground::Streamed(surface)) = self.places.get_mut(&map).map(|p| &mut p.ground) {
-            surface.mark_lit(chunk);
+        if let Some(Ground::Streamed(chunked)) = self.places.get_mut(&map).map(|p| &mut p.ground) {
+            chunked.mark_lit(chunk);
         }
     }
 
@@ -434,9 +457,78 @@ impl WorldMap {
         &self.tables
     }
 
-    /// The tile at `p`, or `None` outside the current map.
+    /// The tile at `p`, or `None` outside the current map. The cell's own
+    /// tile, whatever lies on it: [`stack`](Self::stack) is both.
     pub fn tile(&self, p: Point) -> Option<TileId> {
         self.active_place()?.ground.get(p)
+    }
+
+    /// What lies on the ground at `p` of the current map, if anything.
+    pub fn surface(&self, p: Point) -> Option<TileId> {
+        self.active_place()?.surface.get(p)
+    }
+
+    /// Both tiles at `p`, read as the one thing every rule sees, or `None`
+    /// outside the current map.
+    pub fn stack(&self, p: Point) -> Option<TileStack> {
+        self.active_place()?.stack(p)
+    }
+
+    /// Lays `tile` on the ground at `p` of the current map, or clears it
+    /// with `None`. Returns whether `p` was there to write.
+    ///
+    /// Sight, paths and any light it sheds follow, as for
+    /// [`set_tile`](Self::set_tile), and the ground under it is untouched.
+    ///
+    /// # Panics
+    /// Panics naming the tile if it is not one that lies on the surface:
+    /// what only a surface tile may do, burning away, would otherwise be
+    /// found out in the middle of a fire.
+    pub fn set_surface(&mut self, p: Point, tile: Option<TileId>) -> bool {
+        if let Some(t) = tile {
+            assert!(self.tables.surface[t.index()], "tile {:?} is a cell's own tile and cannot lie on the surface", self.tables.names[t.index()]);
+        }
+        let current = self.current;
+        let Some(place) = self.places.get_mut(&current) else { return false };
+        let Some(ground) = place.ground.get(p) else { return false };
+        let was = place.surface.set(p, tile);
+        self.note_change(TileStack::new(ground, was), TileStack::new(ground, tile));
+        let glow = |t: Option<TileId>| t.and_then(|t| self.tables.lights[t.index()]);
+        if glow(was) != glow(tile) {
+            self.surface_lights.insert((current, p));
+        }
+        true
+    }
+
+    /// Moves the epochs a change of a cell from `was` to `now` calls for.
+    fn note_change(&mut self, was: TileStack, now: TileStack) {
+        if was.opaque(&self.tables) != now.opaque(&self.tables) {
+            self.opacity_epoch += 1;
+        }
+        if was.walkable(&self.tables) != now.walkable(&self.tables) || was.move_cost(&self.tables) != now.move_cost(&self.tables) {
+            self.cost_epoch += 1;
+        }
+    }
+
+    /// Whether any surface change has left a light to put right.
+    pub(crate) fn has_surface_lights(&self) -> bool {
+        !self.surface_lights.is_empty()
+    }
+
+    /// The cells whose surface changed what light they shed since last
+    /// asked.
+    pub(crate) fn take_surface_lights(&mut self) -> BTreeSet<(MapId, Point)> {
+        std::mem::take(&mut self.surface_lights)
+    }
+
+    /// Whether the glowing tiles round `p` on `map` have had their light put
+    /// up. Until they have, whatever puts it up reads the surface as it then
+    /// is, so a change before then needs no light of its own.
+    pub(crate) fn has_light_up(&self, map: MapId, p: Point) -> bool {
+        self.places.get(&map).is_some_and(|place| match &place.ground {
+            Ground::Whole(_) => place.lit,
+            Ground::Streamed(chunked) => chunked.is_lit_at(p),
+        })
     }
 
     /// Sets the tile at `p` of the current map. Returns whether `p` was
@@ -444,19 +536,14 @@ impl WorldMap {
     pub fn set_tile(&mut self, p: Point, id: TileId) -> bool {
         let Some(place) = self.places.get_mut(&self.current) else { return false };
         let Some(was) = place.ground.set(p, id) else { return false };
-        let (was, now) = (was.index(), id.index());
-        if self.tables.opaque[was] != self.tables.opaque[now] {
-            self.opacity_epoch += 1;
-        }
-        if self.tables.walkable[was] != self.tables.walkable[now] || self.tables.move_cost[was] != self.tables.move_cost[now] {
-            self.cost_epoch += 1;
-        }
+        let lying = place.surface.get(p);
+        self.note_change(TileStack::new(was, lying), TileStack::new(id, lying));
         true
     }
 
     /// Whether an actor can stand on `p` now.
     pub fn is_walkable(&self, p: Point) -> bool {
-        self.tile(p).is_some_and(|t| self.tables.walkable[t.index()])
+        self.stack(p).is_some_and(|s| s.walkable(&self.tables))
     }
 
     /// Whether a diagonal step may pass beside `p`: only beside something
@@ -485,13 +572,13 @@ impl WorldMap {
 
     /// Whether `p` stops a projectile. Unloaded tiles do.
     pub(crate) fn blocks_projectiles(&self, p: Point) -> bool {
-        self.tile(p).is_none_or(|t| self.tables.blocks_projectiles[t.index()])
+        self.stack(p).is_none_or(|s| s.blocks_projectiles(&self.tables))
     }
 
     /// Entry cost of `p`, or `None` if not walkable or not loaded.
     pub(crate) fn cost(&self, p: Point) -> Option<u32> {
-        let t = self.tile(p)?;
-        self.tables.walkable[t.index()].then(|| self.tables.move_cost[t.index()])
+        let stack = self.stack(p)?;
+        stack.walkable(&self.tables).then(|| stack.move_cost(&self.tables))
     }
 
     /// Whether `p` is inside the current map's window: anywhere on a place
@@ -536,14 +623,15 @@ impl WorldMap {
             .map(|(id, p)| {
                 let (terrain, streamed) = match &p.ground {
                     Ground::Whole(terrain) => (terrain.clone(), None),
-                    Ground::Streamed(surface) => {
-                        (Terrain::filled(0, 0, TileId(0)), Some(StreamedSave { layout: surface.layout, edits: surface.edits(), made: surface.made() }))
+                    Ground::Streamed(chunked) => {
+                        (Terrain::filled(0, 0, TileId(0)), Some(StreamedSave { layout: chunked.layout, edits: chunked.edits(), made: chunked.made() }))
                     }
                 };
                 (
                     *id,
                     PlaceSave {
                         terrain,
+                        surface: p.surface.clone(),
                         streamed,
                         entry: p.entry,
                         exit: p.exit,
@@ -569,7 +657,7 @@ impl WorldMap {
             .into_iter()
             .map(|(id, p)| {
                 let ground = match p.streamed {
-                    Some(StreamedSave { layout, edits, made }) => Ground::Streamed(Surface::restored(layout, edits, made)),
+                    Some(StreamedSave { layout, edits, made }) => Ground::Streamed(Chunked::restored(layout, edits, made)),
                     None => Ground::Whole(p.terrain),
                 };
                 let mut secrets = p.secrets;
@@ -578,6 +666,7 @@ impl WorldMap {
                 }
                 let place = PlaceMap {
                     ground,
+                    surface: p.surface,
                     entry: p.entry,
                     exit: p.exit,
                     spots: p.spots,
@@ -591,6 +680,7 @@ impl WorldMap {
                 (id, place)
             })
             .collect();
+        self.surface_lights.clear();
         self.current = MapId::ZERO;
         self.switch_to(save.current);
         self.generation += 1;
@@ -604,6 +694,10 @@ pub struct PlaceSave {
     /// The tiles of a place built whole; none for a streamed place, whose
     /// chunks are built again from its rules.
     pub terrain: atglyph_grid::Terrain,
+    /// What lies on the ground; nothing in a save written before anything
+    /// could, and left out of a save where nothing does.
+    #[serde(default, skip_serializing_if = "SurfaceLayer::is_empty")]
+    pub surface: SurfaceLayer,
     /// How a streamed place is laid out and what was changed on it; none
     /// for a place built whole, and in a save written before places could
     /// be streamed.
@@ -695,15 +789,15 @@ impl<'a> WindowView<'a> {
         self.idx_point(idx) + self.window.origin()
     }
 
-    /// The tile at world `p`, as [`WorldMap::tile`] reads it.
-    fn tile(&self, p: Point) -> Option<TileId> {
-        self.place?.ground.get(p)
+    /// Both tiles at world `p`, as [`WorldMap::stack`] reads them.
+    fn stack(&self, p: Point) -> Option<TileStack> {
+        self.place?.stack(p)
     }
 
     /// Whether world `p` can be stood on now, as [`WorldMap::is_walkable`]
     /// reads it.
     fn is_walkable(&self, p: Point) -> bool {
-        self.tile(p).is_some_and(|t| self.map.tables.walkable[t.index()])
+        self.stack(p).is_some_and(|s| s.walkable(&self.map.tables))
     }
 }
 
@@ -723,7 +817,7 @@ impl OpacitySource for WindowView<'_> {
     fn is_opaque_idx(&self, idx: usize) -> bool {
         let p = self.world(idx);
         let (origin, veil) = &self.map.veil;
-        self.tile(p).is_none_or(|t| self.map.tables.opaque[t.index()]) || veil.contains(p - *origin)
+        self.stack(p).is_none_or(|s| s.opaque(&self.map.tables)) || veil.contains(p - *origin)
     }
 }
 
@@ -737,11 +831,12 @@ impl CostSource for WindowView<'_> {
             if self.map.lock(p).is_some() {
                 return None;
             }
-            let into = self.tile(p).and_then(|t| self.map.tables.opens[t.index()])?.index();
-            self.map.tables.walkable[into].then(|| atglyph_core::turn::BASE_ACTION_COST + self.map.tables.move_cost[into])
+            let shut = self.stack(p)?;
+            let open = TileStack::new(self.map.tables.opens[shut.ground.index()]?, shut.surface);
+            open.walkable(&self.map.tables).then(|| atglyph_core::turn::BASE_ACTION_COST + open.move_cost(&self.map.tables))
         };
-        let tile = self.tile(p)?;
-        let walked = self.map.tables.walkable[tile.index()].then(|| self.map.tables.move_cost[tile.index()]);
+        let stack = self.stack(p)?;
+        let walked = stack.walkable(&self.map.tables).then(|| stack.move_cost(&self.map.tables));
         walked.or_else(|| if self.opening { opened() } else { None })
     }
 
@@ -762,6 +857,7 @@ mod tests {
         let tiles = TileRegistry::standard();
         let locks = [Lock { at: Point::new(3, 1), key: Some(5) }, Lock { at: Point::new(6, 1), key: None }];
         let build = PlaceBuild {
+            surface: Default::default(),
             terrain: Terrain::filled(9, 3, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
@@ -803,6 +899,7 @@ mod tests {
     fn a_place_s_peace_comes_back_from_a_save_and_a_save_without_it_loads_none() {
         let tiles = TileRegistry::standard();
         let build = |peaceful| PlaceBuild {
+            surface: Default::default(),
             terrain: Terrain::filled(4, 4, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
@@ -825,5 +922,144 @@ mod tests {
         let mut older = WorldMap::new(tiles.tables());
         older.import(ron::from_str(&old).unwrap());
         assert!(!older.is_peaceful(MapId(1)), "it loads, with no place at peace");
+    }
+
+    /// A place of open floor with `lying` on it, and the map holding it.
+    fn floor_with(tiles: &TileRegistry, lying: &[(Point, TileId)]) -> WorldMap {
+        let mut surface = SurfaceLayer::default();
+        for (p, tile) in lying {
+            surface.set(*p, Some(*tile));
+        }
+        let build = PlaceBuild {
+            surface,
+            terrain: Terrain::filled(8, 4, tiles.expect("floor")),
+            entry: Point::new(1, 1),
+            exit: None,
+            spots: Vec::new(),
+            locks: Vec::new(),
+            secrets: Vec::new(),
+            ambient: atglyph_grid::Light::DARK,
+            peaceful: false,
+        };
+        let mut map = WorldMap::new(tiles.tables());
+        map.install_place(MapId(1), build);
+        map.switch_to(MapId(1));
+        map
+    }
+
+    #[test]
+    fn every_reading_of_a_cell_counts_what_lies_on_it() {
+        let mut tiles = TileRegistry::standard();
+        let mire = tiles.register(atglyph_grid::TileProps::floor("mire").on_surface().move_cost(250)).unwrap();
+        let block = tiles.register(atglyph_grid::TileProps::named("block").on_surface().opaque(true).blocks_projectiles(true)).unwrap();
+        let (slow, solid, open) = (Point::new(2, 1), Point::new(4, 1), Point::new(6, 1));
+        let map = floor_with(&tiles, &[(slow, mire), (solid, block)]);
+        assert_eq!((map.cost(slow), map.cost(solid), map.cost(open)), (Some(250), None, Some(100)));
+        assert!(map.is_walkable(slow) && !map.is_walkable(solid) && map.is_walkable(open));
+        assert!(!map.is_walkable_on(MapId(1), solid), "on a map being read or not");
+        assert!(map.blocks_projectiles(solid) && !map.blocks_projectiles(slow));
+        let view = map.view();
+        let idx = |p: Point| view.checked_idx(p).unwrap();
+        assert_eq!((view.cost_idx(idx(slow)), view.cost_idx(idx(solid))), (Some(250), None), "a flood prices it the same");
+        assert!(view.is_opaque_idx(idx(solid)) && !view.is_opaque_idx(idx(slow)), "and sight stops at it");
+        assert_eq!(map.tile(solid), Some(tiles.expect("floor")), "the ground under it is still the ground");
+    }
+
+    /// Whatever would change a cached flood or sight moves its epoch, and
+    /// laying what changes neither moves neither.
+    #[test]
+    fn laying_something_moves_the_epochs_only_for_what_it_changes() {
+        let mut tiles = TileRegistry::standard();
+        let stain = tiles.register(atglyph_grid::TileProps::floor("stain").on_surface()).unwrap();
+        let screen = tiles.register(atglyph_grid::TileProps::floor("screen").on_surface().opaque(true)).unwrap();
+        let mire = tiles.register(atglyph_grid::TileProps::floor("mire").on_surface().move_cost(250)).unwrap();
+        let mut map = floor_with(&tiles, &[]);
+        let at = Point::new(3, 2);
+        let epochs = |map: &WorldMap| (map.opacity_epoch(), map.cost_epoch());
+        let start = epochs(&map);
+        map.set_surface(at, Some(stain));
+        assert_eq!(epochs(&map), start, "a stain changes neither");
+        map.set_surface(at, Some(screen));
+        assert_eq!(epochs(&map), (start.0 + 1, start.1), "a screen changes sight");
+        map.set_surface(at, Some(mire));
+        assert_eq!(epochs(&map), (start.0 + 2, start.1 + 1), "and a mire in its place changes both back and over");
+    }
+
+    /// A change of the ground under something that hides the cell hides
+    /// nothing new, so no sight is cast again for it.
+    #[test]
+    fn changing_the_ground_under_what_hides_it_moves_no_sight() {
+        let mut tiles = TileRegistry::standard();
+        let screen = tiles.register(atglyph_grid::TileProps::floor("screen").on_surface().opaque(true)).unwrap();
+        let at = Point::new(3, 2);
+        let mut map = floor_with(&tiles, &[(at, screen)]);
+        let start = map.opacity_epoch();
+        map.set_tile(at, tiles.expect("wall"));
+        assert_eq!(map.opacity_epoch(), start);
+    }
+
+    #[test]
+    #[should_panic(expected = "\"floor\" is a cell's own tile")]
+    fn a_cell_s_own_tile_cannot_be_laid_on_the_surface() {
+        let tiles = TileRegistry::standard();
+        let mut map = floor_with(&tiles, &[]);
+        map.set_surface(Point::new(1, 1), Some(tiles.expect("floor")));
+    }
+
+    #[test]
+    fn nothing_can_be_laid_off_the_map() {
+        let mut tiles = TileRegistry::standard();
+        let stain = tiles.register(atglyph_grid::TileProps::floor("stain").on_surface()).unwrap();
+        let mut map = floor_with(&tiles, &[]);
+        assert!(!map.set_surface(Point::new(40, 40), Some(stain)));
+        assert_eq!(map.surface(Point::new(40, 40)), None);
+    }
+
+    #[test]
+    fn what_lies_on_a_place_comes_back_from_a_save_and_a_save_with_nothing_on_it_names_none() {
+        let mut tiles = TileRegistry::standard();
+        let stain = tiles.register(atglyph_grid::TileProps::floor("stain").on_surface()).unwrap();
+        let at = Point::new(5, 2);
+        let text = ron::to_string(&floor_with(&tiles, &[(at, stain)]).export()).unwrap();
+        let mut back = WorldMap::new(tiles.tables());
+        back.import(ron::from_str(&text).unwrap());
+        assert_eq!((back.surface(at), back.tile(at)), (Some(stain), Some(tiles.expect("floor"))));
+
+        let bare = ron::to_string(&floor_with(&tiles, &[]).export()).unwrap();
+        assert!(!bare.contains("surface"), "{bare}");
+        let mut older = WorldMap::new(tiles.tables());
+        older.import(ron::from_str(&bare).unwrap());
+        assert_eq!(older.surface(at), None, "and one written before there was a surface loads with nothing on it");
+    }
+
+    /// Kept beside the chunks, so it is there again when its chunk comes
+    /// back into the window and when a save brings the place back.
+    #[test]
+    fn what_lies_on_a_streamed_chunk_comes_back_with_the_chunk_and_through_a_save() {
+        use crate::testing::{STREAMED_CHUNK, StreamedGround};
+        let mut tiles = TileRegistry::standard();
+        let stain = tiles.register(atglyph_grid::TileProps::floor("stain").on_surface()).unwrap();
+        let floor = tiles.expect("floor");
+        let build = |_: Point| -> Result<Terrain, BuildError> { Ok(Terrain::filled(STREAMED_CHUNK, STREAMED_CHUNK, floor)) };
+        let layout = StreamedGround::layout();
+        let home = layout.entry;
+        let away = home.offset(3 * STREAMED_CHUNK, 0);
+        let mut map = WorldMap::new(tiles.tables());
+        map.install_streamed(MapId(1), layout);
+        map.switch_to(MapId(1));
+        map.stream(MapId(1), home, build).unwrap();
+        assert!(map.set_surface(home, Some(stain)));
+
+        map.stream(MapId(1), away, build).unwrap();
+        assert_eq!((map.tile(home), map.stack(home)), (None, None), "its chunk has left the window");
+        assert!(!map.set_surface(home, None), "and what is not loaded cannot be written");
+        map.stream(MapId(1), home, build).unwrap();
+        assert_eq!(map.surface(home), Some(stain), "it came back with its chunk");
+
+        let text = ron::to_string(&map.export()).unwrap();
+        let mut back = WorldMap::new(tiles.tables());
+        back.import(ron::from_str(&text).unwrap());
+        back.stream(MapId(1), home, build).unwrap();
+        assert_eq!(back.stack(home), Some(TileStack::new(floor, Some(stain))), "and through a save");
     }
 }

@@ -86,6 +86,7 @@ impl Outputs {
 #[derive(Debug)]
 pub struct BaseContext {
     terrain: Terrain,
+    surface: atglyph_grid::SurfaceLayer,
     tiles: TileRegistry,
     rng: Option<StdRng>,
     outputs: Outputs,
@@ -96,7 +97,7 @@ impl BaseContext {
     /// A context over `terrain`, with no stream until a chain installs a
     /// pass's own.
     pub fn new(terrain: Terrain, tiles: TileRegistry) -> Self {
-        Self { terrain, tiles, rng: None, outputs: Outputs::default(), snapshots: None }
+        Self { terrain, surface: atglyph_grid::SurfaceLayer::default(), tiles, rng: None, outputs: Outputs::default(), snapshots: None }
     }
 
     /// A blank terrain of the given size filled with `fill`.
@@ -124,6 +125,18 @@ impl BaseContext {
     /// The terrain being built, mutably.
     pub fn terrain_mut(&mut self) -> &mut Terrain {
         &mut self.terrain
+    }
+
+    /// What lies on the ground being built, which
+    /// [`PlaceBuild::from_context`](crate::PlaceBuild::from_context) carries
+    /// to the place.
+    pub fn surface(&self) -> &atglyph_grid::SurfaceLayer {
+        &self.surface
+    }
+
+    /// What lies on the ground being built, mutably.
+    pub fn surface_mut(&mut self) -> &mut atglyph_grid::SurfaceLayer {
+        &mut self.surface
     }
 
     /// The tile registry the terrain's ids refer to.

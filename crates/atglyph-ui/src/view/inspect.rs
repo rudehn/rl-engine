@@ -459,8 +459,8 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
     // The ground first, since it is there whether or not anything stands
     // on it: what a burnt cell is now, and what hangs in the air over it.
     let cursor = view.cursor;
-    if let Some(tile) = duelists.map.tile(cursor) {
-        view.ground = duelists.map.tables().names.get(tile.index()).cloned().unwrap_or_default();
+    if let Some(stack) = duelists.map.stack(cursor) {
+        view.ground = duelists.map.tables().names.get(stack.top().index()).cloned().unwrap_or_default();
     }
     view.burning = duelists.fire.as_deref().is_some_and(|f| f.is_burning(cursor));
     view.gas = duelists.gases.as_deref().and_then(|g| g.densest(cursor)).map(|(gas, _)| duelists.registries.gases.name(gas).to_string());
@@ -826,6 +826,39 @@ mod tests {
         assert_eq!(numbers(&stage), ("pebble".into(), None, None, "0".into()), "and a thing with none has none");
     }
 
+    /// What lies on the ground is what is seen there, so it is what the
+    /// cursor names.
+    #[test]
+    fn the_cursor_names_what_lies_on_the_ground_over_the_ground_itself() {
+        let mut stage = stage();
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let growth = tiles.register(atglyph_grid::TileProps::floor("growth").on_surface()).unwrap();
+        let at = stage.at;
+        let here = stage.app.world().resource::<WorldMap>().current();
+        let mut surface = atglyph_grid::SurfaceLayer::default();
+        surface.set(at, Some(growth));
+        let mut map = WorldMap::new(tiles.tables());
+        map.install_place(
+            here,
+            atglyph_bevy::PlaceBuild {
+                surface,
+                terrain: atglyph_grid::Terrain::filled(at.x + 4, at.y + 4, tiles.expect("floor")),
+                entry: at,
+                exit: None,
+                spots: Vec::new(),
+                locks: Vec::new(),
+                secrets: Vec::new(),
+                ambient: atglyph_grid::Light::DARK,
+                peaceful: false,
+            },
+        );
+        map.switch_to(here);
+        stage.app.insert_resource(map);
+        stage.tick();
+        stage.press(CursorKeys::default().look);
+        assert_eq!(stage.app.world().resource::<InspectView>().ground, "growth");
+    }
+
     /// The ground is always something: the cursor names the tile it is
     /// over, and says when it burns.
     #[test]
@@ -906,6 +939,7 @@ mod tests {
         stage.app.world_mut().resource_mut::<WorldMap>().install_place(
             town,
             atglyph_bevy::PlaceBuild {
+                surface: Default::default(),
                 terrain: atglyph_grid::Terrain::filled(12, 9, floor),
                 entry: Point::new(4, 4),
                 exit: None,

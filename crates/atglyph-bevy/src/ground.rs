@@ -24,7 +24,7 @@ pub(crate) enum Ground {
     /// Every tile, built at once.
     Whole(Terrain),
     /// The chunks within reach, built as they come into it.
-    Streamed(Surface),
+    Streamed(Chunked),
 }
 
 impl Ground {
@@ -32,7 +32,7 @@ impl Ground {
     pub(crate) fn bounds(&self) -> GridRect {
         match self {
             Ground::Whole(terrain) => terrain.bounds(),
-            Ground::Streamed(surface) => surface.layout.bounds(),
+            Ground::Streamed(chunked) => chunked.layout.bounds(),
         }
     }
 
@@ -40,7 +40,7 @@ impl Ground {
     pub(crate) fn get(&self, p: Point) -> Option<TileId> {
         match self {
             Ground::Whole(terrain) => terrain.get(p),
-            Ground::Streamed(surface) => surface.get(p),
+            Ground::Streamed(chunked) => chunked.get(p),
         }
     }
 
@@ -52,7 +52,7 @@ impl Ground {
                 let was = terrain.get(p)?;
                 terrain.set(p, id).then_some(was)
             }
-            Ground::Streamed(surface) => surface.set(p, id),
+            Ground::Streamed(chunked) => chunked.set(p, id),
         }
     }
 
@@ -60,7 +60,7 @@ impl Ground {
     pub(crate) fn window(&self) -> GridRect {
         match self {
             Ground::Whole(terrain) => terrain.bounds(),
-            Ground::Streamed(surface) => surface.window_tiles(),
+            Ground::Streamed(chunked) => chunked.window_tiles(),
         }
     }
 }
@@ -76,20 +76,20 @@ struct Chunk {
 /// A streamed place's chunks: the window loaded round the player, the
 /// edits of every chunk out of it, and which chunks have ever been built.
 #[derive(Debug)]
-pub(crate) struct Surface {
+pub(crate) struct Chunked {
     pub(crate) layout: Streamed,
     /// The loaded chunks, in chunks; empty until the first load.
     window: GridRect,
     /// The chunk the window was made round, which it stays round while the
     /// player is within the layout's slack of it; `None` until the first
-    /// load, and in a surface restored from a save.
+    /// load, and in chunks restored from a save.
     centre: Option<Point>,
     /// The window's chunks, row by row.
     chunks: Vec<Chunk>,
     /// The edits of every chunk out of the window that has any.
     kept: BTreeMap<Point, BTreeMap<u32, TileId>>,
     /// The tiles of the chunks that left the window last, edits laid on,
-    /// the last to leave at the back: at most [`Surface::keeps`] of them.
+    /// the last to leave at the back: at most [`Chunked::keeps`] of them.
     /// A list, not a map, because it is a handful of chunks searched once
     /// for each chunk that comes in.
     left: VecDeque<(Point, Terrain)>,
@@ -110,11 +110,16 @@ pub(crate) struct Loaded {
     pub(crate) first: bool,
 }
 
-impl Surface {
-    /// A surface laid out as `layout`, nothing loaded and nothing built.
-    pub(crate) fn new(layout: Streamed) -> Surface {
+impl Chunked {
+    /// Whether the chunk holding `p` has its light up.
+    pub(crate) fn is_lit_at(&self, p: Point) -> bool {
+        self.lit.contains(Point::new(p.x.div_euclid(self.layout.chunk), p.y.div_euclid(self.layout.chunk)))
+    }
+
+    /// Chunks laid out as `layout`, nothing loaded and nothing built.
+    pub(crate) fn new(layout: Streamed) -> Chunked {
         let (w, h) = layout.chunks;
-        Surface {
+        Chunked {
             layout,
             window: GridRect::new(0, 0, 0, 0),
             centre: None,
@@ -126,15 +131,15 @@ impl Surface {
         }
     }
 
-    /// A surface restored from its edits and the chunks once built, with
+    /// Chunks restored from its edits and the chunks once built, with
     /// nothing loaded: the next load rebuilds what it needs.
-    pub(crate) fn restored(layout: Streamed, edits: Vec<(Point, Vec<(u32, TileId)>)>, made: Vec<Point>) -> Surface {
-        let mut surface = Surface::new(layout);
-        surface.kept = edits.into_iter().map(|(chunk, e)| (chunk, e.into_iter().collect())).collect();
+    pub(crate) fn restored(layout: Streamed, edits: Vec<(Point, Vec<(u32, TileId)>)>, made: Vec<Point>) -> Chunked {
+        let mut chunked = Chunked::new(layout);
+        chunked.kept = edits.into_iter().map(|(chunk, e)| (chunk, e.into_iter().collect())).collect();
         for chunk in made {
-            surface.made.insert(chunk);
+            chunked.made.insert(chunk);
         }
-        surface
+        chunked
     }
 
     /// The window in tiles; empty until the first load.
@@ -326,27 +331,27 @@ mod tests {
 
     #[test]
     fn a_load_builds_what_is_new_and_says_which_chunks_are_first() {
-        let mut surface = Surface::new(layout());
-        let loaded = surface.load(GridRect::new(0, 0, 2, 2), build).unwrap();
+        let mut chunked = Chunked::new(layout());
+        let loaded = chunked.load(GridRect::new(0, 0, 2, 2), build).unwrap();
         assert_eq!(loaded.len(), 4);
         assert!(loaded.iter().all(|l| l.first));
-        assert_eq!(surface.get(Point::new(5, 1)), Some(TileId(1)), "the second chunk across");
-        assert_eq!(surface.get(Point::new(9, 1)), None, "the third is not loaded");
-        let moved = surface.load(GridRect::new(1, 0, 2, 2), build).unwrap();
+        assert_eq!(chunked.get(Point::new(5, 1)), Some(TileId(1)), "the second chunk across");
+        assert_eq!(chunked.get(Point::new(9, 1)), None, "the third is not loaded");
+        let moved = chunked.load(GridRect::new(1, 0, 2, 2), build).unwrap();
         assert_eq!(moved.iter().map(|l| l.chunk).collect::<Vec<_>>(), [Point::new(2, 0), Point::new(2, 1)], "only the new column is built");
-        assert_eq!(surface.get(Point::new(1, 1)), None, "the first column left");
+        assert_eq!(chunked.get(Point::new(1, 1)), None, "the first column left");
     }
 
     #[test]
     fn an_edit_outlives_its_chunk_leaving_and_comes_back_with_it() {
-        let mut surface = Surface::new(layout());
-        surface.load(GridRect::new(0, 0, 2, 2), build).unwrap();
-        assert_eq!(surface.set(Point::new(1, 1), TileId(9)), Some(TileId(0)));
-        surface.load(GridRect::new(2, 0, 2, 2), build).unwrap();
-        assert_eq!(surface.edits(), [(Point::new(0, 0), vec![(5, TileId(9))])], "kept while out of the window");
-        let back = surface.load(GridRect::new(0, 0, 2, 2), build).unwrap();
+        let mut chunked = Chunked::new(layout());
+        chunked.load(GridRect::new(0, 0, 2, 2), build).unwrap();
+        assert_eq!(chunked.set(Point::new(1, 1), TileId(9)), Some(TileId(0)));
+        chunked.load(GridRect::new(2, 0, 2, 2), build).unwrap();
+        assert_eq!(chunked.edits(), [(Point::new(0, 0), vec![(5, TileId(9))])], "kept while out of the window");
+        let back = chunked.load(GridRect::new(0, 0, 2, 2), build).unwrap();
         assert!(back.iter().all(|l| !l.first), "built before, so none is a first");
-        assert_eq!(surface.get(Point::new(1, 1)), Some(TileId(9)), "laid back on the rebuilt chunk");
+        assert_eq!(chunked.get(Point::new(1, 1)), Some(TileId(9)), "laid back on the rebuilt chunk");
     }
 
     /// [`build`], counting every chunk built in `built`.
@@ -362,19 +367,19 @@ mod tests {
     /// changed.
     #[test]
     fn a_chunk_left_and_come_back_to_is_not_built_again_and_is_as_it_was_left() {
-        let mut surface = Surface::new(layout());
+        let mut chunked = Chunked::new(layout());
         let mut built = Vec::new();
-        surface.load(GridRect::new(0, 0, 2, 2), counting(&mut built)).unwrap();
-        surface.set(Point::new(1, 1), TileId(9));
-        let before: Vec<(Point, TileId)> = surface.chunk_tiles(Point::new(0, 0)).collect();
-        surface.load(GridRect::new(2, 0, 2, 2), counting(&mut built)).unwrap();
+        chunked.load(GridRect::new(0, 0, 2, 2), counting(&mut built)).unwrap();
+        chunked.set(Point::new(1, 1), TileId(9));
+        let before: Vec<(Point, TileId)> = chunked.chunk_tiles(Point::new(0, 0)).collect();
+        chunked.load(GridRect::new(2, 0, 2, 2), counting(&mut built)).unwrap();
         built.clear();
-        let back = surface.load(GridRect::new(0, 0, 2, 2), counting(&mut built)).unwrap();
+        let back = chunked.load(GridRect::new(0, 0, 2, 2), counting(&mut built)).unwrap();
         assert!(built.is_empty(), "nothing built coming back: {built:?}");
         assert_eq!(back.len(), 4, "every chunk that came back is still said to have come in");
         assert!(back.iter().all(|l| !l.first));
-        assert_eq!(surface.chunk_tiles(Point::new(0, 0)).collect::<Vec<_>>(), before, "tile for tile as it was left");
-        assert_eq!(surface.edits(), [(Point::new(0, 0), vec![(5, TileId(9))])], "and its edit still kept");
+        assert_eq!(chunked.chunk_tiles(Point::new(0, 0)).collect::<Vec<_>>(), before, "tile for tile as it was left");
+        assert_eq!(chunked.edits(), [(Point::new(0, 0), vec![(5, TileId(9))])], "and its edit still kept");
     }
 
     /// Only so many chunks out of the window are kept, the ones left last:
@@ -383,49 +388,49 @@ mod tests {
     #[test]
     fn only_the_chunks_left_last_are_kept() {
         let row = Streamed { chunks: (30, 1), ..layout() };
-        let mut surface = Surface::new(row);
-        surface.load(GridRect::new(0, 0, 1, 1), build).unwrap();
-        surface.set(Point::new(1, 1), TileId(9));
+        let mut chunked = Chunked::new(row);
+        chunked.load(GridRect::new(0, 0, 1, 1), build).unwrap();
+        chunked.set(Point::new(1, 1), TileId(9));
         for x in 1..30 {
-            surface.load(GridRect::new(x, 0, 1, 1), build).unwrap();
+            chunked.load(GridRect::new(x, 0, 1, 1), build).unwrap();
         }
         let mut built = Vec::new();
-        surface.load(GridRect::new(28, 0, 2, 1), counting(&mut built)).unwrap();
+        chunked.load(GridRect::new(28, 0, 2, 1), counting(&mut built)).unwrap();
         assert!(built.is_empty(), "the chunk left last is kept");
-        surface.load(GridRect::new(29 - 18, 0, 1, 1), counting(&mut built)).unwrap();
+        chunked.load(GridRect::new(29 - 18, 0, 1, 1), counting(&mut built)).unwrap();
         assert!(built.is_empty(), "and the eighteenth left before it, two windows of three by three");
-        surface.load(GridRect::new(0, 0, 1, 1), counting(&mut built)).unwrap();
+        chunked.load(GridRect::new(0, 0, 1, 1), counting(&mut built)).unwrap();
         assert_eq!(built, [Point::new(0, 0)], "the first, left long ago, is built again");
-        assert_eq!(surface.get(Point::new(1, 1)), Some(TileId(9)), "with its edit laid back on it");
+        assert_eq!(chunked.get(Point::new(1, 1)), Some(TileId(9)), "with its edit laid back on it");
     }
 
     /// A chunk's light stays up when it leaves the window: what lit it
     /// stays where it stood, so coming back lights nothing twice.
     #[test]
     fn a_chunk_that_leaves_keeps_its_light_up() {
-        let mut surface = Surface::new(layout());
-        surface.load(GridRect::new(0, 0, 1, 1), build).unwrap();
-        surface.mark_lit(Point::new(0, 0));
-        surface.load(GridRect::new(3, 2, 1, 1), build).unwrap();
-        surface.load(GridRect::new(0, 0, 1, 1), build).unwrap();
-        assert_eq!(surface.unlit().count(), 0);
+        let mut chunked = Chunked::new(layout());
+        chunked.load(GridRect::new(0, 0, 1, 1), build).unwrap();
+        chunked.mark_lit(Point::new(0, 0));
+        chunked.load(GridRect::new(3, 2, 1, 1), build).unwrap();
+        chunked.load(GridRect::new(0, 0, 1, 1), build).unwrap();
+        assert_eq!(chunked.unlit().count(), 0);
     }
 
     #[test]
     fn a_failed_build_leaves_the_window_where_it_was() {
-        let mut surface = Surface::new(layout());
-        surface.load(GridRect::new(0, 0, 2, 2), build).unwrap();
-        let refused = surface.load(GridRect::new(1, 0, 2, 2), |_| Err(BuildError::new("test", "no")));
+        let mut chunked = Chunked::new(layout());
+        chunked.load(GridRect::new(0, 0, 2, 2), build).unwrap();
+        let refused = chunked.load(GridRect::new(1, 0, 2, 2), |_| Err(BuildError::new("test", "no")));
         assert!(refused.is_err());
-        assert_eq!(surface.get(Point::new(1, 1)), Some(TileId(0)), "the first column is still loaded");
+        assert_eq!(chunked.get(Point::new(1, 1)), Some(TileId(0)), "the first column is still loaded");
     }
 
     #[test]
     fn a_restored_surface_keeps_its_edits_and_what_was_built() {
-        let mut surface = Surface::new(layout());
-        surface.load(GridRect::new(0, 0, 2, 2), build).unwrap();
-        surface.set(Point::new(6, 6), TileId(7));
-        let mut back = Surface::restored(layout(), surface.edits(), surface.made());
+        let mut chunked = Chunked::new(layout());
+        chunked.load(GridRect::new(0, 0, 2, 2), build).unwrap();
+        chunked.set(Point::new(6, 6), TileId(7));
+        let mut back = Chunked::restored(layout(), chunked.edits(), chunked.made());
         let loaded = back.load(GridRect::new(0, 0, 2, 2), build).unwrap();
         assert!(loaded.iter().all(|l| !l.first));
         assert_eq!(back.get(Point::new(6, 6)), Some(TileId(7)));

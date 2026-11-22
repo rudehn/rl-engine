@@ -66,6 +66,13 @@ pub struct TileProps {
     pub blocks_projectiles: bool,
     /// Whether an actor standing on it is harder to notice: cover.
     pub cover: bool,
+    /// Whether it lies on the ground, in a [`SurfaceLayer`](crate::SurfaceLayer),
+    /// rather than being a cell's own tile.
+    ///
+    /// Said by the tile because the two kinds differ in what they may do:
+    /// only what lies on the ground can burn away to nothing, there being a
+    /// ground left under it, and it cannot open or close.
+    pub surface: bool,
     /// Cost to enter, in hundredths of a normal step. `0` is treated as normal.
     pub move_cost: u16,
     /// The tile this becomes when it is opened, by name: a closed door names
@@ -263,7 +270,7 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// the rest, which is how [`TileProps`] reads and writes itself.
 ///
 /// The full option space: `tile` always; `walkable`, `opaque`,
-/// `blocks_projectiles` and `cover`, false when left out; `passable`, as `walkable`;
+/// `blocks_projectiles`, `cover` and `surface`, false when left out; `passable`, as `walkable`;
 /// `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
@@ -282,6 +289,8 @@ struct TileLine {
     blocks_projectiles: bool,
     #[serde(default)]
     cover: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    surface: bool,
     #[serde(default = "normal_move_cost")]
     move_cost: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -320,6 +329,7 @@ impl TryFrom<TileLine> for TileProps {
             opaque: line.opaque,
             blocks_projectiles: line.blocks_projectiles,
             cover: line.cover,
+            surface: line.surface,
             move_cost: line.move_cost,
             opens_to: line.opens_to,
             closes_to: line.closes_to,
@@ -343,6 +353,7 @@ impl From<TileProps> for TileLine {
             opaque: t.opaque,
             blocks_projectiles: t.blocks_projectiles,
             cover: t.cover,
+            surface: t.surface,
             move_cost: t.move_cost,
             opens_to: t.opens_to,
             closes_to: t.closes_to,
@@ -369,13 +380,35 @@ pub struct Burn {
     pub catch_pct: u8,
     /// Turns it burns once alight.
     pub turns: u8,
-    /// The tile it leaves once burnt out, by name.
+    /// The tile it leaves once burnt out, by name, on the layer it burnt on;
+    /// `None`, written by leaving it out, for a tile on the surface that
+    /// burns away to the bare ground under it.
     ///
-    /// Required rather than defaulting to the tile itself: a tile that stayed
-    /// itself could catch again from the neighbour it had just lit, and two
-    /// such tiles would pass one fire between them forever. Burning uses the
-    /// fuel up, which is what makes every fire end.
-    pub leaves: String,
+    /// Never the tile itself: a tile that stayed itself could catch again
+    /// from the neighbour it had just lit, and two such tiles would pass one
+    /// fire between them forever. Burning uses the fuel up, which is what
+    /// makes every fire end, and so a cell's own tile, with nothing under it
+    /// to leave, must name what it becomes.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "left_tile")]
+    pub leaves: Option<String>,
+}
+
+/// How [`Burn::leaves`] is written: a bare name, as it was when every tile
+/// had to leave one, so no tiles file changes, whether or not it reads with
+/// implicit `Some`.
+mod left_tile {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(leaves: &Option<String>, to: S) -> Result<S::Ok, S::Error> {
+        match leaves {
+            Some(name) => to.serialize_str(name),
+            None => to.serialize_none(),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+        String::deserialize(from).map(Some)
+    }
 }
 
 /// How a tile burns, with the tile it leaves resolved to an id.
@@ -385,8 +418,9 @@ pub struct Kindling {
     pub catch_pct: u8,
     /// Turns it burns once alight, at least one.
     pub turns: u8,
-    /// What it leaves.
-    pub leaves: TileId,
+    /// What it leaves on its layer; `None` for a tile on the surface that
+    /// burns away.
+    pub leaves: Option<TileId>,
 }
 
 impl TileProps {
@@ -399,6 +433,7 @@ impl TileProps {
             opaque: false,
             blocks_projectiles: false,
             cover: false,
+            surface: false,
             move_cost: NORMAL_MOVE_COST,
             opens_to: None,
             closes_to: None,
@@ -470,7 +505,24 @@ impl TileProps {
     /// percent a turn, burns `turns` turns, and leaves the tile called
     /// `leaves`.
     pub fn burns(mut self, catch_pct: u8, turns: u8, leaves: impl Into<String>) -> Self {
-        self.burn = Some(Burn { catch_pct, turns, leaves: leaves.into() });
+        self.burn = Some(Burn { catch_pct, turns, leaves: Some(leaves.into()) });
+        self
+    }
+
+    /// Builder: it catches and burns as [`burns`](Self::burns) does and
+    /// leaves nothing, the ground under it bare. Only a tile
+    /// [`on_surface`](Self::on_surface) can, a cell's own tile having
+    /// nothing under it to leave.
+    pub fn burns_away(mut self, catch_pct: u8, turns: u8) -> Self {
+        self.burn = Some(Burn { catch_pct, turns, leaves: None });
+        self
+    }
+
+    /// Builder: it lies on the ground, in a
+    /// [`SurfaceLayer`](crate::SurfaceLayer), rather than being a cell's own
+    /// tile.
+    pub fn on_surface(mut self) -> Self {
+        self.surface = true;
         self
     }
 
@@ -620,6 +672,29 @@ impl TileRegistry {
         self.props.iter().enumerate().map(|(i, p)| (TileId(i as u16), p))
     }
 
+    /// Every way a tile breaks the rules of the two layers, each line
+    /// starting with its name: a cell's own tile that burns away to nothing,
+    /// with nothing under it to leave; one that burns into a tile of the
+    /// other layer, which could not be laid where it burnt; or a tile on the
+    /// surface that opens or closes, which only a cell's own tile does.
+    pub fn layer_problems(&self) -> Vec<String> {
+        let mut problems = Vec::new();
+        for tile in &self.props {
+            if tile.surface && (tile.opens_to.is_some() || tile.closes_to.is_some()) {
+                problems.push(format!("{}: lies on the surface, where nothing opens or closes", tile.name));
+            }
+            let Some(burn) = &tile.burn else { continue };
+            match &burn.leaves {
+                None if !tile.surface => problems.push(format!("{}: burns away to nothing, which only a tile on the surface can", tile.name)),
+                Some(left) if self.id(left).is_some_and(|id| self.get(id).surface != tile.surface) => {
+                    problems.push(format!("{}: burn leaves {left:?}, a tile of the other layer", tile.name));
+                }
+                _ => {}
+            }
+        }
+        problems
+    }
+
     /// The flags every algorithm consults, as parallel tables indexed by id.
     ///
     /// Built once per registry and cached by the callers that sit in hot
@@ -627,15 +702,23 @@ impl TileRegistry {
     ///
     /// # Panics
     /// Panics naming the tile if one opens, closes or burns into a name
-    /// nobody registered. Names are resolved here rather than at registration
-    /// so a door may be registered before the tile it opens into.
+    /// nobody registered, or breaks a rule of [`layer_problems`](Self::layer_problems).
+    /// Names are resolved here rather than at registration so a door may be
+    /// registered before the tile it opens into.
     pub fn tables(&self) -> TileTables {
+        if let Some(problem) = self.layer_problems().first() {
+            panic!("tile {problem}");
+        }
         let named = |props: &TileProps, name: &str, verb: &str| {
             self.id(name).unwrap_or_else(|| panic!("tile {:?} {verb} {name:?}, which is not registered", props.name))
         };
         let resolve = |props: &TileProps, into: &Option<String>, verb: &str| into.as_ref().map(|name| named(props, name, verb));
         let kindling = |props: &TileProps| {
-            props.burn.as_ref().map(|b| Kindling { catch_pct: b.catch_pct.min(100), turns: b.turns.max(1), leaves: named(props, &b.leaves, "burns to") })
+            props.burn.as_ref().map(|b| Kindling {
+                catch_pct: b.catch_pct.min(100),
+                turns: b.turns.max(1),
+                leaves: b.leaves.as_ref().map(|name| named(props, name, "burns to")),
+            })
         };
         TileTables {
             names: self.props.iter().map(|p| p.name.clone()).collect(),
@@ -644,6 +727,7 @@ impl TileRegistry {
             opaque: self.props.iter().map(|p| p.opaque).collect(),
             blocks_projectiles: self.props.iter().map(|p| p.blocks_projectiles).collect(),
             cover: self.props.iter().map(|p| p.cover).collect(),
+            surface: self.props.iter().map(|p| p.surface).collect(),
             move_cost: self.props.iter().map(|p| p.effective_move_cost()).collect(),
             opens: self.props.iter().map(|p| resolve(p, &p.opens_to, "opens to")).collect(),
             closes: self.props.iter().map(|p| resolve(p, &p.closes_to, "closes to")).collect(),
@@ -668,6 +752,8 @@ pub struct TileTables {
     pub blocks_projectiles: Vec<bool>,
     /// Cover: an actor standing on it is harder to notice.
     pub cover: Vec<bool>,
+    /// Lies on the ground, in a [`SurfaceLayer`](crate::SurfaceLayer).
+    pub surface: Vec<bool>,
     /// Entry cost in hundredths of a step.
     pub move_cost: Vec<u32>,
     /// What each tile becomes when opened, if it opens.
@@ -708,6 +794,48 @@ mod tests {
     }
 
     #[test]
+    fn a_tile_on_the_surface_may_burn_away_and_written_out_it_reads_back_the_same() {
+        let mut r = TileRegistry::standard();
+        let straw = r.register(TileProps::floor("straw").on_surface().burns_away(90, 2)).unwrap();
+        let t = r.tables();
+        assert!(t.surface[straw.index()] && !t.surface[r.expect("floor").index()]);
+        assert_eq!(t.burns[straw.index()], Some(Kindling { catch_pct: 90, turns: 2, leaves: None }));
+        let text = ron::to_string(r.get(straw)).unwrap();
+        assert!(!text.contains("leaves"), "burning away is written by leaving it out: {text}");
+        assert_eq!(&ron::from_str::<TileProps>(&text).unwrap(), r.get(straw));
+        let ground = ron::to_string(r.get(r.expect("floor"))).unwrap();
+        assert!(!ground.contains("surface"), "and a cell's own tile writes nothing new: {ground}");
+    }
+
+    #[test]
+    fn the_two_layers_each_keep_to_what_they_can_do() {
+        let mut r = TileRegistry::standard();
+        r.register(TileProps::floor("ash")).unwrap();
+        r.register(TileProps::floor("soot").on_surface()).unwrap();
+        r.register(TileProps::floor("turf").burns_away(10, 1)).unwrap();
+        r.register(TileProps::floor("straw").on_surface().burns(10, 1, "ash")).unwrap();
+        r.register(TileProps::floor("peat").burns(10, 1, "soot")).unwrap();
+        r.register(TileProps::floor("flap").on_surface().opens_to("ash")).unwrap();
+        assert_eq!(
+            r.layer_problems(),
+            [
+                "turf: burns away to nothing, which only a tile on the surface can",
+                "straw: burn leaves \"ash\", a tile of the other layer",
+                "peat: burn leaves \"soot\", a tile of the other layer",
+                "flap: lies on the surface, where nothing opens or closes",
+            ]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "turf: burns away to nothing")]
+    fn tables_refuse_a_tile_that_breaks_a_layer_rule() {
+        let mut r = TileRegistry::standard();
+        r.register(TileProps::floor("turf").burns_away(10, 1)).unwrap();
+        let _ = r.tables();
+    }
+
+    #[test]
     fn tables_mirror_the_registry() {
         let r = TileRegistry::standard();
         let t = r.tables();
@@ -736,10 +864,10 @@ mod tests {
         let ash = r.register(TileProps::floor("ash")).unwrap();
         let grass = r.register(TileProps::floor("grass").burns(60, 3, "ash")).unwrap();
         let t = r.tables();
-        assert_eq!(t.burns[grass.index()], Some(Kindling { catch_pct: 60, turns: 3, leaves: ash }));
+        assert_eq!(t.burns[grass.index()], Some(Kindling { catch_pct: 60, turns: 3, leaves: Some(ash) }));
         assert_eq!(t.burns[ash.index()], None, "ash does not burn, so the fire ends");
         let hay: TileProps = ron::from_str(r#"(name: "hay", walkable: true, burn: Some((catch_pct: 90, turns: 2, leaves: "ash")))"#).unwrap();
-        assert_eq!(hay.burn.map(|b| b.leaves), Some("ash".to_string()));
+        assert_eq!(hay.burn.and_then(|b| b.leaves), Some("ash".to_string()));
     }
 
     #[test]

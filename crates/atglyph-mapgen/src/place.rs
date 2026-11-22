@@ -19,7 +19,7 @@
 //! each ladder stair as an entity a traveller goes through.
 
 use atglyph_core::{GridRect, PlaceSeed, Point};
-use atglyph_grid::{Light, Rgb, Terrain, TileTables};
+use atglyph_grid::{Light, Rgb, SurfaceLayer, Terrain, TileTables};
 
 use crate::accrete::{Join, Opening};
 use crate::chain::BuildError;
@@ -87,6 +87,8 @@ pub struct Lock {
 pub struct PlaceBuild {
     /// The tiles.
     pub terrain: Terrain,
+    /// What lies on them, as the chain laid it.
+    pub surface: SurfaceLayer,
     /// Where an arrival from above stands.
     pub entry: Point,
     /// Where an arrival from below stands, if the place goes deeper.
@@ -130,7 +132,7 @@ impl PlaceBuild {
     /// place is not peaceful; a builder lighting the place or keeping its
     /// peace sets [`ambient`](Self::ambient) or [`peaceful`](Self::peaceful)
     /// on what this returns.
-    pub fn from_context(ctx: BaseContext) -> Result<Self, BuildError> {
+    pub fn from_context(mut ctx: BaseContext) -> Result<Self, BuildError> {
         let entry = ctx.outputs().first::<StartPoint>().ok_or_else(|| BuildError::new("place", "the chain emitted no start point"))?.0;
         let exit = ctx.outputs().first::<ExitPoint>().map(|e| e.0);
         let stamps: Vec<&Stamped> = ctx.outputs().iter::<Stamped>().collect();
@@ -151,8 +153,9 @@ impl PlaceBuild {
             .flat_map(|(o, key)| o.cells.iter().map(move |at| Lock { at: *at, key }))
             .collect();
         let secrets = ctx.outputs().iter::<SecretCell>().copied().collect();
+        let surface = std::mem::take(ctx.surface_mut());
         let (terrain, _) = ctx.finish();
-        Ok(Self { terrain, entry, exit, spots, locks, secrets, ambient: Light::DARK, peaceful: false })
+        Ok(Self { terrain, surface, entry, exit, spots, locks, secrets, ambient: Light::DARK, peaceful: false })
     }
 }
 
@@ -488,6 +491,19 @@ mod tests {
     use crate::prefab::{Orient, Placement, Prefab, StampPrefab};
     use atglyph_core::Direction;
     use atglyph_grid::TileRegistry;
+
+    #[test]
+    fn what_a_chain_laid_on_the_ground_is_carried_to_the_place() {
+        let mut tiles = TileRegistry::standard();
+        let growth = tiles.register(atglyph_grid::TileProps::floor("growth").on_surface()).unwrap();
+        let floor = tiles.expect("floor");
+        let mut ctx = BaseContext::blank(6, 6, tiles, floor);
+        ctx.emit(StartPoint(Point::new(1, 1)));
+        let at = Point::new(3, 2);
+        ctx.surface_mut().set(at, Some(growth));
+        let build = PlaceBuild::from_context(ctx).unwrap();
+        assert_eq!((build.surface.get(at), build.terrain.get(at)), (Some(growth), Some(floor)));
+    }
 
     #[test]
     fn a_keyed_stamps_marks_become_spots_carrying_its_key() {

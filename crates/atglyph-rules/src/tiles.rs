@@ -32,18 +32,21 @@ use crate::content::ContentError;
 /// order, with every property and the look the line writes.
 ///
 /// The full option space of a line: `tile`, its name, always; `walkable`,
-/// `opaque`, `blocks_projectiles` and `cover`, false when left out;
+/// `opaque`, `blocks_projectiles`, `cover` and `surface`, false when left out;
 /// `passable`, as `walkable` when left out; `move_cost`, hundredths of a step, normal when
 /// left out; `opens_to` and `closes_to`, a door's other self by name;
-/// `burn`, `(catch_pct:, turns:, leaves:)`; `light`, a
+/// `burn`, `(catch_pct:, turns:, leaves:)`, a tile with `surface: true`
+/// leaving out `leaves` to burn away to the bare ground; `light`, a
 /// [`Glow`](atglyph_grid::Glow); and its look, `glyph` and `fg`, `(r, g,
 /// b)` in `0..=1`, with `bg`, `vary: (brightness, hue)` and `shimmer` when
 /// wanted. `glyph` is one character, `'.'`, or a list of at least one,
 /// `['"', '"', ',']`, each cell drawing the one its position picks and a
 /// glyph listed twice picked twice as often
 /// ([`TileGlyphs`](atglyph_grid::TileGlyphs)). Refuses the file, naming every problem at once, when it does not
-/// parse, writes half a look, defines no tile, defines one twice, or names
-/// in `opens_to`, `closes_to` or `burn` a tile it does not define.
+/// parse, writes half a look, defines no tile, defines one twice, names
+/// in `opens_to`, `closes_to` or `burn` a tile it does not define, or breaks
+/// a rule of the two layers
+/// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).
 pub fn load(text: &str) -> Result<TileRegistry, ContentError> {
     let options = ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
     let lines: Vec<TileProps> = options.from_str(text).map_err(|e| ContentError::Parse(e.to_string()))?;
@@ -59,14 +62,18 @@ pub fn load(text: &str) -> Result<TileRegistry, ContentError> {
         }
     }
     for (_, tile) in tiles.iter() {
-        let named =
-            [("opens_to names", tile.opens_to.as_ref()), ("closes_to names", tile.closes_to.as_ref()), ("burn leaves", tile.burn.as_ref().map(|b| &b.leaves))];
+        let named = [
+            ("opens_to names", tile.opens_to.as_ref()),
+            ("closes_to names", tile.closes_to.as_ref()),
+            ("burn leaves", tile.burn.as_ref().and_then(|b| b.leaves.as_ref())),
+        ];
         for (what, other) in named {
             if let Some(other) = other.filter(|o| tiles.id(o).is_none()) {
                 errors.push(format!("{}: {what} {other:?}, which the file does not define", tile.name));
             }
         }
     }
+    errors.extend(tiles.layer_problems());
     if errors.is_empty() { Ok(tiles) } else { Err(ContentError::Invalid(errors)) }
 }
 
@@ -94,7 +101,7 @@ mod tests {
         assert_eq!(tiles.get(tiles.expect("moss")), &TileProps::floor("moss").move_cost(150).look(TileLook::new('.', (0.4, 0.7, 0.3)).vary(0.3, 0.1)));
         assert_eq!(tiles.get(tiles.expect("shut")).opens_to.as_deref(), Some("open"));
         assert!(tiles.get(tiles.expect("shut")).opaque && tiles.get(tiles.expect("shut")).passable == Some(true));
-        assert_eq!(tiles.get(tiles.expect("brush")).burn.as_ref().map(|b| b.leaves.as_str()), Some("moss"));
+        assert_eq!(tiles.get(tiles.expect("brush")).burn.as_ref().and_then(|b| b.leaves.as_deref()), Some("moss"));
         assert_eq!(tiles.get(tiles.expect("lava")).light, Some(Glow::new(200, 3, Rgb::new(255, 133, 38))));
     }
 
@@ -143,5 +150,38 @@ mod tests {
         assert_eq!(tiles.get(tiles.expect("forest")), &TileProps::named("forest").opaque(true).look(TileLook::new(['♠', '♣'], (0.1, 0.4, 0.1))));
         let none = load(r#"[(tile: "bare", glyph: [], fg: (1.0, 1.0, 1.0))]"#);
         assert!(matches!(&none, Err(ContentError::Parse(e)) if e.contains("at least one")), "no glyph at all: {none:?}");
+    }
+
+    #[test]
+    fn a_tiles_file_can_lay_a_tile_on_the_surface_that_burns_away() {
+        let tiles = load(
+            r#"[
+                (tile: "rock", walkable: true, glyph: '.', fg: (0.6, 0.6, 0.6)),
+                (tile: "fern", surface: true, walkable: true, cover: true, opaque: true, burn: (catch_pct: 40, turns: 2), glyph: '"', fg: (0.3, 0.6, 0.2)),
+            ]"#,
+        )
+        .unwrap();
+        let fern = tiles.get(tiles.expect("fern"));
+        assert!(fern.surface && fern.cover && fern.opaque);
+        assert_eq!(fern.burn.as_ref().map(|b| (b.catch_pct, b.leaves.clone())), Some((40, None)));
+    }
+
+    #[test]
+    fn a_tiles_file_that_breaks_a_rule_of_the_layers_is_refused_with_every_problem() {
+        let text = r#"[
+            (tile: "ash", walkable: true, glyph: '.', fg: (0.3, 0.3, 0.3)),
+            (tile: "turf", walkable: true, burn: (catch_pct: 40, turns: 2), glyph: ',', fg: (0.3, 0.6, 0.2)),
+            (tile: "fern", surface: true, walkable: true, burn: (catch_pct: 40, turns: 2, leaves: "ash"), glyph: '"', fg: (0.3, 0.6, 0.2)),
+            (tile: "flap", surface: true, opens_to: "ash", glyph: '+', fg: (0.5, 0.3, 0.1)),
+        ]"#;
+        let Err(ContentError::Invalid(errors)) = load(text) else { panic!("a broken file was taken") };
+        assert_eq!(
+            errors,
+            vec![
+                "turf: burns away to nothing, which only a tile on the surface can",
+                "fern: burn leaves \"ash\", a tile of the other layer",
+                "flap: lies on the surface, where nothing opens or closes",
+            ]
+        );
     }
 }

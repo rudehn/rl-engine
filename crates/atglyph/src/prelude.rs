@@ -176,6 +176,7 @@ pub mod world {
     pub use atglyph_grid::field::{Around, TileField};
     pub use atglyph_grid::light::{Emitter, Glow, Light, LightField};
     pub use atglyph_grid::spatial::SpatialGrid;
+    pub use atglyph_grid::surface::{SurfaceLayer, TileStack};
     pub use atglyph_grid::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use atglyph_grid::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
     pub use atglyph_grid::tile::{Burn, Kindling, TileId};

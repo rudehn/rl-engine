@@ -197,13 +197,22 @@ pub enum FireEvent {
         /// What it left.
         now: TileId,
     },
+    /// What lay on the ground burnt, the ground under it untouched.
+    SurfaceBurnt {
+        /// Where.
+        at: Point,
+        /// What lay there.
+        was: TileId,
+        /// What it left lying there, if anything.
+        now: Option<TileId>,
+    },
 }
 
 /// Sets alight what was asked for this pass.
 pub(crate) fn kindle(mut requests: MessageReader<Kindle>, mut fire: ResMut<Fire>, map: Res<WorldMap>) {
     fire.flames.follow(&map);
     for request in requests.read() {
-        let takes = map.tile(request.at).is_some_and(|t| map.tables().burns[t.index()].is_some() || !map.tables().blocks_projectiles[t.index()]);
+        let takes = map.stack(request.at).is_some_and(|s| s.kindling(map.tables()).is_some() || !s.blocks_projectiles(map.tables()));
         if takes {
             fire.flames.update(request.at, |now| now.max(request.turns.max(1)));
         }
@@ -296,7 +305,7 @@ pub(crate) fn step_fire(mut ends: MessageReader<TurnEnd>, mut fire: ResMut<Fire>
                 if !on_here(on) || !held.is_some_and(|h| h.has(kindling)) || fire.is_burning(pos.0) {
                     continue;
                 }
-                let ground = map.tile(pos.0).and_then(|t| map.tables().burns[t.index()]).map(|k| k.turns);
+                let ground = map.stack(pos.0).and_then(|s| s.kindling(map.tables())).map(|k| k.turns);
                 let thing = unlit.iter().filter(|(_, p, _, at)| p.0 == pos.0 && on_here(*at)).map(|(.., f, _)| f.turns).max();
                 let vapour = gases.as_deref().filter(|g| vapours.iter().any(|v| g.at(*v, pos.0) > 0)).map(|_| 1);
                 // A turn over the fuel's own: lit before the step, it burns
@@ -337,7 +346,7 @@ pub(crate) fn step_fire(mut ends: MessageReader<TurnEnd>, mut fire: ResMut<Fire>
             let (map, gases) = (&*map, gases.as_deref());
             let tinder = |local: Point| {
                 let p = local + origin;
-                let ground = map.tile(p).and_then(|t| map.tables().burns[t.index()]).map(|k| Tinder { catch_pct: k.catch_pct, turns: k.turns });
+                let ground = map.stack(p).and_then(|s| s.kindling(map.tables())).map(|k| Tinder { catch_pct: k.catch_pct, turns: k.turns });
                 let vapour = gases.filter(|g| vapours.iter().any(|v| g.at(*v, p) > 0)).map(|_| Tinder { catch_pct: 100, turns: 1 });
                 [ground, things.get(&p).copied(), vapour].into_iter().flatten().reduce(|a, b| a.or(Some(b)))
             };
@@ -348,13 +357,18 @@ pub(crate) fn step_fire(mut ends: MessageReader<TurnEnd>, mut fire: ResMut<Fire>
             fire::spread(fire.flames.field_mut(), tinder, roll)
         };
 
-        // The ground it used up leaves what it said it would.
+        // The fuel it used up leaves what it said it would: what lay on top
+        // if that burns, so the ground under it can catch only afterwards.
         for local in burnt {
             let p = local + origin;
-            let Some(was) = map.tile(p) else { continue };
-            if let Some(kindling) = map.tables().burns[was.index()] {
-                map.set_tile(p, kindling.leaves);
-                events.write(FireEvent::TileBurnt { at: p, was, now: kindling.leaves });
+            let Some(stack) = map.stack(p) else { continue };
+            let on_top = stack.surface.and_then(|s| map.tables().burns[s.index()].map(|k| (s, k)));
+            if let Some((was, kindling)) = on_top {
+                map.set_surface(p, kindling.leaves);
+                events.write(FireEvent::SurfaceBurnt { at: p, was, now: kindling.leaves });
+            } else if let Some(now) = map.tables().burns[stack.ground.index()].and_then(|k| k.leaves) {
+                map.set_tile(p, now);
+                events.write(FireEvent::TileBurnt { at: p, was: stack.ground, now });
             }
         }
         let alight: Vec<Point> = fire.burning().collect();
@@ -491,6 +505,9 @@ mod tests {
             let mut tiles = TileRegistry::standard();
             tiles.register(TileProps::floor("ash")).unwrap();
             tiles.register(TileProps::floor("grass").burns(100, 2, "ash")).unwrap();
+            tiles.register(TileProps::floor("thicket").on_surface().opaque(true).burns_away(100, 2)).unwrap();
+            tiles.register(TileProps::floor("cinders").on_surface()).unwrap();
+            tiles.register(TileProps::floor("brush").on_surface().burns(100, 2, "cinders")).unwrap();
             let start = crate::testing::ground_with(&mut app, tiles.clone());
             crate::testing::two_sides(&mut app);
             let statuses = Registry::from_defs(vec![StatusDef::new("burning")]).unwrap();
@@ -721,5 +738,61 @@ mod tests {
             assert!(app.world().resource::<Fire>().is_burning(brazier), "the brazier burns from the first frame it stands");
             assert_ne!(app.world().get::<Position>(hunter).map(|p| p.0), Some(brazier), "it went round the fire, not through it");
         }
+    }
+
+    /// Lays the surface tile called `tile` at `at`.
+    fn lay(rig: &mut Rig, at: Point, tile: &str) {
+        let id = rig.tiles.expect(tile);
+        assert!(rig.app.world_mut().resource_mut::<WorldMap>().set_surface(at, Some(id)));
+    }
+
+    fn lying(rig: &Rig, at: Point) -> Option<TileId> {
+        rig.app.world().resource::<WorldMap>().surface(at)
+    }
+
+    #[test]
+    fn fire_runs_through_what_lies_on_the_ground_and_leaves_the_ground_as_it_was() {
+        let mut rig = Rig::new(false);
+        let strip: Vec<Point> = (2..=6).map(|x| rig.start.offset(x, 0)).collect();
+        for p in &strip {
+            lay(&mut rig, *p, "thicket");
+        }
+        rig.kindle(strip[0], 1);
+        rig.wait(20);
+        assert!(strip.iter().all(|p| lying(&rig, *p).is_none()), "it burnt away, every cell");
+        assert!(strip.iter().all(|p| rig.is(*p, "floor")), "and the same floor is there under it");
+        assert_eq!(rig.app.world().resource::<Fire>().burning().count(), 0, "and the fire went out");
+        let on_top = rig.seen().iter().filter(|e| matches!(e, FireEvent::SurfaceBurnt { now: None, .. })).count();
+        assert_eq!(on_top, strip.len(), "each cell said so once");
+        assert!(!rig.seen().iter().any(|e| matches!(e, FireEvent::TileBurnt { .. })), "and no ground burnt");
+    }
+
+    #[test]
+    fn what_lies_on_the_ground_can_leave_something_lying_there() {
+        let mut rig = Rig::new(false);
+        let at = rig.start.offset(3, 0);
+        lay(&mut rig, at, "brush");
+        rig.kindle(at, 1);
+        rig.wait(6);
+        assert_eq!(lying(&rig, at), Some(rig.tiles.expect("cinders")));
+        assert!(rig.is(at, "floor"));
+    }
+
+    /// Burning takes the top first: lit once, grass under brush is still
+    /// grass, and lit again with only the cinders over it, it burns.
+    #[test]
+    fn the_ground_under_something_burning_burns_only_once_nothing_above_it_will() {
+        let mut rig = Rig::new(false);
+        let at = rig.start.offset(3, 0);
+        rig.set(at, "grass");
+        lay(&mut rig, at, "brush");
+        rig.kindle(at, 1);
+        rig.wait(6);
+        assert_eq!(lying(&rig, at), Some(rig.tiles.expect("cinders")), "the brush went first");
+        assert!(rig.is(at, "grass"), "and the grass is untouched");
+        rig.kindle(at, 1);
+        rig.wait(6);
+        assert!(rig.is(at, "ash"), "lit again, the grass burns");
+        assert_eq!(lying(&rig, at), Some(rig.tiles.expect("cinders")), "under the cinders, which do not");
     }
 }

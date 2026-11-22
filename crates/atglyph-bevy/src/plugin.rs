@@ -1196,6 +1196,7 @@ mod tests {
             let (wall, floor) = (self.0.expect("wall"), self.0.expect("floor"));
             let terrain = atglyph_grid::Terrain::from_fn(12, 8, |p| if p.x == 0 || p.y == 0 || p.x == 11 || p.y == 7 { wall } else { floor });
             Ok(crate::places::PlaceBuild {
+                surface: Default::default(),
                 terrain,
                 entry: Point::new(2, 2),
                 exit: None,

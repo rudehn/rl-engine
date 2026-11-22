@@ -94,6 +94,7 @@ pub fn ground_with(app: &mut App, tiles: TileRegistry) -> Point {
     }
     let start = Point::new(GROUND / 2, GROUND / 2);
     let build = PlaceBuild {
+        surface: Default::default(),
         terrain,
         entry: start,
         exit: None,

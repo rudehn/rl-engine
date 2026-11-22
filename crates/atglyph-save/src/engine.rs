@@ -308,6 +308,7 @@ mod tests {
             map.install_place(
                 place,
                 atglyph_bevy::PlaceBuild {
+                    surface: Default::default(),
                     terrain,
                     entry: Point::new(1, 1),
                     exit: None,
@@ -343,6 +344,7 @@ mod tests {
         let (lit, dim) = (atglyph_grid::Light::white(40), atglyph_grid::Light::new(20, atglyph_grid::Rgb::new(90, 110, 200)));
         let floor = atglyph_grid::TileRegistry::standard().expect("floor");
         let build = |ambient| atglyph_bevy::PlaceBuild {
+            surface: Default::default(),
             terrain: atglyph_grid::Terrain::filled(8, 5, floor),
             entry: Point::new(1, 1),
             exit: None,

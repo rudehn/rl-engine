@@ -587,6 +587,7 @@ mod tests {
             let exit = ctx.outputs().first::<atglyph_mapgen::dungeon::ExitPoint>().map(|e| e.0);
             let (terrain, _) = ctx.finish();
             Ok(PlaceBuild {
+                surface: Default::default(),
                 terrain,
                 entry,
                 exit,

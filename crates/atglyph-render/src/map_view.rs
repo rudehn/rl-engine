@@ -120,12 +120,14 @@ pub(crate) struct Look {
     pub(crate) cell: Cell,
     pub(crate) glyphs: TileGlyphs,
     pub(crate) vary: Vary,
+    /// It wrote no background, so laid on the surface it shows the ground's.
+    pub(crate) clear: bool,
 }
 
 impl Look {
     /// `cell` in every cell, varying by `vary`.
     fn plain(cell: Cell, vary: Vary) -> Self {
-        Self { cell, glyphs: TileGlyphs::from(cell.glyph), vary }
+        Self { cell, glyphs: TileGlyphs::from(cell.glyph), vary, clear: false }
     }
 
     /// The cell at `p` before any jitter: the glyph picked there, in the
@@ -217,6 +219,25 @@ impl TileAppearance {
             let fade = |c| self.memory.recall(self.shading.vary(c, still, p, 0.0));
             Cell { fg: fade(cell.fg), bg: fade(cell.bg), ..cell }
         })
+    }
+
+    /// `drawn`, the look of `top` lying on the surface, over `under`, the
+    /// ground's: on the ground's background unless `top` wrote its own.
+    fn laid_on(&self, top: TileId, drawn: Cell, under: Cell) -> Cell {
+        let bg = if self.with_look(top, |look| look.clear) { under.bg } else { drawn.bg };
+        Cell { bg, ..drawn }
+    }
+
+    /// `ground` with `top` lying on it, as seen at `p` at time `t`.
+    pub(crate) fn seen_stacked(&self, ground: TileId, top: Option<TileId>, p: Point, t: f32) -> Cell {
+        let under = self.seen(ground, p, t);
+        top.map_or(under, |top| self.laid_on(top, self.seen(top, p, t), under))
+    }
+
+    /// `ground` with `top` lying on it, as remembered at `p`.
+    pub(crate) fn remembered_stacked(&self, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
+        let under = self.remembered(ground, p);
+        top.map_or(under, |top| self.laid_on(top, self.remembered(top, p), under))
     }
 
     /// `ground`, a remembered tile, with `thing` drawn on it in the colours
@@ -708,16 +729,17 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     let cloud = shown.clouds_in_sight(view.tiles(), now, sees, |p| knowledge.is_explored(p));
     for p in view.tiles() {
         let bright = brightness.as_deref().map_or(1.0, |b| b.at(map.current(), p));
+        let lying = map.surface(p);
         let mut cell = match (map.tile(p), viewshed.is_some_and(|v| v.can_see(p))) {
             (Some(id), true) => {
-                let seen = brighter(look.seen(id, p, t), bright);
+                let seen = brighter(look.seen_stacked(id, lying, p, t), bright);
                 match lighting {
                     Some(l) => look.under(seen, l.at(p), p, t),
                     None => seen,
                 }
             }
             (Some(id), false) if knowledge.is_explored(p) => {
-                let ground = brighter(look.remembered(id, p), bright);
+                let ground = brighter(look.remembered_stacked(id, lying, p), bright);
                 match knowledge.recalled(p) {
                     Some(thing) => look.recalled(ground, thing),
                     None => ground,
@@ -1269,5 +1291,31 @@ mod view_tests {
         v.center_on(Point::new(5, 5));
         v.clamp_to(GridRect::new(0, 0, 60, 20));
         assert_eq!(v.origin, Point::new(-10, -10), "half the difference on each side");
+    }
+
+    /// What lies on the ground shows the ground's background unless it
+    /// wrote its own, seen or remembered, and nothing on it leaves the
+    /// ground's look alone.
+    #[test]
+    fn a_tile_on_the_surface_is_drawn_on_the_ground_s_background_unless_it_has_its_own() {
+        let tiles = atglyph_rules::tiles::load(
+            r#"[
+                (tile: "flags", walkable: true, glyph: '.', fg: (0.5, 0.5, 0.5), bg: (0.1, 0.2, 0.3)),
+                (tile: "ferns", surface: true, walkable: true, glyph: '"', fg: (0.2, 0.8, 0.2)),
+                (tile: "rug", surface: true, walkable: true, glyph: '~', fg: (0.8, 0.2, 0.2), bg: (0.4, 0.1, 0.1)),
+            ]"#,
+        )
+        .unwrap();
+        let look = TileAppearance::from_tiles(&tiles).unwrap();
+        let (flags, ferns, rug) = (tiles.expect("flags"), tiles.expect("ferns"), tiles.expect("rug"));
+        let p = Point::new(3, 3);
+        let ground = look.seen(flags, p, 0.0);
+        let laid = look.seen_stacked(flags, Some(ferns), p, 0.0);
+        assert_eq!((laid.glyph, laid.fg, laid.bg), ('"', look.seen(ferns, p, 0.0).fg, ground.bg));
+        let own = look.seen_stacked(flags, Some(rug), p, 0.0);
+        assert_eq!((own.glyph, own.bg), ('~', look.seen(rug, p, 0.0).bg));
+        assert_eq!(look.seen_stacked(flags, None, p, 0.0), ground);
+        let recalled = look.remembered_stacked(flags, Some(ferns), p);
+        assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered(flags, p).bg));
     }
 }

@@ -3572,6 +3572,7 @@ mod tests {
         let (mut app, _, blunt) = arena();
         let floor = atglyph_grid::TileRegistry::standard().expect("floor");
         let place = crate::places::PlaceBuild {
+            surface: Default::default(),
             terrain: atglyph_grid::Terrain::filled(6, 6, floor),
             entry: Point::new(1, 1),
             exit: None,

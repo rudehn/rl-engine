@@ -130,6 +130,7 @@ mod tests {
             map.install_place(
                 MapId(id),
                 PlaceBuild {
+                    surface: Default::default(),
                     terrain,
                     entry: Point::new(1, 1),
                     exit: None,

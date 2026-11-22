@@ -552,6 +552,7 @@ pub(crate) mod tests {
         world.install_place(
             map,
             PlaceBuild {
+                surface: Default::default(),
                 terrain: Terrain::filled(20, 12, tiles.expect("floor")),
                 entry: Point::new(1, 1),
                 exit: None,

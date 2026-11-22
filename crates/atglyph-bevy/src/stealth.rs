@@ -611,7 +611,7 @@ pub(crate) fn refresh_ranges(rule: Res<NoticeRule>, map: Res<WorldMap>, lighting
         let standing = by_range::Standing {
             shadow: lighting.as_deref().is_some_and(|l| l.in_shadow(at.0)),
             dark: crate::lighting::band_at(lighting.as_deref(), at.0) == atglyph_grid::LightBand::Dark,
-            cover: map.tile(at.0).is_some_and(|t| map.tables().cover[t.index()]),
+            cover: map.stack(at.0).is_some_and(|s| s.cover(map.tables())),
             still: last.0 == Deed::Waited,
             attacked: last.0 == Deed::Attacked,
         };
@@ -2168,5 +2168,19 @@ mod tests {
         assert!(!told.allies.contains(&ally_unseen), "and the unseen one is gone: {:?}", told.allies);
         assert_eq!(told.others, vec![other_seen], "the seen other stays and the unseen one is gone");
         let _ = (other_unseen, watcher);
+    }
+
+    #[test]
+    fn cover_lying_on_the_ground_halves_the_range_until_it_is_gone() {
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let bush = tiles.register(atglyph_grid::TileProps::floor("bush").on_surface().cover(true)).unwrap();
+        let mut field = Field::by_range_over(tiles, None);
+        let at = field.at(field.player);
+        assert!(field.app.world_mut().resource_mut::<WorldMap>().set_surface(at, Some(bush)));
+        field.app.update();
+        assert_eq!(field.range(), 3, "seven, divided by two and rounded down");
+        assert!(field.app.world_mut().resource_mut::<WorldMap>().set_surface(at, None));
+        field.app.update();
+        assert_eq!(field.range(), GREYWOLDS.base, "and the whole range again in the open");
     }
 }

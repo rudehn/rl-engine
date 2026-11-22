@@ -106,6 +106,7 @@ mod tests {
         let secrets =
             vec![secret(Point::new(3, 2), door, 0), secret(Point::new(6, 1), floor, 1), secret(Point::new(6, 2), floor, 1), secret(Point::new(6, 3), floor, 1)];
         let build = PlaceBuild {
+            surface: Default::default(),
             terrain,
             entry: Point::new(2, 2),
             exit: None,
@@ -182,6 +183,7 @@ mod tests {
         map.install_place(
             MapId(2),
             PlaceBuild {
+                surface: Default::default(),
                 terrain: Terrain::filled(3, 3, tiles.expect("floor")),
                 entry: Point::new(1, 1),
                 exit: None,
