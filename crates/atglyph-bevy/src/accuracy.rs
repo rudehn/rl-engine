@@ -113,8 +113,9 @@ impl Marksmanship<'_, '_> {
             light: band_at(self.lighting.as_deref(), to),
             accuracy: self.stat(attacker, |r| r.accuracy_for(delivery)).map(|a| a + shift),
             // A target that has not noticed its attacker cannot dodge it,
-            // when the game says so.
-            evasion: self.stat(target, |r| r.evasion).filter(|_| !self.unaware_cannot_dodge(attacker, target)),
+            // when the game says so: its evasion does it no good, and what
+            // has taken its evasion below nothing still counts against it.
+            evasion: self.stat(target, |r| r.evasion).filter(|evasion| *evasion < 0 || !self.unaware_cannot_dodge(attacker, target)),
         };
         self.rules.0.odds(&shot)
     }
@@ -177,7 +178,7 @@ mod tests {
     use crate::state::EngineState;
     use crate::testing::headless_app;
     use atglyph_core::DiceRoll;
-    use atglyph_rules::accuracy::{Odds, Percent};
+    use atglyph_rules::accuracy::{HitModel, Odds, Percent, Shot};
     use bevy::ecs::system::RunSystemOnce;
 
     /// What a system asked of `Marksmanship` for a shot from the shooter at
@@ -286,7 +287,22 @@ mod tests {
     /// A target asleep, with an evasion of fifty, asked about as a blow: its
     /// percent to be hit, with `unaware_cannot_dodge` set as given.
     fn odds_on_a_sleeper(rule: bool) -> u32 {
-        let mut app = asked(1, Some(HitRules(Box::new(Percent::new(5, 16, 30)))), None, None, 0);
+        odds_on_a_sleeper_under(rule, 50, Box::new(Percent::new(5, 16, 30)))
+    }
+
+    /// A model whose percent is a hundred and the evasion it is told, so a
+    /// test reads back what reached it, and a hundred when told of none.
+    struct ReadsEvasion;
+
+    impl HitModel for ReadsEvasion {
+        fn odds(&self, shot: &Shot) -> Option<Odds> {
+            Some(Odds::new((100 + shot.evasion.unwrap_or(0)) as u32, 100, Vec::new()))
+        }
+    }
+
+    /// [`odds_on_a_sleeper`], of a sleeper with `its_evasion`, under `model`.
+    fn odds_on_a_sleeper_under(rule: bool, its_evasion: i32, model: Box<dyn HitModel>) -> u32 {
+        let mut app = asked(1, Some(HitRules(model)), None, None, 0);
         let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).expect("one stat");
         let evasion = stats.expect("evasion");
         let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("asleep").sleeps()]).expect("one status");
@@ -294,7 +310,7 @@ mod tests {
         let mut sleeping = atglyph_rules::Statuses::default();
         sleeping.apply(asleep, atglyph_rules::UNTIL_CURED, None, &statuses, &mut atglyph_rules::Stats::new());
         let mut block = atglyph_rules::Stats::new();
-        block.set_base(evasion, 50);
+        block.set_base(evasion, its_evasion);
         {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.stats = stats;
@@ -317,5 +333,13 @@ mod tests {
     fn an_unaware_target_has_no_evasion_when_the_rule_is_on() {
         assert_eq!(odds_on_a_sleeper(true), 100, "a sleeper cannot dodge");
         assert_eq!(odds_on_a_sleeper(false), 50, "with the rule off it keeps its evasion");
+    }
+
+    /// One that cannot dodge has no good of its evasion, and what has taken
+    /// its evasion below nothing still counts against it.
+    #[test]
+    fn an_unaware_target_still_suffers_what_has_lowered_its_evasion() {
+        assert_eq!(odds_on_a_sleeper_under(true, 30, Box::new(ReadsEvasion)), 100, "an evasion above nothing does it no good");
+        assert_eq!(odds_on_a_sleeper_under(true, -30, Box::new(ReadsEvasion)), 70, "and one below nothing reaches the model");
     }
 }

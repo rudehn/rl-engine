@@ -490,8 +490,10 @@ impl CombatRules {
     /// A target that has not noticed its attacker, by
     /// [`Watchers::unaware`](crate::stealth::Watchers::unaware), has no
     /// evasion: the hit model is told it has none, so the odds a panel
-    /// prints and the odds the roll uses both leave it out. A sleeper is
-    /// unaware with or without stealth.
+    /// prints and the odds the roll uses both leave it out. An evasion
+    /// below nothing is still told, since being unable to dodge does not
+    /// lift what has made a target easier to hit. A sleeper is unaware with
+    /// or without stealth.
     pub fn unaware_cannot_dodge(mut self) -> Self {
         self.unaware_cannot_dodge = true;
         self
