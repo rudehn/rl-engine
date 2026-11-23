@@ -35,7 +35,7 @@ use crate::places::{MapId, OnMap};
 use crate::registries::Registries;
 use crate::seed::Seed;
 use crate::status::ActiveStatuses;
-use crate::status::ApplyStatus;
+use crate::status::{ApplyStatus, RemoveStatus};
 use crate::turn::{TurnEnd, Turns};
 use crate::world::WorldMap;
 
@@ -212,9 +212,30 @@ pub enum FireEvent {
 pub(crate) fn kindle(mut requests: MessageReader<Kindle>, mut fire: ResMut<Fire>, map: Res<WorldMap>) {
     fire.flames.follow(&map);
     for request in requests.read() {
-        let takes = map.stack(request.at).is_some_and(|s| s.kindling(map.tables()).is_some() || !s.blocks_projectiles(map.tables()));
+        let wet = |s: atglyph_grid::TileStack| s.douses(map.tables()) || s.footing(map.tables()).is_liquid();
+        let takes = map.stack(request.at).is_some_and(|s| !wet(s) && (s.kindling(map.tables()).is_some() || !s.blocks_projectiles(map.tables())));
         if takes {
             fire.flames.update(request.at, |now| now.max(request.turns.max(1)));
+        }
+    }
+}
+
+/// Everyone who might be put out, and whether they burn.
+type Dousable<'w, 's> = Query<'w, 's, (Entity, &'static Position, Option<&'static OnMap>, Option<&'static ActiveStatuses>, Has<Burning>), With<Actor>>;
+
+/// Puts out whoever is burning on a tile that douses: the status fire gives,
+/// and any burning of its own.
+pub(crate) fn douse_burning(mut commands: Commands, rules: Res<FireRules>, map: Res<WorldMap>, actors: Dousable, mut cure: MessageWriter<RemoveStatus>) {
+    let here = map.current();
+    for (entity, pos, on, held, alight) in &actors {
+        if on.map_or(MapId::ZERO, |m| m.0) != here || !map.douses(pos.0) {
+            continue;
+        }
+        if let Some((status, _)) = rules.inflicts.filter(|(status, _)| held.is_some_and(|h| h.has(*status))) {
+            cure.write(RemoveStatus { target: entity, status });
+        }
+        if alight {
+            commands.entity(entity).remove::<Burning>();
         }
     }
 }
@@ -346,6 +367,9 @@ pub(crate) fn step_fire(mut ends: MessageReader<TurnEnd>, mut fire: ResMut<Fire>
             let (map, gases) = (&*map, gases.as_deref());
             let tinder = |local: Point| {
                 let p = local + origin;
+                if map.stack(p).is_some_and(|s| s.douses(map.tables())) {
+                    return None;
+                }
                 let ground = map.stack(p).and_then(|s| s.kindling(map.tables())).map(|k| Tinder { catch_pct: k.catch_pct, turns: k.turns });
                 let vapour = gases.filter(|g| vapours.iter().any(|v| g.at(*v, p) > 0)).map(|_| Tinder { catch_pct: 100, turns: 1 });
                 [ground, things.get(&p).copied(), vapour].into_iter().flatten().reduce(|a, b| a.or(Some(b)))
@@ -450,7 +474,7 @@ impl Plugin for FirePlugin {
             .add_effect::<crate::effects::Ignite>()
             .add_systems(Turn, keep_alight.in_set(crate::plugin::TurnSet::Schedule))
             .add_systems(Turn, perceive_fire.in_set(crate::plugin::PerceiveSet::Annotate))
-            .add_systems(Turn, (kindle, step_fire).chain().in_set(FieldSet::Fire))
+            .add_systems(Turn, (douse_burning, kindle, step_fire).chain().in_set(FieldSet::Fire))
             .add_systems(OnEnter(crate::state::EngineState::Playing), check_fire_rules);
     }
 
@@ -508,6 +532,7 @@ mod tests {
             tiles.register(TileProps::floor("thicket").on_surface().opaque(true).burns_away(100, 2)).unwrap();
             tiles.register(TileProps::floor("cinders").on_surface()).unwrap();
             tiles.register(TileProps::floor("brush").on_surface().burns(100, 2, "cinders")).unwrap();
+            tiles.register(TileProps::floor("shallows").douses()).unwrap();
             let start = crate::testing::ground_with(&mut app, tiles.clone());
             crate::testing::two_sides(&mut app);
             let statuses = Registry::from_defs(vec![StatusDef::new("burning")]).unwrap();
@@ -587,6 +612,32 @@ mod tests {
         let (player, burning) = (rig.player, rig.burning);
         assert!(rig.seen().contains(&FireEvent::Scorched { entity: player, at }));
         assert!(rig.app.world().get::<ActiveStatuses>(player).is_some_and(|a| a.has(burning)), "and burns");
+    }
+
+    #[test]
+    fn a_burning_creature_that_steps_into_water_stops_burning() {
+        let mut rig = Rig::new(false);
+        let (at, player, burning) = (rig.start, rig.player, rig.burning);
+        rig.kindle(at, 1);
+        rig.wait(1);
+        assert!(rig.app.world().get::<ActiveStatuses>(player).is_some_and(|a| a.has(burning)), "alight");
+        rig.set(at.offset(1, 0), "shallows");
+        rig.app.world_mut().write_message(Intent::new(player, crate::turn::Step(atglyph_core::Direction::East)));
+        rig.app.update();
+        assert_eq!(rig.app.world().get::<Position>(player).unwrap().0, at.offset(1, 0), "in the water");
+        assert!(!rig.app.world().get::<ActiveStatuses>(player).is_some_and(|a| a.has(burning)), "and put out");
+    }
+
+    #[test]
+    fn nothing_catches_fire_on_water() {
+        let mut rig = Rig::new(false);
+        let (at, player, burning) = (rig.start, rig.player, rig.burning);
+        rig.set(at, "shallows");
+        rig.kindle(at, 3);
+        rig.wait(2);
+        assert!(!rig.app.world().resource::<Fire>().is_burning(at), "no flame on the water");
+        assert!(!rig.seen().contains(&FireEvent::Scorched { entity: player, at }), "and nobody scorched there");
+        assert!(!rig.app.world().get::<ActiveStatuses>(player).is_some_and(|a| a.has(burning)));
     }
 
     /// Whoever holds the status fire is lit by sets alight what can burn

@@ -385,6 +385,7 @@ impl Plugin for CorePlugin {
                     crate::doors::resolve_opens,
                     crate::doors::resolve_closes,
                     crate::falling::fall_bodies,
+                    crate::falling::settle_items,
                     places::resolve_warps,
                     places::stream_places,
                 )

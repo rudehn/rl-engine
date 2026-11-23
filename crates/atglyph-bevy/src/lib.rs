@@ -124,7 +124,7 @@ pub use effects::{
     area_cells,
 };
 pub use events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
-pub use falling::{Balked, Fell, Flounder, Leap, Plunged};
+pub use falling::{Balked, Fell, Flounder, Leap, Plunged, Unburnable};
 pub use fields::SavedField;
 pub use fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
 pub use fov::FovPlugin;

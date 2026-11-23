@@ -299,6 +299,7 @@ type TravellerData = (
     Has<Dead>,
     Option<&'static Moves>,
     Option<&'static Passes>,
+    Has<crate::items::Item>,
 );
 
 /// Everyone with a position but the ways through themselves, which keeps
@@ -435,7 +436,7 @@ fn warp(
             install_whole(commands, maps, target_map)?;
         }
     }
-    let Ok((_, (mut pos, viewshed, on, blocks, player, _, _, _, moves, passes))) = travellers.get_mut(actor) else {
+    let Ok((_, (mut pos, viewshed, on, blocks, player, _, _, _, moves, passes, thing))) = travellers.get_mut(actor) else {
         return Err(BuildError::new("warp", "the traveller has no position"));
     };
     let moves = moves.copied();
@@ -487,7 +488,8 @@ fn warp(
         v.dirty = true;
     }
     commands.entity(actor).insert(OnMap(target_map));
-    if !moved {
+    // A thing that fell is no traveller to tell of, nor anyone to hurt.
+    if !moved || thing {
         return Ok(());
     }
     report.travelled.write(Travelled { actor, from, left, to: target_map, after });

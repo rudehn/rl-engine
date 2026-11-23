@@ -28,6 +28,7 @@ use bevy::prelude::*;
 
 use crate::combat::Dead;
 use crate::components::{Actor, Position};
+use crate::items::Item;
 use crate::places::{Arrive, Destination, MapId, OnMap, PlaceRulesRes, Transition, WarpRequest};
 use crate::turn::{Action, ActionDone, Intent, Occupancy, Pace, Passes, Resolution, Stepped, TurnHolder, corner_ok, stands};
 use crate::world::WorldMap;
@@ -206,6 +207,51 @@ pub(crate) fn fall_bodies(rules: Option<Res<PlaceRulesRes>>, map: Res<WorldMap>,
     }
 }
 
+/// On an item lava does not destroy: it is left on the nearest dry cell.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Unburnable;
+
+/// Everything lying on a map, and whether lava spares it.
+type Things<'w, 's> =
+    Query<'w, 's, (Entity, &'static mut Position, Option<&'static OnMap>, Has<Unburnable>), (With<Item>, Without<Actor>, Without<Transition>)>;
+
+/// Takes each thing lying on a liquid of the current map where that liquid
+/// takes it: deep water washes it to the nearest dry cell, a chasm drops it
+/// to the floor below, and lava destroys it unless it is [`Unburnable`],
+/// which it leaves on the nearest dry cell.
+pub(crate) fn settle_items(
+    mut commands: Commands,
+    rules: Option<Res<PlaceRulesRes>>,
+    map: Res<WorldMap>,
+    mut things: Things,
+    mut warps: MessageWriter<WarpRequest>,
+) {
+    let here = map.current();
+    let Some(bounds) = map.place(here).map(|place| place.bounds()) else { return };
+    let below = rules.and_then(|r| r.0.ladder()).and_then(|ladder| ladder.below(here));
+    for (thing, mut pos, on, unburnable) in &mut things {
+        if on.map_or(MapId::ZERO, |m| m.0) != here {
+            continue;
+        }
+        let footing = map.footing(pos.0);
+        match (footing, below) {
+            (Footing::Ground, _) => continue,
+            (Footing::Drop, Some(below)) => {
+                warps.write(WarpRequest::new(thing, Destination::Place { map: below, arrive: Arrive::Near(pos.0) }));
+                continue;
+            }
+            (Footing::Molten, _) if !unburnable => {
+                commands.entity(thing).despawn();
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(dry) = atglyph_grid::landing::nearest(pos.0, bounds, |p| map.is_walkable(p)) {
+            pos.0 = dry;
+        }
+    }
+}
+
 /// Forgets a balk at a chasm once its maker has done anything else.
 pub(crate) fn forget_leaning(mut done: MessageReader<ActionDone>, leaning: Query<(), With<Leaning>>, mut commands: Commands) {
     for d in done.read() {
@@ -322,6 +368,7 @@ mod tests {
         let chasm = tiles.register(TileProps::named("chasm").footing(Footing::Drop)).unwrap();
         let lava = tiles.register(TileProps::named("lava").footing(Footing::Molten)).unwrap();
         let deep = tiles.register(TileProps::named("deep").footing(Footing::Deep).douses()).unwrap();
+        tiles.register(TileProps::floor("rope").burns(100, 1, "chasm")).unwrap();
         let start = crate::testing::ground_with(&mut app, tiles.clone());
         app.insert_resource(PlaceRulesRes(Box::new(TwoFloors(tiles))))
             .insert_resource(crate::seed::Seed(crate::testing::TEST_SEED))
@@ -673,5 +720,93 @@ mod tests {
         }
         let at = r.app.world().get::<Position>(monster).unwrap().0;
         assert!(geometry::is_adjacent(at, r.at()), "it came on to the player: {at:?}");
+    }
+
+    /// `thing` lying at `at` of the floor being read, once a turn has passed.
+    fn lying(r: &mut Rig, at: Point) -> Entity {
+        let thing = r.app.world_mut().spawn((Item, Position(at), OnMap(TOP))).id();
+        r.pass();
+        thing
+    }
+
+    #[test]
+    fn a_thing_landing_in_deep_water_washes_to_the_nearest_shore() {
+        let mut r = rig(None);
+        let deep = r.deep;
+        let lake: Vec<Point> = GridRect::new(OPEN.x - 1, OPEN.y - 1, 3, 3).cells().collect();
+        lay_tile(&mut r.app, &lake, deep);
+        let thing = lying(&mut r, OPEN);
+        let at = r.app.world().get::<Position>(thing).unwrap().0;
+        assert_eq!(r.app.world().resource::<WorldMap>().footing(at), Footing::Ground, "ashore: {at:?}");
+        assert_eq!(geometry::chebyshev(at, OPEN), 2, "the nearest there is: {at:?}");
+    }
+
+    #[test]
+    fn a_thing_landing_in_a_chasm_is_on_the_floor_below() {
+        let mut r = rig(None);
+        let chasm = r.chasm;
+        lay_tile(&mut r.app, &[OPEN], chasm);
+        let thing = lying(&mut r, OPEN);
+        assert_eq!(r.app.world().get::<OnMap>(thing).map(|m| m.0), Some(LOWER));
+        assert_eq!(r.app.world().get::<Position>(thing).unwrap().0, OPEN);
+        assert!(r.app.world().resource::<Heard>().fell.is_empty(), "a thing is nobody to hurt");
+    }
+
+    #[test]
+    fn a_thing_landing_in_lava_is_gone() {
+        let mut r = rig(None);
+        let lava = r.lava;
+        lay_tile(&mut r.app, &[OPEN], lava);
+        let thing = lying(&mut r, OPEN);
+        assert!(r.app.world().get_entity(thing).is_err(), "burnt up");
+    }
+
+    #[test]
+    fn what_lava_cannot_burn_is_left_on_the_nearest_dry_cell() {
+        let mut r = rig(None);
+        let lava = r.lava;
+        lay_tile(&mut r.app, &[OPEN], lava);
+        let thing = r.app.world_mut().spawn((Item, Unburnable, Position(OPEN), OnMap(TOP))).id();
+        r.pass();
+        let at = r.app.world().get::<Position>(thing).unwrap().0;
+        assert_eq!(geometry::chebyshev(at, OPEN), 1, "beside it: {at:?}");
+    }
+
+    #[test]
+    fn a_swimmer_dropping_a_thing_finds_it_on_the_shore() {
+        let mut r = rig(Some(Passes { deep: true, ..Default::default() }));
+        r.app.add_plugins(crate::items::ItemsPlugin);
+        let deep = r.deep;
+        let lake: Vec<Point> = GridRect::new(OPEN.x - 1, OPEN.y - 1, 3, 3).cells().collect();
+        lay_tile(&mut r.app, &lake, deep);
+        stand_on(&mut r.app, r.player, OPEN);
+        let thing = r.app.world_mut().spawn(Item).id();
+        r.app.world_mut().entity_mut(r.player).insert(crate::items::Inventory { items: vec![thing] });
+        r.app.update();
+        r.app.world_mut().write_message(Intent::new(r.player, crate::items::DropItem { item: thing, count: None }));
+        r.app.update();
+        r.pass();
+        let at = r.app.world().get::<Position>(thing).expect("it was dropped").0;
+        assert_eq!(r.app.world().resource::<WorldMap>().footing(at), Footing::Ground, "and lies ashore: {at:?}");
+    }
+
+    #[test]
+    fn a_rope_bridge_burnt_from_under_a_creature_and_a_thing_drops_both_a_floor() {
+        let mut r = rig(None);
+        r.app.add_plugins((CombatPlugin, crate::fire::FirePlugin));
+        crate::testing::two_sides(&mut r.app);
+        r.app.insert_resource(crate::fire::FireRules::new());
+        let rope = r.app.world().resource::<PlaceRulesRes>().0.tiles().names.iter().position(|n| n == "rope").map(|i| TileId(i as u16)).unwrap();
+        let (bridge, beyond) = (OPEN, OPEN.offset(1, 0));
+        lay_tile(&mut r.app, &[bridge, beyond], rope);
+        stand_on(&mut r.app, r.player, bridge);
+        let thing = r.app.world_mut().spawn((Item, Position(beyond), OnMap(TOP))).id();
+        r.app.world_mut().write_message(crate::fire::Kindle { at: bridge, turns: 1 });
+        r.app.world_mut().write_message(crate::fire::Kindle { at: beyond, turns: 1 });
+        for _ in 0..6 {
+            r.pass();
+        }
+        assert_eq!(r.floor(), LOWER, "the player dropped");
+        assert_eq!(r.app.world().get::<OnMap>(thing).map(|m| m.0), Some(LOWER), "and so did the thing");
     }
 }
