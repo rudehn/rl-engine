@@ -189,7 +189,7 @@ pub struct Bridge {
 }
 
 /// Every cell the registry marks passable, a shut door included.
-fn passable_cells(ctx: &BaseContext) -> BitGrid {
+pub(crate) fn passable_cells(ctx: &BaseContext) -> BitGrid {
     let passable = ctx.tiles().tables().passable;
     let terrain = ctx.terrain();
     let mut cells = BitGrid::new(terrain.width(), terrain.height());
@@ -197,6 +197,32 @@ fn passable_cells(ctx: &BaseContext) -> BitGrid {
         cells.set(p, passable[t.index()]);
     }
     cells
+}
+
+/// Takes the cells `wet` says are under a liquid out of every area and room:
+/// each area's bounds and inner rectangle are measured again, each room
+/// inside its own rectangle, since what stamps a room reads only that, and a
+/// room left with no dry cell is dropped, which renumbers the rooms after it.
+pub(crate) fn take_out_of_areas(ctx: &mut BaseContext, wet: impl Fn(Point) -> bool) {
+    for a in ctx.outputs_mut().iter_mut::<Area>().filter(|a| a.entries.is_none()) {
+        let before = a.cells.len();
+        a.cells.retain(|c| !wet(*c));
+        if a.cells.len() != before {
+            a.bounds = bounds_of(&a.cells);
+            a.inner = largest_rect(&a.cells, a.bounds);
+        }
+    }
+    let mut drowned = false;
+    for room in ctx.outputs_mut().iter_mut::<Room>() {
+        let dry: Vec<Point> = room.0.cells().filter(|c| !wet(*c)).collect();
+        if dry.len() as i32 != room.0.area() {
+            room.0 = largest_rect(&dry, room.0);
+            drowned |= dry.is_empty();
+        }
+    }
+    if drowned {
+        ctx.outputs_mut().retain::<Room>(|room| room.0.area() > 0);
+    }
 }
 
 /// Whether an opening is one no walker gets through until it is opened
@@ -207,7 +233,7 @@ fn shuts(o: &Opening) -> bool {
 
 /// Every cell a walker who opens doors gets to: passable, and none of the
 /// [`lock_cells`] the exit's own rule never walks through.
-fn ways(ctx: &BaseContext, passable: &BitGrid) -> BitGrid {
+pub(crate) fn ways(ctx: &BaseContext, passable: &BitGrid) -> BitGrid {
     let mut open = passable.clone();
     for c in lock_cells(ctx).iter() {
         open.set(c, false);
@@ -270,7 +296,7 @@ fn landings_barred(ctx: &BaseContext) -> BitGrid {
 
 /// What a lake keeps off: everything a bridge may not land on, the cells
 /// beside every opening, and every stamp with the ring round it.
-fn kept_dry(ctx: &BaseContext) -> BitGrid {
+pub(crate) fn kept_dry(ctx: &BaseContext) -> BitGrid {
     let bounds = ctx.terrain().bounds();
     let mut kept = landings_barred(ctx);
     for o in ctx.outputs().iter::<Opening>() {
@@ -462,31 +488,7 @@ impl Pass for Lakes {
                 }
                 // What this lake made impassable: only that leaves an area
                 // or a room, so a cell some other pass changed is left to it.
-                let wet = |c: Point| (draft.lake.contains(c) || draft.wreath.contains(c)) && !after.contains(c);
-                if has_areas {
-                    for a in ctx.outputs_mut().iter_mut::<Area>().filter(|a| a.entries.is_none()) {
-                        let before = a.cells.len();
-                        a.cells.retain(|c| !wet(*c));
-                        if a.cells.len() != before {
-                            a.bounds = bounds_of(&a.cells);
-                            a.inner = largest_rect(&a.cells, a.bounds);
-                        }
-                    }
-                }
-                // A room is measured again inside its own rectangle, on a
-                // place of areas or not, since what stamps a room reads
-                // only the rectangle; one left with no dry cell is no room.
-                let mut drowned = false;
-                for room in ctx.outputs_mut().iter_mut::<Room>() {
-                    let dry: Vec<Point> = room.0.cells().filter(|c| !wet(*c)).collect();
-                    if dry.len() as i32 != room.0.area() {
-                        room.0 = largest_rect(&dry, room.0);
-                        drowned |= dry.is_empty();
-                    }
-                }
-                if drowned {
-                    ctx.outputs_mut().retain::<Room>(|room| room.0.area() > 0);
-                }
+                take_out_of_areas(ctx, |c| (draft.lake.contains(c) || draft.wreath.contains(c)) && !after.contains(c));
                 for p in draft.lake.iter() {
                     ctx.terrain_mut().set(p, self.tile);
                 }

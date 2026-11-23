@@ -49,7 +49,8 @@
 //! [`OpenLoops`] then cuts the longest detours through, so there is more
 //! than one way round. [`Lakes`] lays water or anything else over the
 //! floor without ever parting it, and [`Bridges`] crosses it where
-//! walking round is long. A [`Cave`] is a shape not built of rectangles,
+//! walking round is long. [`Liquids`] lays water, chasms and lava as
+//! Brogue does, across rock and rooms and never parting the floor. A [`Cave`] is a shape not built of rectangles,
 //! drawn by the cellular automaton, grown and joined like any other, and
 //! a [`PrefabShape`](prefab::PrefabShape) is a hand-drawn piece grown as an
 //! area of its own, entered only through the entries its file draws.
@@ -106,6 +107,7 @@ pub mod context;
 pub mod dress;
 pub mod dungeon;
 pub mod lakes;
+pub mod liquids;
 pub mod loops;
 pub mod passes;
 pub mod place;
@@ -123,6 +125,7 @@ pub use chain::{BuildError, Chain, Pass, Phase};
 pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
 pub use lakes::{Bridge, Bridges, Lake, Lakes};
+pub use liquids::{LiquidKind, Liquids};
 pub use loops::OpenLoops;
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
 pub use pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
@@ -140,6 +143,7 @@ pub mod prelude {
     pub use crate::dress::{DistrictDressings, Dress, Dressed, Dressing};
     pub use crate::dungeon;
     pub use crate::lakes::{Bridges, Lakes};
+    pub use crate::liquids::{LiquidKind, Liquids};
     pub use crate::loops::OpenLoops;
     pub use crate::passes;
     pub use crate::place::{Ladder, MapId, PlaceBuild, PlaceRules, StairLook, Streamed};
