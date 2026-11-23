@@ -82,7 +82,7 @@ pub use spatial::SpatialGrid;
 pub use surface::{SurfaceLayer, TileStack};
 pub use targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
 pub use terrain::{CostSource, OpacitySource, Terrain, TerrainView};
-pub use tile::{Burn, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
+pub use tile::{Burn, Footing, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
 
 /// The names most callers want in scope.
 pub mod prelude {
@@ -97,5 +97,5 @@ pub mod prelude {
     pub use crate::surface::{SurfaceLayer, TileStack};
     pub use crate::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use crate::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
-    pub use crate::tile::{Burn, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
+    pub use crate::tile::{Burn, Footing, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
 }

@@ -327,7 +327,7 @@ pub struct FlowFields {
     /// The same cells, window-local.
     snares: BitGrid,
     /// The window's ground, read off the map for the epoch.
-    footing: Footing,
+    footing: Walked,
     fields: Recent<FieldKey, Flooded>,
     floods: Recent<FloodKey, Flooded>,
     /// The last near field, flooded afresh for each mind that asks one.
@@ -343,7 +343,7 @@ impl Default for FlowFields {
             walls: BitGrid::new(0, 0),
             traps: Vec::new(),
             snares: BitGrid::new(0, 0),
-            footing: Footing::default(),
+            footing: Walked::default(),
             fields: Recent::default(),
             floods: Recent::default(),
             near: DijkstraMap::new(GridRect::new(0, 0, 0, 0)),
@@ -373,7 +373,7 @@ impl FlowFields {
             for p in self.traps.iter().filter_map(|p| map.to_local(*p)) {
                 self.snares.insert(p);
             }
-            self.footing = Footing::read(map);
+            self.footing = Walked::read(map);
         }
     }
 
@@ -583,7 +583,7 @@ impl FlowFields {
 /// the plain or opening costs: each cell it could stand on that nobody
 /// else can costs it a plain step, and a diagonal squeezes past any such
 /// cell, as the move resolver lets it. Read only once such a mover asks.
-struct Footing {
+struct Walked {
     width: i32,
     height: i32,
     plain: Vec<Option<u32>>,
@@ -601,13 +601,13 @@ struct Passing {
     corners: BitGrid,
 }
 
-impl Default for Footing {
+impl Default for Walked {
     fn default() -> Self {
         Self { width: 0, height: 0, plain: Vec::new(), opening: None, corners: BitGrid::new(0, 0), passing: Vec::new() }
     }
 }
 
-impl Footing {
+impl Walked {
     fn read(map: &WorldMap) -> Self {
         let view = map.view();
         let (width, height) = (view.width(), view.height());
@@ -691,7 +691,7 @@ struct Flooded {
 /// A diagonal past what stands is the map's to allow, as the move
 /// resolver allows it: a prop fills its cell, not the corners beside it.
 struct AroundStanding<'a> {
-    footing: &'a Footing,
+    footing: &'a Walked,
     costs: &'a [Option<u32>],
     corners: &'a BitGrid,
     walls: &'a BitGrid,

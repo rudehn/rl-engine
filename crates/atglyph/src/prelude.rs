@@ -179,7 +179,7 @@ pub mod world {
     pub use atglyph_grid::surface::{SurfaceLayer, TileStack};
     pub use atglyph_grid::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use atglyph_grid::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
-    pub use atglyph_grid::tile::{Burn, Kindling, TileId};
+    pub use atglyph_grid::tile::{Burn, Footing, Kindling, TileId};
     pub use atglyph_grid::{LightBand, fov};
     pub use atglyph_rules::content::{BandedEntry, BandedTable, ContentError, Named, load_spawns};
     pub use atglyph_rules::events::{

@@ -213,6 +213,17 @@ impl TileStack {
         self.either(&tables.cover)
     }
 
+    /// What a body finds underfoot: the ground's say, since a liquid is
+    /// never a tile that lies on another.
+    pub fn footing(self, tables: &TileTables) -> crate::Footing {
+        tables.footing[self.ground.index()]
+    }
+
+    /// Whether it puts out whoever is burning here.
+    pub fn douses(self, tables: &TileTables) -> bool {
+        self.either(&tables.douses)
+    }
+
     /// What a step onto it costs, in hundredths: the dearer of the two, so
     /// laying something on the ground never makes it quicker to cross.
     pub fn move_cost(self, tables: &TileTables) -> u32 {

@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atglyph_core::{Grid2D, GridRect, Point};
-use atglyph_grid::{BitGrid, CostSource, OpacitySource, SurfaceLayer, Terrain, TileId, TileStack, TileTables};
+use atglyph_grid::{BitGrid, CostSource, Footing, OpacitySource, SurfaceLayer, Terrain, TileId, TileStack, TileTables};
 use bevy::prelude::*;
 
 use crate::ground::{Chunked, Ground, Loaded};
@@ -505,7 +505,8 @@ impl WorldMap {
         if was.opaque(&self.tables) != now.opaque(&self.tables) {
             self.opacity_epoch += 1;
         }
-        if was.walkable(&self.tables) != now.walkable(&self.tables) || was.move_cost(&self.tables) != now.move_cost(&self.tables) {
+        let footing = was.footing(&self.tables) != now.footing(&self.tables);
+        if footing || was.walkable(&self.tables) != now.walkable(&self.tables) || was.move_cost(&self.tables) != now.move_cost(&self.tables) {
             self.cost_epoch += 1;
         }
     }
@@ -544,6 +545,23 @@ impl WorldMap {
     /// Whether an actor can stand on `p` now.
     pub fn is_walkable(&self, p: Point) -> bool {
         self.stack(p).is_some_and(|s| s.walkable(&self.tables))
+    }
+
+    /// What a body finds underfoot at `p` of the current map: ground, off
+    /// the map too, or one of the liquids.
+    pub fn footing(&self, p: Point) -> Footing {
+        self.stack(p).map_or(Footing::Ground, |s| s.footing(&self.tables))
+    }
+
+    /// What a body finds underfoot at `p` of `map`, whether or not `map` is
+    /// the one being read.
+    pub fn footing_on(&self, map: MapId, p: Point) -> Footing {
+        self.places.get(&map).and_then(|place| place.stack(p)).map_or(Footing::Ground, |s| s.footing(&self.tables))
+    }
+
+    /// Whether `p` of the current map puts out whoever burns on it.
+    pub fn douses(&self, p: Point) -> bool {
+        self.stack(p).is_some_and(|s| s.douses(&self.tables))
     }
 
     /// Whether a diagonal step may pass beside `p`: only beside something

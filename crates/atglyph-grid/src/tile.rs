@@ -45,6 +45,32 @@ impl TileId {
 /// The normal movement cost, in the same hundredths the turn clock uses.
 pub const NORMAL_MOVE_COST: u16 = 100;
 
+/// What a body finds underfoot on a tile: ground, or one of the liquids
+/// that take it.
+///
+/// A liquid is never walkable, so everything that asks where someone can
+/// stand keeps out of it by asking that alone, and never hides what is
+/// beyond it, so sight, a shot and a sound all cross it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Footing {
+    /// Ground, walkable or not by the tile's own say.
+    #[default]
+    Ground,
+    /// Deep enough to swim, by a body that can.
+    Deep,
+    /// Nothing there: a body on it falls.
+    Drop,
+    /// Molten: no body steps onto it.
+    Molten,
+}
+
+impl Footing {
+    /// Whether this is one of the liquids rather than ground.
+    pub const fn is_liquid(self) -> bool {
+        !matches!(self, Footing::Ground)
+    }
+}
+
 /// What the engine needs to know about a kind of tile.
 ///
 /// The distinction between `walkable` and `passable` is load-bearing for
@@ -73,6 +99,11 @@ pub struct TileProps {
     /// only what lies on the ground can burn away to nothing, there being a
     /// ground left under it, and it cannot open or close.
     pub surface: bool,
+    /// What a body finds underfoot: ground, unless it is one of the liquids.
+    pub footing: Footing,
+    /// Whether it puts out whoever is burning on it, and nothing catches
+    /// fire there: water, deep or shallow.
+    pub douses: bool,
     /// Cost to enter, in hundredths of a normal step. `0` is treated as normal.
     pub move_cost: u16,
     /// The tile this becomes when it is opened, by name: a closed door names
@@ -270,8 +301,8 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// the rest, which is how [`TileProps`] reads and writes itself.
 ///
 /// The full option space: `tile` always; `walkable`, `opaque`,
-/// `blocks_projectiles`, `cover` and `surface`, false when left out; `passable`, as `walkable`;
-/// `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
+/// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
+/// `footing`, `Ground`; `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`.
@@ -291,6 +322,10 @@ struct TileLine {
     cover: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     surface: bool,
+    #[serde(default, skip_serializing_if = "is_ground")]
+    footing: Footing,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    douses: bool,
     #[serde(default = "normal_move_cost")]
     move_cost: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,6 +365,8 @@ impl TryFrom<TileLine> for TileProps {
             blocks_projectiles: line.blocks_projectiles,
             cover: line.cover,
             surface: line.surface,
+            footing: line.footing,
+            douses: line.douses,
             move_cost: line.move_cost,
             opens_to: line.opens_to,
             closes_to: line.closes_to,
@@ -354,6 +391,8 @@ impl From<TileProps> for TileLine {
             blocks_projectiles: t.blocks_projectiles,
             cover: t.cover,
             surface: t.surface,
+            footing: t.footing,
+            douses: t.douses,
             move_cost: t.move_cost,
             opens_to: t.opens_to,
             closes_to: t.closes_to,
@@ -371,6 +410,11 @@ impl From<TileProps> for TileLine {
 /// What a tile left without a cost costs, for serde.
 fn normal_move_cost() -> u16 {
     NORMAL_MOVE_COST
+}
+
+/// Whether a tile's footing is the one left unsaid, for serde.
+fn is_ground(footing: &Footing) -> bool {
+    *footing == Footing::Ground
 }
 
 /// How a tile burns.
@@ -434,6 +478,8 @@ impl TileProps {
             blocks_projectiles: false,
             cover: false,
             surface: false,
+            footing: Footing::Ground,
+            douses: false,
             move_cost: NORMAL_MOVE_COST,
             opens_to: None,
             closes_to: None,
@@ -523,6 +569,19 @@ impl TileProps {
     /// tile.
     pub fn on_surface(mut self) -> Self {
         self.surface = true;
+        self
+    }
+
+    /// Builder: what a body finds underfoot on it.
+    pub fn footing(mut self, footing: Footing) -> Self {
+        self.footing = footing;
+        self
+    }
+
+    /// Builder: it puts out whoever is burning on it, and nothing catches
+    /// fire there.
+    pub fn douses(mut self) -> Self {
+        self.douses = true;
         self
     }
 
@@ -683,6 +742,9 @@ impl TileRegistry {
             if tile.surface && (tile.opens_to.is_some() || tile.closes_to.is_some()) {
                 problems.push(format!("{}: lies on the surface, where nothing opens or closes", tile.name));
             }
+            if tile.footing.is_liquid() && (tile.is_passable() || tile.opaque || tile.blocks_projectiles || tile.surface) {
+                problems.push(format!("{}: a liquid is a cell's own tile that nobody walks, and sight and shots cross it", tile.name));
+            }
             let Some(burn) = &tile.burn else { continue };
             match &burn.leaves {
                 None if !tile.surface => problems.push(format!("{}: burns away to nothing, which only a tile on the surface can", tile.name)),
@@ -728,6 +790,8 @@ impl TileRegistry {
             blocks_projectiles: self.props.iter().map(|p| p.blocks_projectiles).collect(),
             cover: self.props.iter().map(|p| p.cover).collect(),
             surface: self.props.iter().map(|p| p.surface).collect(),
+            footing: self.props.iter().map(|p| p.footing).collect(),
+            douses: self.props.iter().map(|p| p.douses).collect(),
             move_cost: self.props.iter().map(|p| p.effective_move_cost()).collect(),
             opens: self.props.iter().map(|p| resolve(p, &p.opens_to, "opens to")).collect(),
             closes: self.props.iter().map(|p| resolve(p, &p.closes_to, "closes to")).collect(),
@@ -754,6 +818,10 @@ pub struct TileTables {
     pub cover: Vec<bool>,
     /// Lies on the ground, in a [`SurfaceLayer`](crate::SurfaceLayer).
     pub surface: Vec<bool>,
+    /// What a body finds underfoot.
+    pub footing: Vec<Footing>,
+    /// Puts out whoever burns on it.
+    pub douses: Vec<bool>,
     /// Entry cost in hundredths of a step.
     pub move_cost: Vec<u32>,
     /// What each tile becomes when opened, if it opens.
@@ -791,6 +859,44 @@ mod tests {
         assert_eq!(r.register(TileProps::floor("lava")), Err(RegisterError::Duplicate("lava".into())));
         assert_eq!(r.get(lava).effective_move_cost(), 300);
         assert_eq!(TileProps::floor("x").move_cost(0).effective_move_cost(), 100);
+    }
+
+    #[test]
+    fn a_tiles_line_writes_its_footing_and_whether_it_douses_and_reads_back_the_same() {
+        let deep = TileProps::named("deep").footing(Footing::Deep).douses();
+        let text = ron::to_string(&deep).unwrap();
+        assert_eq!(ron::from_str::<TileProps>(&text).unwrap(), deep);
+        assert_eq!(TileProps::floor("plain").footing, Footing::Ground, "ground unless it says");
+        assert!(!TileProps::floor("plain").douses, "and it puts out nothing");
+        let plain = ron::to_string(&TileProps::floor("plain")).unwrap();
+        assert!(!plain.contains("footing") && !plain.contains("douses"), "and says neither when written: {plain}");
+        let tables = {
+            let mut r = TileRegistry::new();
+            r.register(deep).unwrap();
+            r.tables()
+        };
+        assert_eq!((tables.footing[0], tables.douses[0]), (Footing::Deep, true));
+    }
+
+    #[test]
+    fn a_liquid_that_could_be_walked_seen_past_or_stopped_at_is_refused_by_name() {
+        let mut r = TileRegistry::new();
+        r.register(TileProps::floor("wet").footing(Footing::Deep)).unwrap();
+        r.register(TileProps::wall("dark").footing(Footing::Drop)).unwrap();
+        r.register(TileProps::named("through").passable(true).footing(Footing::Deep)).unwrap();
+        r.register(TileProps::named("lying").on_surface().footing(Footing::Molten)).unwrap();
+        r.register(TileProps::named("fine").footing(Footing::Molten)).unwrap();
+        let problems = r.layer_problems();
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        for (problem, name) in problems.iter().zip(["wet:", "dark:", "through:", "lying:"]) {
+            assert!(problem.starts_with(name), "{problem}");
+        }
+    }
+
+    #[test]
+    fn only_a_liquid_footing_is_a_liquid() {
+        assert!(!Footing::Ground.is_liquid());
+        assert!(Footing::Deep.is_liquid() && Footing::Drop.is_liquid() && Footing::Molten.is_liquid());
     }
 
     #[test]
