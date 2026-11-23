@@ -2,8 +2,8 @@
 //!
 //! [`Patches`] lays clusters of a tile over the open floor: moss, fungus,
 //! rubble, bones, ash. A tile that lies on the surface is laid there, with
-//! the ground left under it; any other replaces the ground. Either way it
-//! keeps off liquids and their edges, bridges, openings and the ways in and
+//! the ground left under it and whatever already lies there left alone; any
+//! other replaces the ground. Either way it keeps off liquids and their edges, bridges, openings and the ways in and
 //! out.
 //!
 //! [`DepthCurve`] is how many of something a floor gets, by the formula of
@@ -115,12 +115,15 @@ impl Pass for Patches {
 
     fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
         let ground = open_ground(ctx);
-        let cells: Vec<Point> = ground.iter().collect();
-        if cells.is_empty() {
-            return Ok(());
-        }
         let on_surface = ctx.tiles().tables().surface[self.tile.index()];
+        // On the surface a cell holds one thing, so a patch leaves what
+        // already lies there rather than burying a smaller one whole.
+        let free = |ctx: &BaseContext, p: Point| ground.contains(p) && !(on_surface && ctx.surface().get(p).is_some());
         for _ in 0..self.count {
+            let cells: Vec<Point> = ground.iter().filter(|p| free(ctx, *p)).collect();
+            if cells.is_empty() {
+                break;
+            }
             let size = ctx.rng().random_range(self.size.0..=self.size.1);
             let mut frontier = vec![cells[ctx.rng().random_range(0..cells.len())]];
             let mut seen = BitGrid::new(ground.width(), ground.height());
@@ -137,7 +140,7 @@ impl Pass for Patches {
                 laid += 1;
                 for d in Direction::CARDINALS {
                     let n = p + d.offset();
-                    if ground.contains(n) && !seen.contains(n) {
+                    if free(ctx, n) && !seen.contains(n) {
                         seen.insert(n);
                         frontier.push(n);
                     }
@@ -190,6 +193,7 @@ mod tests {
         let mut tiles = TileRegistry::standard();
         let props = if on_surface { TileProps::floor(tile).on_surface() } else { TileProps::floor(tile) };
         let laid = tiles.register(props).unwrap();
+        tiles.register(TileProps::floor("bones").on_surface()).unwrap();
         let water = tiles.register(TileProps::named("water").footing(Footing::Deep)).unwrap();
         let mut ctx = BaseContext::blank(30, 20, tiles.clone(), tiles.expect("floor"));
         let lake: Vec<Point> = (5..9).map(|x| Point::new(x, 5)).collect();
@@ -214,6 +218,18 @@ mod tests {
         let moss = ctx.tiles().expect("moss");
         assert!(ctx.terrain().iter().filter(|(_, t)| *t == moss).count() > 40, "it laid a good deal");
         assert!(kept.iter().all(|p| ctx.terrain().get(*p) != Some(moss)), "and none of it on what it keeps off");
+    }
+
+    #[test]
+    fn a_surface_patch_leaves_what_already_lies_there() {
+        let (mut ctx, _) = patched("ash", true);
+        let ash = ctx.tiles().expect("ash");
+        let lying = |ctx: &BaseContext| ctx.terrain().iter().filter(|(p, _)| ctx.surface().get(*p) == Some(ash)).count();
+        let before = lying(&ctx);
+        let other = ctx.tiles().expect("bones");
+        Chain::new().then(Patches { name: "more", tile: other, count: 40, size: (40, 60) }).run(&mut ctx, RunSeed(4)).unwrap();
+        assert_eq!(lying(&ctx), before, "none of the first patch was buried");
+        assert!(ctx.terrain().iter().any(|(p, _)| ctx.surface().get(p) == Some(other)), "and the second lay beside it");
     }
 
     #[test]
