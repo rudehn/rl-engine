@@ -44,6 +44,7 @@
 
 use atglyph_core::turn::BASE_ACTION_COST;
 use atglyph_core::{GridRect, PlaceSeed, Point};
+use atglyph_grid::Footing;
 pub(crate) use atglyph_mapgen::BuildError;
 pub use atglyph_mapgen::place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
 use atglyph_rules::Wits;
@@ -54,7 +55,7 @@ use crate::combat::Dead;
 use crate::components::{Actor, Blocks, Player, Position, Viewshed};
 use crate::knowledge::Knowledge;
 use crate::minds::{FlowFields, Intelligence, Moves, Trails};
-use crate::turn::{Action, Intent, Occupancy, Resolution};
+use crate::turn::{Action, Intent, Occupancy, Passes, Resolution};
 use crate::world::WorldMap;
 
 /// The map an entity with a position is on. Missing means map zero;
@@ -71,6 +72,10 @@ pub enum Arrive {
     Exit,
     /// At this cell.
     At(Point),
+    /// On the open cell nearest this one, whatever lies there: where a body
+    /// falling from above comes down, on deep water if it swims and can
+    /// reach dry ground from it. Reported as a [`Fell`](crate::falling::Fell).
+    Near(Point),
 }
 
 /// The far side of a transition.
@@ -238,6 +243,9 @@ pub struct PlaceEntered {
     pub entry: Point,
     /// Its exit, if any.
     pub exit: Option<Point>,
+    /// The cell the player arrived on: the entry or the exit by a stair,
+    /// and wherever they came down by a fall.
+    pub arrived: Point,
 }
 
 /// A chunk of a [`Streamed`] place came into the loaded window, built
@@ -275,10 +283,11 @@ pub(crate) struct WarpReport<'w> {
     entered: MessageWriter<'w, PlaceEntered>,
     travelled: MessageWriter<'w, Travelled>,
     loaded: MessageWriter<'w, ChunkLoaded>,
+    fell: MessageWriter<'w, crate::falling::Fell>,
 }
 
 /// Anyone who might travel: where it stands, whether it is the player,
-/// what its wits allow, and whom it would go after.
+/// what its wits allow, whom it would go after, and what it can stand on.
 type TravellerData = (
     &'static mut Position,
     Option<&'static mut Viewshed>,
@@ -289,6 +298,7 @@ type TravellerData = (
     Option<&'static Trails>,
     Has<Dead>,
     Option<&'static Moves>,
+    Option<&'static Passes>,
 );
 
 /// Everyone with a position but the ways through themselves, which keeps
@@ -359,7 +369,7 @@ pub(crate) fn resolve_warps(
         // Who is beside the traveller, travels and was after it; the rule
         // orders them, so who gets the cell beside the landing never
         // depends on the order a query happened to run in.
-        let candidates = travellers.iter().map(|(e, (pos, _, on, _, _, wits, trails, dead, _))| {
+        let candidates = travellers.iter().map(|(e, (pos, _, on, _, _, wits, trails, dead, ..))| {
             let follows = e != intent.actor
                 && !dead
                 && on.map(|m| m.0).unwrap_or(MapId::ZERO) == here
@@ -425,13 +435,17 @@ fn warp(
             install_whole(commands, maps, target_map)?;
         }
     }
-    let Ok((_, (mut pos, viewshed, on, blocks, player, _, _, _, moves))) = travellers.get_mut(actor) else {
+    let Ok((_, (mut pos, viewshed, on, blocks, player, _, _, _, moves, passes))) = travellers.get_mut(actor) else {
         return Err(BuildError::new("warp", "the traveller has no position"));
     };
     let moves = moves.copied();
     let from = on.map(|m| m.0).unwrap_or(MapId::ZERO);
     let want = match (arrive, maps.map.place(target_map)) {
         (Arrive::At(p), _) => p,
+        (Arrive::Near(p), Some(_)) => {
+            let swims = passes.is_some_and(|s| s.deep || s.only_deep);
+            comes_down_at(maps, target_map, p, swims).ok_or_else(|| BuildError::new("warp", "nowhere to come down on the floor below"))?
+        }
         (Arrive::Entry, Some(place)) => place.entry,
         (Arrive::Exit, Some(place)) => place.exit.unwrap_or(place.entry),
         (_, None) => return Err(BuildError::new("warp", "a place built but not kept")),
@@ -477,11 +491,15 @@ fn warp(
         return Ok(());
     }
     report.travelled.write(Travelled { actor, from, left, to: target_map, after });
+    if matches!(arrive, Arrive::Near(_)) {
+        let douses = maps.map.place(target_map).and_then(|place| place.stack(landing)).is_some_and(|s| s.douses(maps.map.tables()));
+        report.fell.write(crate::falling::Fell { actor, from, to: target_map, at: landing, landed: maps.map.footing_on(target_map, landing), douses });
+    }
     if player {
         report.changed.write(MapChanged { from, to: target_map });
         let first = maps.map.visit(target_map);
         if let Some(place) = maps.map.place(target_map) {
-            report.entered.write(PlaceEntered { map: target_map, first, entry: place.entry, exit: place.exit });
+            report.entered.write(PlaceEntered { map: target_map, first, entry: place.entry, exit: place.exit, arrived: landing });
         }
     } else {
         // A held cell or a roamed area is cells of the map it left, and means
@@ -493,6 +511,35 @@ fn warp(
         }
     }
     Ok(())
+}
+
+/// Where a body falling onto `map` over `want` comes down: the nearest free
+/// cell of floor, or of deep water if it swims and can reach dry ground from
+/// there.
+fn comes_down_at(maps: &Maps, map: MapId, want: Point, swims: bool) -> Option<Point> {
+    let bounds = maps.map.place(map)?.bounds();
+    atglyph_grid::landing::nearest(want, bounds, |p| {
+        !maps.occupancy.is_occupied_on(map, p)
+            && (maps.map.is_walkable_on(map, p) || (swims && maps.map.footing_on(map, p) == Footing::Deep && swims_ashore(maps, map, p)))
+    })
+}
+
+/// Whether a swimmer at `from` on `map` can reach a cell of floor.
+fn swims_ashore(maps: &Maps, map: MapId, from: Point) -> bool {
+    let mut seen = std::collections::BTreeSet::from([from]);
+    let mut stack = vec![from];
+    while let Some(p) = stack.pop() {
+        for dir in atglyph_core::Direction::ALL {
+            let n = p + dir.offset();
+            if maps.map.is_walkable_on(map, n) {
+                return true;
+            }
+            if maps.map.footing_on(map, n) == Footing::Deep && seen.insert(n) {
+                stack.push(n);
+            }
+        }
+    }
+    false
 }
 
 /// Builds `map` whole from the rules and keeps it, laying its ladder's
@@ -666,7 +713,11 @@ mod tests {
         let map = w.resource::<WorldMap>();
         assert_eq!(map.current(), cave, "the place is the map being read");
         let place = map.place(cave).unwrap();
-        assert_eq!(w.resource::<Entered>().0, vec![PlaceEntered { map: cave, first: true, entry: place.entry, exit: place.exit }], "and it was entered, once");
+        assert_eq!(
+            w.resource::<Entered>().0,
+            vec![PlaceEntered { map: cave, first: true, entry: place.entry, exit: place.exit, arrived: place.entry }],
+            "and it was entered, once"
+        );
         assert!(w.get::<MyTurn>(onlooker).is_none(), "the onlooker is never dealt a turn");
         let sight = w.get::<Viewshed>(onlooker).unwrap();
         assert_eq!(sight.visible.count(), 40 * 30, "it sees the whole place, walls and all");
@@ -697,7 +748,7 @@ mod tests {
             assert_eq!(map.window_tiles(), GridRect::new(0, 0, 40, 30), "the place is the whole window");
             assert!(w.resource::<Occupancy>().is_occupied(place.entry));
             assert!(!w.resource::<Occupancy>().is_occupied(r.start.offset(2, 0)), "the watcher on map zero is not on this map's index");
-            assert_eq!(w.resource::<Entered>().0, vec![PlaceEntered { map: cave, first: true, entry: place.entry, exit: place.exit }]);
+            assert_eq!(w.resource::<Entered>().0, vec![PlaceEntered { map: cave, first: true, entry: place.entry, exit: place.exit, arrived: place.entry }]);
             assert_eq!(place.spots, vec![Spot { tag: 7, at: place.entry, prefab: None }]);
             let v = w.get::<Viewshed>(r.player).unwrap();
             assert!(!v.dirty && v.can_see(place.entry), "sight was recomputed in the place");

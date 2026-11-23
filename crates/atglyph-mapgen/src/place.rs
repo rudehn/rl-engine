@@ -464,7 +464,7 @@ impl Ladder {
     }
 
     /// The floor below `map`, if `map` is a floor and not the bottom.
-    pub(crate) fn below(&self, map: MapId) -> Option<MapId> {
+    pub fn below(&self, map: MapId) -> Option<MapId> {
         let i = self.floors.iter().position(|m| *m == map)?;
         self.floors.get(i + 1).copied()
     }

@@ -1,6 +1,10 @@
 //! Where an arrival that takes up its cell stands.
 
-use atglyph_core::{Direction, Point};
+use std::collections::VecDeque;
+
+use atglyph_core::{Direction, GridRect, Point};
+
+use crate::BitGrid;
 
 /// Where an arrival wanting `want` stands: `want` itself when it is free,
 /// and otherwise the nearest free cell that can be walked to from it.
@@ -36,11 +40,50 @@ pub fn landing(want: Point, free: impl Fn(Point) -> bool, walkable: impl Fn(Poin
     None
 }
 
+/// The cell of `bounds` nearest `want` that `open` accepts, `want` itself
+/// first, for an arrival with no say over where it comes down: one falling
+/// from above, over whatever lies beneath. Breadth first over
+/// [`Direction::ALL`], through rock and anything else, so a cell in the
+/// middle of solid ground still finds the floor round it.
+pub fn nearest(want: Point, bounds: GridRect, open: impl Fn(Point) -> bool) -> Option<Point> {
+    if !bounds.contains(want) {
+        return None;
+    }
+    let local = |p: Point| p - bounds.origin();
+    let mut seen = BitGrid::new(bounds.width, bounds.height);
+    seen.insert(local(want));
+    let mut queue = VecDeque::from([want]);
+    while let Some(p) = queue.pop_front() {
+        if open(p) {
+            return Some(p);
+        }
+        for dir in Direction::ALL {
+            let n = p + dir.offset();
+            if bounds.contains(n) && !seen.contains(local(n)) {
+                seen.insert(local(n));
+                queue.push_back(n);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const WANT: Point = Point::new(5, 5);
+
+    #[test]
+    fn the_nearest_open_cell_is_found_through_solid_ground() {
+        let bounds = GridRect::new(0, 0, 11, 11);
+        assert_eq!(nearest(WANT, bounds, |p| p == WANT), Some(WANT), "the wanted cell first");
+        let open = |p: Point| atglyph_core::geometry::chebyshev(p, WANT) == 3;
+        let got = nearest(WANT, bounds, open).unwrap();
+        assert!(open(got), "through what is not open: {got:?}");
+        assert_eq!(nearest(WANT, bounds, |_| false), None, "and none where there is none");
+        assert_eq!(nearest(Point::new(40, 40), bounds, |_| true), None, "nor from off the map");
+    }
 
     #[test]
     fn a_free_wanted_cell_is_taken_on_trust_even_in_a_wall() {

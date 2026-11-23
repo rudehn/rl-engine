@@ -569,7 +569,7 @@ pub(crate) mod tests {
     }
 
     fn arrive(app: &mut App, map: MapId, first: bool) {
-        app.world_mut().write_message(PlaceEntered { map, first, entry: Point::new(1, 1), exit: None });
+        app.world_mut().write_message(PlaceEntered { map, first, entry: Point::new(1, 1), exit: None, arrived: Point::new(1, 1) });
         app.world_mut().run_schedule(Turn);
     }
 

@@ -490,7 +490,7 @@ pub(crate) mod tests {
 
     /// Arrives in `map` at `entry` and runs one turn.
     fn arrive(app: &mut App, map: MapId, entry: Point, first: bool) {
-        app.world_mut().write_message(PlaceEntered { map, first, entry, exit: None });
+        app.world_mut().write_message(PlaceEntered { map, first, entry, exit: None, arrived: entry });
         app.world_mut().run_schedule(Turn);
     }
 

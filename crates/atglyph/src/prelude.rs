@@ -143,6 +143,7 @@ pub mod minds {
 pub mod world {
     pub use atglyph_bevy::doors::{Close, DoorEvent, DoorRules, Open};
     pub use atglyph_bevy::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
+    pub use atglyph_bevy::falling::{Balked, Fell, Leap};
     pub use atglyph_bevy::fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
     pub use atglyph_bevy::fov::FovPlugin;
     pub use atglyph_bevy::gas::{Breathed, GasPlugin, Gases, Release, Vents};

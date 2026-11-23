@@ -37,13 +37,15 @@
 
 use atglyph_core::turn::{BASE_ACTION_COST, step_cost};
 use atglyph_core::{Direction, Point};
+use atglyph_grid::Footing;
 use atglyph_rules::FactionId;
 use atglyph_rules::bump::{BumpOutcome, Offered, classify_offers, resolve_bump};
 use bevy::prelude::*;
 
 use crate::combat::{Attack, CombatRules, Faction, Health};
-use crate::components::{MyTurn, Position, Viewshed};
+use crate::components::{MyTurn, Player, Position, Viewshed};
 use crate::doors::Open;
+use crate::falling::{Balked, Leaning, Leap};
 use crate::props::{Interact, OfferedHere};
 use crate::turn::{Action, Intent, Occupancy, Pace, Passes, Resolution, Step, corner_ok, stands};
 use crate::world::WorldMap;
@@ -195,6 +197,10 @@ pub(crate) struct Way<'w, 's> {
     /// game without [`PropsPlugin`](crate::props::PropsPlugin), and the
     /// offer branch below is then dead code rather than a special case.
     offered: Option<Res<'w, OfferedHere>>,
+    /// The player, whom a walk key never takes over an edge unasked.
+    players: Query<'w, 's, (), With<Player>>,
+    /// The way a player last balked at a chasm.
+    leaning: Query<'w, 's, &'static Leaning>,
 }
 
 /// What a bump writes.
@@ -206,6 +212,8 @@ pub(crate) struct Alternates<'w> {
     swaps: MessageWriter<'w, Intent<Swap>>,
     interacts: MessageWriter<'w, Intent<Interact>>,
     bumped: MessageWriter<'w, Bumped>,
+    leaps: MessageWriter<'w, Intent<Leap>>,
+    balked: MessageWriter<'w, Balked>,
 }
 
 /// Turns each bump into the intent it stands for.
@@ -216,7 +224,11 @@ pub(crate) struct Alternates<'w> {
 /// spends one before anything resolves, comes to nothing at all: no
 /// resolver would take what it wrote, and the question a prop offering
 /// several things raises would open a screen for a turn that is gone.
-pub(crate) fn redirect_bumps(mut intents: MessageReader<Intent<Bump>>, mut resolution: Resolution, way: Way, mut out: Alternates) {
+///
+/// The player's bump at a chasm or lava with nobody over it is refused
+/// with the turn kept and said as a [`Balked`]; at a chasm, the same bump
+/// again is a [`Leap`].
+pub(crate) fn redirect_bumps(mut commands: Commands, mut intents: MessageReader<Intent<Bump>>, mut resolution: Resolution, way: Way, mut out: Alternates) {
     for intent in intents.read() {
         let actor = intent.actor;
         if resolution.spent(actor) {
@@ -225,6 +237,20 @@ pub(crate) fn redirect_bumps(mut intents: MessageReader<Intent<Bump>>, mut resol
         let Ok((pos, side, passes)) = way.bumpers.get(actor) else { continue };
         let dir = intent.action.0;
         let target = pos.0 + dir.offset();
+        let footing = way.map.footing(target);
+        if matches!(footing, Footing::Drop | Footing::Molten) && way.players.contains(actor) && way.occupancy.at(target).is_empty() {
+            if footing == Footing::Drop && way.leaning.get(actor).is_ok_and(|l| l.0 == dir) {
+                commands.entity(actor).remove::<Leaning>();
+                out.leaps.write(Intent::new(actor, Leap(dir)));
+            } else {
+                if footing == Footing::Drop {
+                    commands.entity(actor).insert(Leaning(dir));
+                }
+                out.balked.write(Balked { actor, at: target, footing });
+                resolution.refuse(actor, BASE_ACTION_COST);
+            }
+            continue;
+        }
         // Whoever stands there and can be struck, by the rule the attack
         // resolver strikes by: alive, with health to lose.
         let someone = way.occupancy.at(target).iter().copied().find(|other| way.standing.contains(*other));

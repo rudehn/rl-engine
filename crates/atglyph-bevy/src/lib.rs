@@ -63,6 +63,7 @@ pub mod cue;
 pub mod doors;
 pub mod effects;
 pub mod events;
+pub mod falling;
 pub mod fields;
 pub mod fire;
 pub mod fov;
@@ -123,6 +124,7 @@ pub use effects::{
     area_cells,
 };
 pub use events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
+pub use falling::{Balked, Fell, Leap};
 pub use fields::SavedField;
 pub use fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
 pub use fov::FovPlugin;

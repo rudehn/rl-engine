@@ -604,7 +604,7 @@ pub(crate) fn admit_new_actors(
 }
 
 /// The actor holding the turn, as the resolver sees it.
-type TurnHolder<'w, 's> = Query<'w, 's, (&'static mut Position, Option<&'static mut Viewshed>, Has<Blocks>, Option<&'static Passes>), With<MyTurn>>;
+pub(crate) type TurnHolder<'w, 's> = Query<'w, 's, (&'static mut Position, Option<&'static mut Viewshed>, Has<Blocks>, Option<&'static Passes>), With<MyTurn>>;
 
 /// The actor holding the turn, as the cleanup sees it.
 type Holding<'w, 's> = Query<'w, 's, (Entity, Has<Player>), With<MyTurn>>;
@@ -636,7 +636,9 @@ pub(crate) fn resolve_moves(
         let dir = intent.action.0;
         let target = pos.0 + dir.offset();
         let passes = passes.copied().unwrap_or_default();
-        if occupancy.is_occupied(target) || !corner_ok(&map, pos.0, dir, passes) || !stands(&map, target, passes) {
+        // Nobody steps off a chasm they are already falling into.
+        let falling = map.footing(pos.0) == Footing::Drop;
+        if falling || occupancy.is_occupied(target) || !corner_ok(&map, pos.0, dir, passes) || !stands(&map, target, passes) {
             resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }

@@ -2289,7 +2289,7 @@ mod tests {
 
     /// An arrival somewhere while playing, as a warp into a place reports it.
     fn arrive(app: &mut App, at: Point) {
-        app.world_mut().write_message(atglyph_bevy::PlaceEntered { map: atglyph_bevy::MapId::ZERO, first: true, entry: at, exit: None });
+        app.world_mut().write_message(atglyph_bevy::PlaceEntered { map: atglyph_bevy::MapId::ZERO, first: true, entry: at, exit: None, arrived: at });
         app.update();
     }
 
