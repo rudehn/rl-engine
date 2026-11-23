@@ -539,7 +539,12 @@ pub fn load<M>(text: &str, layout: &LayoutDef, pieces: &Registry<PrefabDef<M>>, 
                     errors.push(format!("{name}: names unknown shape {shape:?}"));
                 }
                 // A passage is no room, and nothing is stamped in one.
-                let roomy = |n: &String| layout.shapes.iter().any(|s| s.name == *n && !matches!(s.kind, crate::layout::ShapeKind::Passage { .. }));
+                let roomy = |n: &String| {
+                    layout
+                        .shapes
+                        .iter()
+                        .any(|s| s.name == *n && !matches!(s.kind, crate::layout::ShapeKind::Passage { .. } | crate::layout::ShapeKind::Winding { .. }))
+                };
                 if !shapes.is_empty() && shapes.iter().all(|n| shape_names.contains(&n.as_str())) && !shapes.iter().any(roomy) {
                     errors.push(format!("{name}: names only shapes that draw no room, so it can never be stamped"));
                 }

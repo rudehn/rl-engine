@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- `Winding`, a tunnel drawn as a drunkard's walk held to a heading, is a shape a layout file can name: `Winding(width: (1, 2), length: (8, 24), wander_pct: 35, bulge_pct: 15)`.
 - `Liquids` lays water, chasms and lava as Brogue does: blobs of a cellular automaton tried across rock and rooms, kept only where the dry floor stays joined, merged into bodies that each roll a `LiquidKind` and lay its edge.
 - What comes to rest on a liquid goes where that liquid takes it: deep water washes it to the nearest dry cell, a chasm drops it a floor, and lava destroys it unless it is `Unburnable`. Whoever stands on a tile that `douses` stops burning at once, and no fire catches there.
 - A `Shove` or a `Pull` carries a body across deep water and onto the first cell of a chasm or of lava (`atglyph_grid::slide::carry`), a forced move ending on lava being a `Plunged` for the game to answer. A mind put where it cannot stand does nothing but `Flounder` toward the nearest cell it can, and waits while every way out is taken.

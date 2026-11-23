@@ -33,6 +33,11 @@
 //! //                         bend_pct is the chance in a hundred of a second
 //! //                         leg at a right angle; a passage is not a room,
 //! //                         and nothing is stamped in it
+//! //       Winding(width: (fewest, most), length: (fewest, most), wander_pct: 35, bulge_pct: 15)
+//! //                         a walk along a heading, turning aside at
+//! //                         wander_pct at each step and opening a small
+//! //                         bulge at bulge_pct, each 0 to 100; no room,
+//! //                         as a passage is not
 //! //       Cave(w: (fewest, most), h: (fewest, most), fill_pct: 55, visits_pct: 100)
 //! //                         grown by the cellular automaton inside a box of
 //! //                         w by h, and its largest region kept; fill_pct is
@@ -144,6 +149,17 @@ pub enum ShapeKind {
         /// The chance in a hundred of a second leg at a right angle.
         bend_pct: u32,
     },
+    /// A tunnel that wanders along a heading. Not a room.
+    Winding {
+        /// The width.
+        width: (i32, i32),
+        /// How far it runs along its heading.
+        length: (i32, i32),
+        /// The chance in a hundred, each step, that it turns aside.
+        wander_pct: u32,
+        /// The chance in a hundred, each step, that it opens a small bulge.
+        bulge_pct: u32,
+    },
     /// A cave grown by the cellular automaton inside a box, its largest
     /// region kept.
     Cave {
@@ -168,7 +184,7 @@ impl ShapeKind {
         match self {
             ShapeKind::Rectangle { w, h } | ShapeKind::Cave { w, h, .. } => w.0 <= wide && h.0 <= tall,
             ShapeKind::Cross { long, .. } => long.0 <= wide && long.0 <= tall,
-            ShapeKind::Passage { width, length, .. } => {
+            ShapeKind::Passage { width, length, .. } | ShapeKind::Winding { width, length, .. } => {
                 let (long, short) = (length.0.max(width.0), width.0);
                 (long <= wide && short <= tall) || (long <= tall && short <= wide)
             }
@@ -185,7 +201,7 @@ impl ShapeKind {
         match self {
             ShapeKind::Rectangle { w, h } | ShapeKind::Cave { w, h, .. } => vec![(w.1, h.1)],
             ShapeKind::Cross { long, short } => vec![(long.1, short.1), (short.1, long.1)],
-            ShapeKind::Passage { .. } => Vec::new(),
+            ShapeKind::Passage { .. } | ShapeKind::Winding { .. } => Vec::new(),
         }
     }
 
@@ -204,7 +220,7 @@ impl ShapeKind {
         match self {
             ShapeKind::Rectangle { w, h } | ShapeKind::Cave { w, h, .. } => vec![("w", w), ("h", h)],
             ShapeKind::Cross { long, short } => vec![("long", long), ("short", short)],
-            ShapeKind::Passage { width, length, .. } => vec![("width", width), ("length", length)],
+            ShapeKind::Passage { width, length, .. } | ShapeKind::Winding { width, length, .. } => vec![("width", width), ("length", length)],
         }
     }
 }
@@ -414,6 +430,13 @@ pub fn load(text: &str) -> Result<LayoutDef, ContentError> {
                 errors.push(format!("{}: a bar as thick as {} is not shorter than one as long as {}", s.name, short.1, long.0));
             }
             ShapeKind::Passage { bend_pct, .. } if bend_pct > 100 => errors.push(format!("{}: bend_pct is {bend_pct}, more than 100", s.name)),
+            ShapeKind::Winding { wander_pct, bulge_pct, .. } => {
+                for (field, pct) in [("wander_pct", wander_pct), ("bulge_pct", bulge_pct)] {
+                    if pct > 100 {
+                        errors.push(format!("{}: {field} is {pct}, more than 100", s.name));
+                    }
+                }
+            }
             ShapeKind::Cave { fill_pct, visits_pct, .. } => {
                 if !(1..=99).contains(&fill_pct) {
                     errors.push(format!("{}: fill_pct is {fill_pct}, outside 1 to 99, so the cave is all rock or all open", s.name));
@@ -704,6 +727,15 @@ mod tests {
         assert_eq!(barriers.len(), 2);
         assert_eq!(barriers[0], Barrier { from: (50, 0), to: (50, 70), chance_pct: 100, jitter_pct: 5 });
         assert_eq!(barriers[1].chance_pct, 0, "a corner cut off is allowed, and nought is a chance like any other");
+    }
+
+    #[test]
+    fn a_winding_range_that_runs_backward_is_refused() {
+        let broken =
+            GOOD.replace("Passage(width: (1, 2), length: (5, 12), bend_pct: 30)", "Winding(width: (2, 1), length: (8, 24), wander_pct: 140, bulge_pct: 15)");
+        let Err(ContentError::Invalid(errors)) = load(&broken) else { panic!("a broken tunnel was taken") };
+        assert!(errors.iter().any(|e| e.contains("run: width runs from 2 to 1")), "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("run: wander_pct is 140")), "{errors:?}");
     }
 
     #[test]

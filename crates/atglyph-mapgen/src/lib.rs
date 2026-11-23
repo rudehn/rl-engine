@@ -117,6 +117,7 @@ pub mod secrets;
 pub mod survey;
 pub mod testing;
 mod walk;
+pub mod winding;
 
 pub use accrete::{Accrete, Area, Barrier, District, FirstPiece, Join, LaidBarrier, Landmark, Opening, Piece, Shape, Side, Sides};
 pub use carve::{Aggregate, DrunkardsWalk, Origin};
@@ -131,6 +132,7 @@ pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, 
 pub use pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
 pub use secrets::{HideOpenings, SecretCell};
 pub use survey::{AreaFacts, Require, Survey, Surveyed};
+pub use winding::Winding;
 
 /// The names most callers want in scope.
 pub mod prelude {
@@ -151,6 +153,7 @@ pub mod prelude {
     pub use crate::prefab::{Orient, Placement, Prefab, PrefabShape, StampEachRoom, StampOneOf, StampPrefab, Stamped};
     pub use crate::secrets::{HideOpenings, SecretCell};
     pub use crate::survey::{AreaFacts, Require, Survey, Surveyed};
+    pub use crate::winding::Winding;
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ use atglyph_grid::TileId;
 use atglyph_mapgen::accrete::{Accrete, Cross, District, FirstPiece, Join, Passage, Rectangle, Shape};
 use atglyph_mapgen::dungeon::Stairs;
 use atglyph_mapgen::prefab::Orient;
-use atglyph_mapgen::{BuildError, Cave, DistrictDressings, Dress, Lay, OpenLoops, PoolPick, Require, StampPicks};
+use atglyph_mapgen::{BuildError, Cave, DistrictDressings, Dress, Lay, OpenLoops, PoolPick, Require, StampPicks, Winding};
 
 /// The passes one recipe asks for, and the size of the map to run them on.
 ///
@@ -106,6 +106,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
                 ShapeKind::Rectangle { w, h } => Box::new(Rectangle { name, w, h, join }),
                 ShapeKind::Cross { long, short } => Box::new(Cross { name, long, short, join }),
                 ShapeKind::Passage { width, length, bend_pct } => Box::new(Passage { name, width, length, bend_pct, join }),
+                ShapeKind::Winding { width, length, wander_pct, bulge_pct } => Box::new(Winding { name, width, length, wander_pct, bulge_pct, join }),
                 ShapeKind::Cave { w, h, fill_pct, visits_pct } => Box::new(Cave { name, w, h, fill_pct, visits_pct, join }),
             }
         })
@@ -267,6 +268,21 @@ mod tests {
             assert!(surveyed.loops >= 1 && surveyed.route.is_some_and(|r| r >= 20), "seed {s}: {surveyed:?}");
             assert!(ctx.outputs().iter::<atglyph_mapgen::Area>().any(|a| a.shape == "big"), "seed {s}: the file's names reach the areas");
         }
+    }
+
+    #[test]
+    fn a_layout_file_grows_a_place_of_winding_tunnels() {
+        let file =
+            FILE.replacen("Passage(width: (1, 2), length: (4, 12), bend_pct: 30)", "Winding(width: (1, 2), length: (8, 24), wander_pct: 35, bulge_pct: 15)", 1);
+        let def = crate::layout::load(&file).unwrap();
+        let mut tiles = TileRegistry::standard();
+        let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
+        let door = tiles.register(TileProps::floor("doorway")).unwrap();
+        let grow = passes(&def, "test", &LayoutTiles { floor, door, locked: door, sealed: door }).unwrap();
+        let (w, h) = grow.size;
+        let chain = Chain::new().then(grow.accrete).then(grow.loops).then(RandomStart).then(FarthestExit).then(Survey).then(grow.require);
+        let place = chain.run_retrying(|| BaseContext::blank(w, h, tiles.clone(), wall), RunSeed(3), 40).unwrap();
+        assert!(place.outputs().iter::<atglyph_mapgen::Area>().any(|a| a.shape == "run"), "a tunnel was grown");
     }
 
     #[test]
