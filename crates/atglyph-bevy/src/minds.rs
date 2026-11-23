@@ -1388,6 +1388,7 @@ pub(crate) struct MindIntents<'w> {
     uses_at: MessageWriter<'w, Intent<UseItemAt>>,
     begins: MessageWriter<'w, Intent<crate::work::BeginWork>>,
     swaps: MessageWriter<'w, Intent<crate::bump::Swap>>,
+    flounders: MessageWriter<'w, Intent<crate::falling::Flounder>>,
     chose: MessageWriter<'w, MindChose>,
 }
 
@@ -1439,6 +1440,22 @@ pub(crate) fn decide_minds(
     let Some((thinker, mut snapshot)) = thinking.close() else { return };
     let Ok((mind, my_pos, profile, intelligence, passes, mut came_from, mut doing, mut trails)) = minds.get_mut(thinker) else { return };
     let passes = passes.copied().unwrap_or_default();
+    // Put where it cannot stand, it thinks of nothing but getting out.
+    if crate::falling::stranded(&world.map, my_pos.0, passes) {
+        if acting.claim_decision(thinker) {
+            came_from.0 = None;
+            doing.0 = None;
+            match crate::falling::ashore(&world.map, &world.occupancy, my_pos.0, passes) {
+                Some(way) => {
+                    intents.flounders.write(Intent::new(thinker, crate::falling::Flounder(way)));
+                }
+                None => {
+                    intents.waits.write(Intent::new(thinker, Wait));
+                }
+            }
+        }
+        return;
+    }
     let thinking = &*thinking;
     let MindWorld { fields, rng, map, occupancy, bumps, rules, sides, passers, .. } = &mut world;
     let (fields, rng, map, occupancy) = (&mut **fields, &mut **rng, &**map, &**occupancy);

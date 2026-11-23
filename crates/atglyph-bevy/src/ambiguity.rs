@@ -104,6 +104,7 @@ fn ids(world: &World) -> Vec<(&'static str, ComponentId)> {
         ("Messages<Heal>", c.component_id::<Messages<crate::combat::Heal>>()),
         ("Messages<ApplyStatus>", c.component_id::<Messages<crate::status::ApplyStatus>>()),
         ("Messages<RemoveStatus>", c.component_id::<Messages<crate::status::RemoveStatus>>()),
+        ("Messages<Plunged>", c.component_id::<Messages<crate::falling::Plunged>>()),
         ("Messages<Missed>", c.component_id::<Messages<crate::accuracy::Missed>>()),
         ("Messages<AttackBlocked>", c.component_id::<Messages<crate::shields::AttackBlocked>>()),
         ("BlocksSpent", c.component_id::<crate::shields::BlocksSpent>()),
@@ -136,7 +137,8 @@ fn allowed(world: &World) -> Vec<Allowed> {
     let (attack, shot) = (id(combat::resolve_attacks), id(combat::land_shots));
     let (throw, thrown) = (id(throwing::resolve_throws), id(throwing::land_throws));
     let (ability, cast) = (id(ability::resolve_abilities), id(ability::land_abilities));
-    let effects = ["Messages<Cued>", "Messages<DamageEvent>", "Messages<Heal>", "Messages<ApplyStatus>", "Messages<RemoveStatus>", "EffectRng"];
+    let effects =
+        ["Messages<Cued>", "Messages<DamageEvent>", "Messages<Heal>", "Messages<ApplyStatus>", "Messages<RemoveStatus>", "Messages<Plunged>", "EffectRng"];
     let pack = ["Messages<ItemEvent>", "Inventory", "Equipped", "Stack"];
     vec![
         Allowed::among(

@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- A `Shove` or a `Pull` carries a body across deep water and onto the first cell of a chasm or of lava (`atglyph_grid::slide::carry`), a forced move ending on lava being a `Plunged` for the game to answer. A mind put where it cannot stand does nothing but `Flounder` toward the nearest cell it can, and waits while every way out is taken.
 - A body on a `Drop` cell falls to the floor below on the game's `Ladder`, to the nearest open cell (`Arrive::Near`, `atglyph_grid::landing::nearest`), and `Fell` says where. The player's `Bump` at a chasm is refused with the turn kept and said as `Balked`, the same bump again being a `Leap`; at lava it is always refused. `PlaceEntered` gains `arrived`, the cell the player came to, and `Ladder::below` is public.
 - `Passes` gains `deep`, a swimmer that steps onto deep water, and `only_deep`, a creature held to it. A diagonal slips past a liquid's corner, what passes rock stops at a liquid, and a mind whose prey is out of its reach across a liquid walks to the nearest cell it can stand on and waits there.
 - A tile says what a body finds underfoot and whether it puts out fire: `footing: Deep`, `Drop` or `Molten` and `douses: true` in a tiles file, or `TileProps::footing` and `TileProps::douses`, read through `WorldMap::footing`, `footing_on` and `douses`. A liquid is refused unless it is a cell's own tile that nobody walks and that sight and shots cross.

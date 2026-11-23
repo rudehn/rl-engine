@@ -366,8 +366,10 @@ impl Plugin for CorePlugin {
             .add_action::<crate::doors::Open>()
             .add_action::<crate::doors::Close>()
             .add_action::<crate::falling::Leap>()
+            .add_action::<crate::falling::Flounder>()
             .add_message::<crate::falling::Balked>()
             .add_message::<crate::falling::Fell>()
+            .add_message::<crate::falling::Plunged>()
             .add_systems(Turn, crate::falling::forget_leaning.in_set(TurnSet::React))
             .add_systems(Update, (earn_pace, run_turns).chain().in_set(EngineSet::Turns))
             .add_systems(Turn, (turn::start_pass, places::tag_new_positions, turn::admit_new_actors, turn::schedule).chain().in_set(TurnSet::Schedule))
@@ -377,6 +379,7 @@ impl Plugin for CorePlugin {
                 (
                     turn::resolve_moves,
                     crate::falling::resolve_leaps,
+                    crate::falling::resolve_flounders,
                     crate::bump::resolve_swaps,
                     turn::resolve_waits,
                     crate::doors::resolve_opens,

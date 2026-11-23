@@ -2,6 +2,8 @@
 
 use atglyph_core::Point;
 
+use crate::Footing;
+
 /// Where something ends after sliding up to `cells` steps from `from` along
 /// the line toward `to`, stopping at the last cell `free` accepts.
 ///
@@ -26,9 +28,43 @@ pub fn slide(from: Point, toward: Point, cells: i32, free: impl Fn(Point) -> boo
     at
 }
 
+/// Where a body ends when carried up to `cells` steps from `from` along the
+/// line toward `toward`, by force: over ground and deep water alike, and
+/// no further than the first chasm or lava it reaches, which take it.
+/// `footing` is what a cell holds, `None` for one that stops it.
+pub fn carry(from: Point, toward: Point, cells: i32, footing: impl Fn(Point) -> Option<Footing>) -> Point {
+    let (dx, dy) = ((toward.x - from.x).signum(), (toward.y - from.y).signum());
+    if dx == 0 && dy == 0 {
+        return from;
+    }
+    let mut at = from;
+    for _ in 0..cells.max(0) {
+        let next = at.offset(dx, dy);
+        let Some(underfoot) = footing(next) else { break };
+        at = next;
+        if matches!(underfoot, Footing::Drop | Footing::Molten) {
+            break;
+        }
+    }
+    at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_body_is_carried_over_deep_water_and_stopped_by_what_takes_it() {
+        let from = Point::new(0, 0);
+        let across = |p: Point| Some(if p.x < 3 { Footing::Deep } else { Footing::Ground });
+        assert_eq!(carry(from, Point::new(1, 0), 4, across), Point::new(4, 0), "over the water");
+        for taken in [Footing::Drop, Footing::Molten] {
+            let edge = |p: Point| Some(if p.x >= 2 { taken } else { Footing::Ground });
+            assert_eq!(carry(from, Point::new(1, 0), 9, edge), Point::new(2, 0), "onto the first cell of {taken:?}");
+        }
+        let wall = |p: Point| (p.x < 2).then_some(Footing::Deep);
+        assert_eq!(carry(from, Point::new(1, 0), 9, wall), Point::new(1, 0), "and short of a wall");
+    }
 
     const WALL_AT_X: i32 = 5;
     fn free(p: Point) -> bool {

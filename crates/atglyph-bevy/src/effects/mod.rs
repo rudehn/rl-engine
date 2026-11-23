@@ -267,6 +267,7 @@ pub struct EffectWorld<'w, 's> {
     map: Res<'w, WorldMap>,
     transitions: Query<'w, 's, (&'static Position, Option<&'static OnMap>), With<Transition>>,
     steadfast: Query<'w, 's, (), With<Steadfast>>,
+    plunged: MessageWriter<'w, crate::falling::Plunged>,
 }
 
 impl EffectWorld<'_, '_> {
@@ -325,9 +326,12 @@ impl EffectWorld<'_, '_> {
     /// Puts `e` on `p`, keeping the occupancy index and its sight
     /// straight. False when the cell will not take it.
     pub fn place(&mut self, e: Entity, p: Point) -> bool {
-        if !self.is_free(p) {
-            return false;
-        }
+        self.is_free(p) && self.put(e, p)
+    }
+
+    /// Puts `e` on `p` whatever is there, keeping the occupancy index and
+    /// its sight straight. False for one that is nowhere.
+    fn put(&mut self, e: Entity, p: Point) -> bool {
         let Ok((mut pos, viewshed, blocks)) = self.actors.get_mut(e) else { return false };
         let from = pos.0;
         if from == p {
@@ -343,15 +347,25 @@ impl EffectWorld<'_, '_> {
         true
     }
 
-    /// Slides `e` up to `cells` steps along the line from `from` to `to`,
-    /// stopping at the last cell it can stand on. Returns where it ended.
+    /// Carries `e` up to `cells` steps along the line from `from` to `to`.
+    /// Returns where it ended.
     ///
     /// A push and a pull are the same walk with the ends swapped, so both
-    /// stop at a wall rather than through it.
+    /// stop at a wall or a body rather than through it. Force takes a body
+    /// where it would not walk: across deep water, and onto the first cell
+    /// of a chasm, which it falls down, or of lava, said as a
+    /// [`Plunged`](crate::falling::Plunged) for the game to answer.
     pub fn slide(&mut self, e: Entity, from: Point, to: Point, cells: i32) -> Point {
-        let at = atglyph_grid::slide::slide(from, to, cells, |p| self.is_free(p));
+        let (map, occupancy) = (&self.map, &self.occupancy);
+        let at = atglyph_grid::slide::carry(from, to, cells, |p| {
+            let footing = map.footing(p);
+            (!occupancy.is_occupied(p) && (map.is_walkable(p) || footing.is_liquid())).then_some(footing)
+        });
         if at != from {
-            self.place(e, at);
+            self.put(e, at);
+            if self.map.footing(at) == atglyph_grid::Footing::Molten {
+                self.plunged.write(crate::falling::Plunged { actor: e, at });
+            }
         }
         at
     }
