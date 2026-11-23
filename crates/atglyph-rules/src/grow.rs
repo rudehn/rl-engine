@@ -129,6 +129,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
             pieces: Vec::new(),
             late_pct: r.late_pct,
             first: None,
+            opening: r.opening,
         },
         loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max },
         require: Require {
@@ -283,6 +284,22 @@ mod tests {
         let chain = Chain::new().then(grow.accrete).then(grow.loops).then(RandomStart).then(FarthestExit).then(Survey).then(grow.require);
         let place = chain.run_retrying(|| BaseContext::blank(w, h, tiles.clone(), wall), RunSeed(3), 40).unwrap();
         assert!(place.outputs().iter::<atglyph_mapgen::Area>().any(|a| a.shape == "run"), "a tunnel was grown");
+    }
+
+    #[test]
+    fn a_recipe_that_opens_with_a_shape_grows_it_first() {
+        let file = FILE.replacen("name: \"test\", size: (84, 48),", "name: \"test\", opening: \"big\", size: (84, 48),", 1);
+        let def = crate::layout::load(&file).unwrap();
+        let mut tiles = TileRegistry::standard();
+        let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
+        let door = tiles.register(TileProps::floor("doorway")).unwrap();
+        for s in 0..8 {
+            let grow = passes(&def, "test", &LayoutTiles { floor, door, locked: door, sealed: door }).unwrap();
+            let (w, h) = grow.size;
+            let place = Chain::new().then(grow.accrete).run_retrying(|| BaseContext::blank(w, h, tiles.clone(), wall), RunSeed(s), 8).unwrap();
+            let first = place.outputs().iter::<atglyph_mapgen::Area>().find(|a| a.index == 0).expect("a first area");
+            assert_eq!(first.shape, "big", "seed {s}");
+        }
     }
 
     #[test]

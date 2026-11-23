@@ -618,6 +618,11 @@ pub struct Accrete {
     /// The piece laid first, at a placement, for the place to grow round;
     /// `None` for a first piece drawn by a district at a random point.
     pub first: Option<FirstPiece>,
+    /// The shape, by its place in [`shapes`](Self::shapes), the first piece
+    /// is drawn from, wherever on the map it fits, when no
+    /// [`first`](Self::first) piece is given: a shape too large to be found
+    /// room for once growth is under way, which no district need draw.
+    pub opening: Option<usize>,
 }
 
 /// What one piece is laid as.
@@ -724,6 +729,9 @@ impl Accrete {
     fn check(&self, w: i32, h: i32) -> Result<(), BuildError> {
         if self.shapes.is_empty() || self.districts.is_empty() {
             return Err(Self::err("it has no shapes or no districts to draw from"));
+        }
+        if self.opening.is_some_and(|shape| shape >= self.shapes.len()) {
+            return Err(Self::err("it opens with a shape it does not have"));
         }
         // In range, and adding up to more than nought without overflowing:
         // exactly what `draw_weighted` needs to hand back a row.
@@ -987,6 +995,23 @@ impl Pass for Accrete {
                     bounds.width, bounds.height, self.patience
                 )));
             }
+        } else if let Some(shape) = self.opening {
+            // The shape the place opens with, put where its own size allows,
+            // since a corner drawn blind leaves a large one mostly off the map.
+            for _ in 0..self.patience {
+                let piece = self.shapes[shape].draw(ctx.rng());
+                let extent = bounds_of(&piece.cells);
+                let (spare_w, spare_h) = (inner.width - extent.width, inner.height - extent.height);
+                if spare_w < 0 || spare_h < 0 {
+                    continue;
+                }
+                let at = Point::new(inner.x - extent.x + ctx.rng().random_range(0..=spare_w), inner.y - extent.y + ctx.rng().random_range(0..=spare_h));
+                if fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, at) {
+                    let district = district_at(at + extent.center() - extent.origin());
+                    self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), None);
+                    break;
+                }
+            }
         } else {
             // The first piece, anywhere it fits.
             for _ in 0..self.patience {
@@ -1237,6 +1262,7 @@ pub(crate) mod tests {
             pieces: Vec::new(),
             late_pct: 0,
             first: None,
+            opening: None,
         }
     }
 

@@ -250,6 +250,7 @@ mod tests {
             pieces: Vec::new(),
             late_pct: 0,
             first: None,
+            opening: None,
         }
     }
 

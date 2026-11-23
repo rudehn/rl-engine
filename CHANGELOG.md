@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- A recipe may open with a shape, `opening: "great cavern"` in a layout file or `Accrete::opening`: the first piece is drawn from it wherever on the map it fits, for a shape too large to find room once growth is under way, which no district need draw.
 - `Patches` lays clusters of a tile over open ground, on the surface layer when the tile lies there, keeping off liquids, bridges, openings and the ways in and out; `DepthCurve` says how many a depth gets by Brogue's autogenerator formula.
 - `Winding`, a tunnel drawn as a drunkard's walk held to a heading, is a shape a layout file can name: `Winding(width: (1, 2), length: (8, 24), wander_pct: 35, bulge_pct: 15)`.
 - `Liquids` lays water, chasms and lava as Brogue does: blobs of a cellular automaton tried across rock and rooms, kept only where the dry floor stays joined, merged into bodies that each roll a `LiquidKind` and lay its edge.

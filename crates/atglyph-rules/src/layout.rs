@@ -58,6 +58,10 @@
 //! //     late_pct:          optional, the share open before the pieces a
 //! //                        place must hold are laid, 0 to open_pct; two
 //! //                        thirds of open_pct, rounded down, if left out
+//! //     opening:           optional, a shape the first piece is drawn from,
+//! //                        wherever on the map it fits: for one too large
+//! //                        to find room once growth is under way, which no
+//! //                        district need draw
 //! //     patience:          attempts in a row that may fail before growth
 //! //                        gives up, more than nought
 //! //     districts_per_10k: district seeds per ten thousand cells, rounded,
@@ -295,6 +299,9 @@ pub struct RecipeDef {
     /// The share open before the pieces a place must hold are laid, so
     /// they attach out along the frontier rather than to the first room.
     pub late_pct: u32,
+    /// The shape the first piece is drawn from, by its index, if the recipe
+    /// names one.
+    pub opening: Option<usize>,
     /// Attempts in a row that may fail before growth gives up.
     pub patience: u32,
     /// District seeds per ten thousand cells.
@@ -334,7 +341,10 @@ impl LayoutDef {
     /// never an area of a place grown by `recipe`, however the file
     /// otherwise names it.
     pub fn shapes_of(&self, recipe: &RecipeDef) -> Vec<&ShapeDef> {
-        let drawn = |s: usize| recipe.districts.iter().filter(|(_, w)| *w > 0).any(|(d, _)| self.districts[*d].shapes.iter().any(|(i, w)| *i == s && *w > 0));
+        let drawn = |s: usize| {
+            recipe.opening == Some(s)
+                || recipe.districts.iter().filter(|(_, w)| *w > 0).any(|(d, _)| self.districts[*d].shapes.iter().any(|(i, w)| *i == s && *w > 0))
+        };
         self.shapes.iter().enumerate().filter(|(i, _)| drawn(*i)).map(|(_, s)| s).collect()
     }
 }
@@ -364,6 +374,10 @@ struct RecipeRon {
     // Optional, so a layout written before pieces were grown loads unchanged.
     #[serde(default)]
     late_pct: Option<u32>,
+    // Optional, so a layout written before a recipe could open with a shape
+    // loads unchanged.
+    #[serde(default)]
+    opening: Option<String>,
     patience: u32,
     districts_per_10k: u32,
     districts: Vec<(String, u32)>,
@@ -531,9 +545,19 @@ pub fn load(text: &str) -> Result<LayoutDef, ContentError> {
                 ));
             }
         }
-        // Every shape a district of this recipe draws with a weight.
-        let drawn: Vec<usize> =
-            mix.iter().filter(|(_, w)| *w > 0).flat_map(|(d, _)| districts[*d].shapes.iter().filter(|(_, w)| *w > 0).map(|(s, _)| *s)).collect();
+        let opening = r.opening.as_ref().and_then(|name| {
+            let found = shape_names.iter().position(|k| k == name);
+            if found.is_none() {
+                errors.push(format!("{}: opens with unknown shape {name:?}", r.name));
+            }
+            found
+        });
+        // Every shape this recipe grows: what it opens with, and what a
+        // district of it draws with a weight.
+        let drawn: Vec<usize> = opening
+            .into_iter()
+            .chain(mix.iter().filter(|(_, w)| *w > 0).flat_map(|(d, _)| districts[*d].shapes.iter().filter(|(_, w)| *w > 0).map(|(s, _)| *s)))
+            .collect();
         for (shape, _) in &areas {
             if !drawn.contains(shape) {
                 errors.push(format!("{}: requires areas drawn by {:?}, which no district of it draws", r.name, a.shapes[*shape].name));
@@ -552,6 +576,7 @@ pub fn load(text: &str) -> Result<LayoutDef, ContentError> {
             size: r.size,
             open_pct: r.open_pct,
             late_pct,
+            opening,
             patience: r.patience,
             districts_per_10k: r.districts_per_10k,
             districts: mix,
@@ -727,6 +752,13 @@ mod tests {
         assert_eq!(barriers.len(), 2);
         assert_eq!(barriers[0], Barrier { from: (50, 0), to: (50, 70), chance_pct: 100, jitter_pct: 5 });
         assert_eq!(barriers[1].chance_pct, 0, "a corner cut off is allowed, and nought is a chance like any other");
+    }
+
+    #[test]
+    fn a_recipe_opening_with_a_shape_there_is_not_is_refused() {
+        let broken = GOOD.replacen("open_pct: 38,", "open_pct: 38, opening: \"nothing\",", 1);
+        let Err(ContentError::Invalid(errors)) = load(&broken) else { panic!("an opening of nothing was taken") };
+        assert!(errors.iter().any(|e| e.contains("opens with unknown shape \"nothing\"")), "{errors:?}");
     }
 
     #[test]
