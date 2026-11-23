@@ -17,7 +17,7 @@
 pub use atglyph_core::turn::Pace;
 use atglyph_core::turn::{BASE_ACTION_COST, paced, scaled_cost, step_cost};
 use atglyph_core::{Direction, Point, TurnQueue};
-use atglyph_grid::SpatialGrid;
+use atglyph_grid::{Footing, SpatialGrid};
 use atglyph_rules::{StatChange, StatId};
 use bevy::prelude::*;
 use std::ops::RangeInclusive;
@@ -654,8 +654,9 @@ pub(crate) fn resolve_moves(
 }
 
 /// What a walker steps through that stops everyone else: rock, which is
-/// every cell nobody stands on that is not a door, and shut doors, which it
-/// passes without opening.
+/// every cell nobody stands on that is neither a door nor a liquid, shut
+/// doors, which it passes without opening, and deep water, which it swims.
+/// One held to deep water stands nowhere else.
 ///
 /// The move resolver and every mind read it: a walker that has it steps
 /// where [`Passes::through`] says and squeezes past a corner beside any
@@ -666,31 +667,46 @@ pub(crate) fn resolve_moves(
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Passes {
-    /// Steps into rock: a cell nobody can stand on that is not a door.
+    /// Steps into rock: a cell nobody can stand on that is neither a door
+    /// nor a liquid.
     pub solid: bool,
     /// Steps onto a shut door, locked or not, and leaves it shut.
     pub shut_doors: bool,
+    /// Swims: steps onto deep water as onto floor.
+    pub deep: bool,
+    /// Stands on deep water and on nothing else, a creature of the water.
+    pub only_deep: bool,
 }
 
 impl Passes {
     /// Whether nothing is passed: a walker that walks as everyone does.
     pub fn is_none(&self) -> bool {
-        !self.solid && !self.shut_doors
+        !self.solid && !self.shut_doors && !self.deep && !self.only_deep
     }
 
     /// Whether a walker passing this can stand on `p` of the current map:
-    /// a cell on the map that anyone can stand on, or a shut door if it
-    /// passes those, or rock if it passes that.
+    /// deep water alone if it is held to that; otherwise a cell on the map
+    /// that anyone can stand on, deep water if it swims, a shut door if it
+    /// passes those, or rock if it passes that. Never a chasm or lava,
+    /// which are no rock to pass.
     pub fn through(&self, map: &WorldMap, p: Point) -> bool {
         if !map.is_loaded(p) {
             return false;
         }
+        let footing = map.footing(p);
+        if self.only_deep {
+            return footing == Footing::Deep;
+        }
         if map.is_walkable(p) {
             return true;
         }
-        match map.opens(p) {
-            Some(_) => self.shut_doors,
-            None => self.solid,
+        match footing {
+            Footing::Deep => self.deep,
+            Footing::Drop | Footing::Molten => false,
+            Footing::Ground => match map.opens(p) {
+                Some(_) => self.shut_doors,
+                None => self.solid,
+            },
         }
     }
 }
@@ -705,7 +721,7 @@ pub(crate) fn corner_ok(map: &WorldMap, from: Point, dir: Direction, passes: Pas
         return true;
     }
     let (dx, dy) = dir.delta();
-    let past = |p: Point| if passes.is_none() { map.lets_diagonal_past(p) } else { passes.through(map, p) };
+    let past = |p: Point| map.lets_diagonal_past(p) || (!passes.is_none() && passes.through(map, p));
     past(from.offset(dx, 0)) && past(from.offset(0, dy))
 }
 
@@ -1302,8 +1318,13 @@ mod tests {
     /// A player passing what `passes` says, alone on the test ground, and
     /// the cell it starts on.
     fn passer(passes: Option<Passes>) -> (App, Point, Entity) {
+        passer_on(atglyph_grid::TileRegistry::standard(), passes)
+    }
+
+    /// [`passer`] on a ground of `tiles`.
+    fn passer_on(tiles: atglyph_grid::TileRegistry, passes: Option<Passes>) -> (App, Point, Entity) {
         let mut app = headless_app();
-        let start = crate::testing::ground(&mut app);
+        let start = crate::testing::ground_with(&mut app, tiles);
         let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start))).id();
         if let Some(passes) = passes {
             app.world_mut().entity_mut(player).insert(passes);
@@ -1323,7 +1344,7 @@ mod tests {
 
     #[test]
     fn a_walker_that_passes_solid_steps_into_rock_and_out() {
-        let (mut app, start, player) = passer(Some(Passes { solid: true, shut_doors: false }));
+        let (mut app, start, player) = passer(Some(Passes { solid: true, shut_doors: false, ..Default::default() }));
         let rock = [start.offset(1, 0), start.offset(2, 0)];
         crate::testing::wall_off(&mut app, &rock);
         assert_eq!(try_step(&mut app, player, Direction::East), rock[0], "into the rock");
@@ -1354,7 +1375,7 @@ mod tests {
 
     #[test]
     fn a_shut_door_is_passed_without_opening() {
-        let (mut app, start, player) = passer(Some(Passes { solid: false, shut_doors: true }));
+        let (mut app, start, player) = passer(Some(Passes { solid: false, shut_doors: true, ..Default::default() }));
         let (door, wall) = (atglyph_grid::TileRegistry::standard().expect("door_closed"), start.offset(1, 1));
         crate::testing::lay_tile(&mut app, &[start.offset(1, 0)], door);
         crate::testing::wall_off(&mut app, &[wall]);
@@ -1362,5 +1383,58 @@ mod tests {
         assert_eq!(app.world().resource::<WorldMap>().tile(start.offset(1, 0)), Some(door), "and the door is still shut");
         crate::testing::stand_on(&mut app, player, start);
         assert_eq!(try_step(&mut app, player, Direction::SouthEast), start, "rock is still rock to it");
+    }
+
+    /// The standard tiles, with deep water, a chasm and lava.
+    fn liquids() -> (atglyph_grid::TileRegistry, [atglyph_grid::TileId; 3]) {
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let mut liquid = |name: &str, footing| tiles.register(atglyph_grid::TileProps::named(name).footing(footing)).unwrap();
+        let laid = [liquid("deep", Footing::Deep), liquid("chasm", Footing::Drop), liquid("lava", Footing::Molten)];
+        (tiles, laid)
+    }
+
+    #[test]
+    fn a_walker_stops_at_deep_water_and_a_swimmer_crosses_it() {
+        let (tiles, [deep, ..]) = liquids();
+        let (mut app, start, walker) = passer_on(tiles.clone(), None);
+        crate::testing::lay_tile(&mut app, &[start.offset(1, 0)], deep);
+        assert_eq!(try_step(&mut app, walker, Direction::East), start, "a walker stops at the water");
+
+        let (mut app, start, swimmer) = passer_on(tiles, Some(Passes { deep: true, ..Default::default() }));
+        crate::testing::lay_tile(&mut app, &[start.offset(1, 0)], deep);
+        assert_eq!(try_step(&mut app, swimmer, Direction::East), start.offset(1, 0), "a swimmer goes in");
+        assert_eq!(try_step(&mut app, swimmer, Direction::East), start.offset(2, 0), "and out the far side");
+    }
+
+    #[test]
+    fn a_water_only_creature_never_steps_onto_dry_ground() {
+        let (tiles, [deep, ..]) = liquids();
+        let (mut app, start, eel) = passer_on(tiles, Some(Passes { deep: true, only_deep: true, ..Default::default() }));
+        crate::testing::lay_tile(&mut app, &[start, start.offset(1, 0)], deep);
+        assert_eq!(try_step(&mut app, eel, Direction::East), start.offset(1, 0), "through the water");
+        assert_eq!(try_step(&mut app, eel, Direction::East), start.offset(1, 0), "and never onto the floor beyond it");
+    }
+
+    #[test]
+    fn a_diagonal_slips_past_the_corner_of_a_liquid() {
+        let (tiles, laid) = liquids();
+        for liquid in laid {
+            let (mut app, start, walker) = passer_on(tiles.clone(), None);
+            crate::testing::lay_tile(&mut app, &[start.offset(1, 0)], liquid);
+            assert_eq!(try_step(&mut app, walker, Direction::SouthEast), start.offset(1, 1), "past the liquid's corner");
+        }
+        let (mut app, start, walker) = passer_on(tiles, None);
+        crate::testing::wall_off(&mut app, &[start.offset(1, 0)]);
+        assert_eq!(try_step(&mut app, walker, Direction::SouthEast), start, "and never past a wall's");
+    }
+
+    #[test]
+    fn what_passes_rock_stops_at_lava_and_at_a_chasm() {
+        let (tiles, [deep, chasm, lava]) = liquids();
+        for liquid in [deep, chasm, lava] {
+            let (mut app, start, ghost) = passer_on(tiles.clone(), Some(Passes { solid: true, ..Default::default() }));
+            crate::testing::lay_tile(&mut app, &[start.offset(1, 0)], liquid);
+            assert_eq!(try_step(&mut app, ghost, Direction::East), start, "a liquid is no rock to pass");
+        }
     }
 }

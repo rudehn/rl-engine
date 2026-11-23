@@ -565,8 +565,8 @@ impl WorldMap {
     }
 
     /// Whether a diagonal step may pass beside `p`: only beside something
-    /// an actor could stand on now, so never past a wall's corner nor a
-    /// closed door's.
+    /// an actor could stand on now or a liquid, which has no corner to
+    /// catch on, so never past a wall's corner nor a closed door's.
     ///
     /// The one corner rule, read by the move resolver and by every view a
     /// flood or a search runs over, [`Self::opening_view`] included. That
@@ -575,7 +575,7 @@ impl WorldMap {
     /// answers as the move resolver will, or a mind plans a step it is
     /// refused every turn and never moves.
     pub(crate) fn lets_diagonal_past(&self, p: Point) -> bool {
-        self.is_walkable(p)
+        self.stack(p).is_some_and(|s| s.walkable(&self.tables) || s.footing(&self.tables).is_liquid())
     }
 
     /// What `p` becomes when opened, if it is something that opens.
@@ -811,12 +811,6 @@ impl<'a> WindowView<'a> {
     fn stack(&self, p: Point) -> Option<TileStack> {
         self.place?.stack(p)
     }
-
-    /// Whether world `p` can be stood on now, as [`WorldMap::is_walkable`]
-    /// reads it.
-    fn is_walkable(&self, p: Point) -> bool {
-        self.stack(p).is_some_and(|s| s.walkable(&self.map.tables))
-    }
 }
 
 impl Grid2D for WindowView<'_> {
@@ -861,7 +855,7 @@ impl CostSource for WindowView<'_> {
     /// The map's own corner rule, `WorldMap::lets_diagonal_past`, read
     /// through the view.
     fn lets_diagonal_past(&self, p: Point) -> bool {
-        self.checked_idx(p).is_some_and(|idx| self.is_walkable(self.world(idx)))
+        self.checked_idx(p).and_then(|idx| self.stack(self.world(idx))).is_some_and(|s| s.walkable(&self.map.tables) || s.footing(&self.map.tables).is_liquid())
     }
 }
 

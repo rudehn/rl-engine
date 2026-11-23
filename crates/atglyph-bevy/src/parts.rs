@@ -1412,7 +1412,7 @@ mod tests {
     /// whoever is made from it; one that passes nothing gets no component.
     #[test]
     fn what_a_kind_passes_overrides_its_defaults_and_is_put_on_whoever_is_made() {
-        let (doors, rock) = (Passes { solid: false, shut_doors: true }, Passes { solid: true, shut_doors: true });
+        let (doors, rock) = (Passes { solid: false, shut_doors: true, ..Default::default() }, Passes { solid: true, shut_doors: true, ..Default::default() });
         let defaults: ActorParts<()> = ActorParts { passes: Some(doors), ..ActorParts::default() };
         let kind: ActorParts<()> = ActorParts { passes: Some(rock), ..ActorParts::default() };
         assert_eq!(kind.clone().over(&defaults).passes, Some(rock), "the kind's own");

@@ -635,8 +635,13 @@ impl Walked {
         for (idx, cost) in under.iter().enumerate() {
             let p = Point::new(idx as i32 % self.width, idx as i32 / self.width) + origin;
             let through = passes.through(map, p);
-            corners.set_idx(idx, through);
-            costs.push(if !map.is_walkable(p) && through { Some(atglyph_core::turn::BASE_ACTION_COST) } else { *cost });
+            corners.set_idx(idx, through || map.lets_diagonal_past(p));
+            costs.push(match (through, map.is_walkable(p)) {
+                (true, false) => Some(atglyph_core::turn::BASE_ACTION_COST),
+                // Floor is no way for what is held to the water.
+                (false, _) if passes.only_deep => None,
+                _ => *cost,
+            });
         }
         self.passing.push(Passing { passes, opens_doors, costs, corners });
     }
@@ -829,9 +834,80 @@ impl Walking<'_> {
     }
 }
 
+impl Walking<'_> {
+    /// Whether some goal stands where this mover cannot, across open ground
+    /// or a liquid rather than behind a wall: prey swimming out of a land
+    /// monster's reach, or standing ashore out of a water creature's.
+    fn out_of_reach(&self, goals: &[Point]) -> bool {
+        goals.iter().any(|g| !crate::turn::stands(self.map, *g, self.passes) && self.map.lets_diagonal_past(*g))
+    }
+
+    /// The cells this mover can stand on nearest `goals`, in rings by how
+    /// far they lie, reckoned straight over liquid and open ground.
+    fn shores(&self, goals: &[Point]) -> Vec<Vec<Point>> {
+        let window = self.map.window_tiles();
+        let mut seen = BitGrid::new(window.width, window.height);
+        let mut frontier: Vec<Point> = Vec::new();
+        for g in goals {
+            if let Some(local) = self.map.to_local(*g).filter(|l| !seen.contains(*l)) {
+                seen.insert(local);
+                frontier.push(*g);
+            }
+        }
+        let mut rings = Vec::new();
+        while !frontier.is_empty() {
+            let (mut shore, mut next) = (Vec::new(), Vec::new());
+            for p in frontier.drain(..) {
+                for d in atglyph_core::Direction::ALL {
+                    let n = p + d.offset();
+                    let Some(local) = self.map.to_local(n).filter(|l| !seen.contains(*l)) else { continue };
+                    if crate::turn::stands(self.map, n, self.passes) {
+                        seen.insert(local);
+                        shore.push(n);
+                    } else if self.map.lets_diagonal_past(n) {
+                        seen.insert(local);
+                        next.push(n);
+                    }
+                }
+            }
+            if !shore.is_empty() {
+                rings.push(shore);
+            }
+            frontier = next;
+        }
+        rings
+    }
+
+    /// The way to the nearest of `goals` this mover can reach, and when
+    /// one is out of its reach, to the nearest cell it can stand on: a
+    /// hunter walks to the shore nearest what swims and waits there.
+    fn descents_to_reach(&mut self, goals: &[Point], from: Point, mut descend: impl FnMut(&mut Self, &[Point]) -> Vec<Point>) -> Vec<Point> {
+        if !self.out_of_reach(goals) {
+            return descend(self, goals);
+        }
+        let (dry, wet): (Vec<Point>, Vec<Point>) = goals.iter().partition(|g| crate::turn::stands(self.map, **g, self.passes));
+        if !dry.is_empty() {
+            let way = descend(self, &dry);
+            if !way.is_empty() {
+                return way;
+            }
+        }
+        for ring in self.shores(&wet) {
+            if ring.contains(&from) {
+                return Vec::new();
+            }
+            let way = descend(self, &ring);
+            if !way.is_empty() {
+                return way;
+            }
+        }
+        Vec::new()
+    }
+}
+
 impl atglyph_rules::Fields for Walking<'_> {
     fn descents_toward(&mut self, goals: &[Point], from: Point) -> Vec<Point> {
-        self.descents(goals, from, false)
+        self.descents_to_reach(goals, from, |walking, goals| walking.descents(goals, from, false))
     }
 
     fn descents_away(&mut self, goals: &[Point], from: Point) -> Vec<Point> {
@@ -839,7 +915,7 @@ impl atglyph_rules::Fields for Walking<'_> {
     }
 
     fn descents_toward_near(&mut self, goals: &[Point], from: Point, margin: i32) -> Vec<Point> {
-        self.descents_near(goals, from, margin, false)
+        self.descents_to_reach(goals, from, |walking, goals| walking.descents_near(goals, from, margin, false))
     }
 
     fn descents_away_near(&mut self, goals: &[Point], from: Point, margin: i32) -> Vec<Point> {
@@ -863,10 +939,7 @@ impl atglyph_rules::Fields for Walking<'_> {
     /// never picks the diagonal past a closed door it would be refused,
     /// and one that passes rock squeezes past the rock it could stand in.
     fn lets_diagonal_past(&self, p: Point) -> bool {
-        match self.passes.is_none() {
-            true => self.map.lets_diagonal_past(p),
-            false => self.passes.through(self.map, p),
-        }
+        self.map.lets_diagonal_past(p) || (!self.passes.is_none() && self.passes.through(self.map, p))
     }
 }
 
@@ -1923,7 +1996,7 @@ mod tests {
 
     #[test]
     fn a_mind_that_passes_rock_paths_straight_through_it() {
-        let solid = crate::turn::Passes { solid: true, shut_doors: false };
+        let solid = crate::turn::Passes { solid: true, shut_doors: false, ..Default::default() };
         let (mut app, player, hunter, start) = behind_glass(Some(solid), false);
         waiting(&mut app, player, 10);
         let at = app.world().get::<Position>(hunter).unwrap().0;
@@ -1935,9 +2008,50 @@ mod tests {
         assert!(geometry::chebyshev(at, start) > 5, "one that passes nothing goes the long way round: {at:?}");
     }
 
+    /// The player swimming in the middle of a five-by-five lake, a mindless
+    /// hunter ashore to its east, and how far the nearest shore lies.
+    fn hunting_a_swimmer() -> (App, Entity, Entity, Point) {
+        let mut app = headless_app();
+        app.add_plugins((crate::fov::FovPlugin, CombatPlugin, MindsPlugin));
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let deep = tiles.register(atglyph_grid::TileProps::named("deep").footing(atglyph_grid::Footing::Deep)).unwrap();
+        let start = crate::testing::ground_with(&mut app, tiles);
+        let sides = crate::testing::two_sides(&mut app);
+        let lake: Vec<Point> = GridRect::new(start.x - 2, start.y - 2, 5, 5).cells().collect();
+        crate::testing::lay_tile(&mut app, &lake, deep);
+        let swims = Passes { deep: true, ..Default::default() };
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(12), Health::full(30), Faction(sides.ours), swims)).id();
+        let hunter = app
+            .world_mut()
+            .spawn((
+                Actor,
+                Blocks,
+                Position(start.offset(6, 0)),
+                Health::full(20),
+                Faction(sides.theirs),
+                Perception(12),
+                Intelligence(Wits::MINDLESS),
+                Mind(Arc::new(Brain::new().then(Hunt))),
+            ))
+            .id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        (app, player, hunter, start)
+    }
+
+    #[test]
+    fn a_land_monster_hunting_a_swimmer_waits_at_the_nearest_shore() {
+        let (mut app, player, hunter, start) = hunting_a_swimmer();
+        let before = app.world().resource::<crate::turn::Turns>().turn_number();
+        waiting(&mut app, player, 12);
+        let at = app.world().get::<Position>(hunter).unwrap().0;
+        assert_eq!(app.world().resource::<WorldMap>().footing(at), atglyph_grid::Footing::Ground, "it stayed out of the water: {at:?}");
+        assert_eq!(geometry::chebyshev(at, start), 3, "on the shore nearest its prey: {at:?} from {start:?}");
+        assert!(app.world().resource::<crate::turn::Turns>().turn_number() > before + 5, "and the turns went on passing");
+    }
+
     #[test]
     fn a_mind_that_passes_shut_doors_walks_through_one_and_leaves_it_shut() {
-        let doors = crate::turn::Passes { solid: false, shut_doors: true };
+        let doors = crate::turn::Passes { solid: false, shut_doors: true, ..Default::default() };
         let (mut app, player, hunter, start) = behind_glass(Some(doors), true);
         let shut = app.world().resource::<WorldMap>().tile(start.offset(3, 0));
         waiting(&mut app, player, 10);

@@ -492,7 +492,7 @@ mod tests {
     #[test]
     fn a_bump_into_a_shut_door_steps_through_it_for_one_that_passes_doors() {
         let mut rig = Rig::new();
-        rig.app.world_mut().entity_mut(rig.player).insert(crate::turn::Passes { solid: false, shut_doors: true });
+        rig.app.world_mut().entity_mut(rig.player).insert(crate::turn::Passes { solid: false, shut_doors: true, ..Default::default() });
         let (door, shut) = (rig.start.offset(1, 0), rig.tiles.expect("door_closed"));
         assert!(rig.app.world_mut().resource_mut::<WorldMap>().set_tile(door, shut));
         rig.app.update();
@@ -508,7 +508,7 @@ mod tests {
     fn a_swap_never_puts_the_other_where_it_cannot_stand() {
         let mut rig = Rig::new();
         rig.app.insert_resource(BumpRules::new().swap_allies());
-        rig.app.world_mut().entity_mut(rig.player).insert(crate::turn::Passes { solid: true, shut_doors: false });
+        rig.app.world_mut().entity_mut(rig.player).insert(crate::turn::Passes { solid: true, shut_doors: false, ..Default::default() });
         let (start, rock) = (rig.start, rig.start.offset(1, 0));
         crate::testing::wall_off(&mut rig.app, &[rock]);
         rig.bump(Direction::East);
