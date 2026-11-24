@@ -274,13 +274,20 @@ fn behind_locks(areas: usize, openings: &[&Opening]) -> Vec<bool> {
 /// of a painted piece with its entries, and every cell of an area behind
 /// a lock.
 fn landings_barred(ctx: &BaseContext) -> BitGrid {
-    let mut barred = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
-    let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
-    for o in &openings {
+    let mut barred = painted_or_locked(ctx);
+    for o in ctx.outputs().iter::<Opening>() {
         for c in &o.cells {
             barred.insert(*c);
         }
     }
+    barred
+}
+
+/// Every cell of a painted piece with its entries, and every cell of an
+/// area behind a lock.
+fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
+    let mut barred = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
+    let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
     let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
     let behind = behind_locks(areas, &openings);
     for a in ctx.outputs().iter::<Area>() {
@@ -292,6 +299,28 @@ fn landings_barred(ctx: &BaseContext) -> BitGrid {
         }
     }
     barred
+}
+
+/// What a building keeps off: every locked or sealed opening, what lies
+/// behind one, every painted piece, and every stamp with the ring round it.
+/// An ordinary opening is only floor to a ruin, which is kept or refused by
+/// whether the floor stays whole.
+pub(crate) fn kept_from_building(ctx: &BaseContext) -> BitGrid {
+    let bounds = ctx.terrain().bounds();
+    let mut kept = painted_or_locked(ctx);
+    for o in ctx.outputs().iter::<Opening>().filter(|o| shuts(o)) {
+        for c in &o.cells {
+            kept.insert(*c);
+        }
+    }
+    for s in ctx.outputs().iter::<Stamped>() {
+        if let Some(r) = s.bounds.inflate(1).intersection(&bounds) {
+            for c in r.cells() {
+                kept.insert(c);
+            }
+        }
+    }
+    kept
 }
 
 /// What a lake keeps off: everything a bridge may not land on, the cells
