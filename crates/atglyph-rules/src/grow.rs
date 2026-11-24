@@ -130,6 +130,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
             late_pct: r.late_pct,
             first: None,
             opening: r.opening,
+            reserve: r.reserve,
         },
         loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max },
         require: Require {

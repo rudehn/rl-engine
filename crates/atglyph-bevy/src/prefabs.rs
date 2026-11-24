@@ -573,6 +573,7 @@ pub(crate) mod tests {
             late_pct: 10,
             first: None,
             opening: None,
+            reserve: None,
         };
         let chain = Chain::new().then(grow).then(atglyph_mapgen::dungeon::RandomStart);
         PlaceBuild::from_context(chain.run_retrying(|| BaseContext::blank(40, 30, tiles.clone(), wall), seed, 20).unwrap()).unwrap()

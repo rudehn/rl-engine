@@ -62,6 +62,10 @@
 //! //                        wherever on the map it fits: for one too large
 //! //                        to find room once growth is under way, which no
 //! //                        district need draw
+//! //     reserve:           optional, (w: (fewest, most), h: (fewest, most)):
+//! //                        a block of rock at the middle of the map growth
+//! //                        stays out of, so the place grows in a ring round
+//! //                        it; at least four cells from each edge
 //! //     patience:          attempts in a row that may fail before growth
 //! //                        gives up, more than nought
 //! //     districts_per_10k: district seeds per ten thousand cells, rounded,
@@ -108,7 +112,7 @@
 //! )
 //! ```
 
-use atglyph_mapgen::Barrier;
+use atglyph_mapgen::{Barrier, Reserve};
 use serde::Deserialize;
 
 use crate::content::ContentError;
@@ -302,6 +306,8 @@ pub struct RecipeDef {
     /// The shape the first piece is drawn from, by its index, if the recipe
     /// names one.
     pub opening: Option<usize>,
+    /// The rock held out of growth at the map's middle, if the recipe names any.
+    pub reserve: Option<Reserve>,
     /// Attempts in a row that may fail before growth gives up.
     pub patience: u32,
     /// District seeds per ten thousand cells.
@@ -378,6 +384,10 @@ struct RecipeRon {
     // loads unchanged.
     #[serde(default)]
     opening: Option<String>,
+    // Optional, so a layout written before a recipe could reserve rock
+    // loads unchanged.
+    #[serde(default)]
+    reserve: Option<Reserve>,
     patience: u32,
     districts_per_10k: u32,
     districts: Vec<(String, u32)>,
@@ -545,6 +555,9 @@ pub fn load(text: &str) -> Result<LayoutDef, ContentError> {
                 ));
             }
         }
+        if r.reserve.is_some_and(|reserve| !reserve.fits(r.size.0, r.size.1)) {
+            errors.push(format!("{}: its reserve runs backward or leaves no way round on a {}x{} map", r.name, r.size.0, r.size.1));
+        }
         let opening = r.opening.as_ref().and_then(|name| {
             let found = shape_names.iter().position(|k| k == name);
             if found.is_none() {
@@ -577,6 +590,7 @@ pub fn load(text: &str) -> Result<LayoutDef, ContentError> {
             open_pct: r.open_pct,
             late_pct,
             opening,
+            reserve: r.reserve,
             patience: r.patience,
             districts_per_10k: r.districts_per_10k,
             districts: mix,

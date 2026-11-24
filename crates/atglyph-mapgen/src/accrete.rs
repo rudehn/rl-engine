@@ -368,6 +368,37 @@ pub struct Barrier {
     pub jitter_pct: u32,
 }
 
+/// A block of rock held out of growth at the middle of the map, so a place
+/// grows in a ring round it, for a later pass such as
+/// [`Basin`](crate::Basin) to fill. Its size is drawn afresh for each build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Reserve {
+    /// The fewest and most cells wide.
+    pub w: (i32, i32),
+    /// The fewest and most cells tall.
+    pub h: (i32, i32),
+}
+
+impl Reserve {
+    /// The least room a reserve leaves between itself and each edge, so a
+    /// piece can still pass round it.
+    pub const MARGIN: i32 = 4;
+
+    /// Whether it is a size that runs forward and leaves a way round on a
+    /// `w` by `h` map.
+    pub fn fits(&self, w: i32, h: i32) -> bool {
+        self.w.0 > 0 && self.h.0 > 0 && self.w.0 <= self.w.1 && self.h.0 <= self.h.1 && self.w.1 + 2 * Self::MARGIN <= w && self.h.1 + 2 * Self::MARGIN <= h
+    }
+}
+
+/// The rock a [`Reserve`] held out of growth on this build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reserved {
+    /// Where it lies.
+    pub bounds: GridRect,
+}
+
 /// How close to an edge a barrier's end may come before nothing can pass
 /// it there: a piece needs a cell inside the border, and its body and
 /// ring stand a cell clear of the barrier, so an end within this many
@@ -623,6 +654,9 @@ pub struct Accrete {
     /// [`first`](Self::first) piece is given: a shape too large to be found
     /// room for once growth is under way, which no district need draw.
     pub opening: Option<usize>,
+    /// Rock held out of growth at the middle of the map, published as
+    /// [`Reserved`]; `None` for a place grown wherever it can.
+    pub reserve: Option<Reserve>,
 }
 
 /// What one piece is laid as.
@@ -753,6 +787,9 @@ impl Accrete {
             if b.may_cut(w, h) {
                 return Err(Self::err(format!("barrier {i} may reach from one edge of a {w}x{h} map to the opposite, and growth could never cross it")));
             }
+        }
+        if self.reserve.is_some_and(|r| !r.fits(w, h)) {
+            return Err(Self::err(format!("its reserve leaves no way round on a {w}x{h} map")));
         }
         if self.late_pct > self.open_pct {
             return Err(Self::err(format!("its pieces wait for {}% open, past the {}% growth stops at", self.late_pct, self.open_pct)));
@@ -941,6 +978,15 @@ impl Pass for Accrete {
                 }
             }
             laid.push(LaidBarrier { index, cells });
+        }
+        let reserved = self.reserve.map(|r| {
+            let (rw, rh) = (ctx.rng().random_range(r.w.0..=r.w.1), ctx.rng().random_range(r.h.0..=r.h.1));
+            Reserved { bounds: GridRect::new((bounds.width - rw) / 2, (bounds.height - rh) / 2, rw, rh) }
+        });
+        if let Some(r) = reserved {
+            for c in r.bounds.cells() {
+                kept.insert(c);
+            }
         }
         let total = (bounds.width * bounds.height) as u32;
         let point_inside = |rng: &mut dyn RngCore| Point::new(rng.random_range(inner.x..inner.right()), rng.random_range(inner.y..inner.bottom()));
@@ -1134,6 +1180,9 @@ impl Pass for Accrete {
         for barrier in laid {
             ctx.emit(barrier);
         }
+        if let Some(r) = reserved {
+            ctx.emit(r);
+        }
         for stamp in grown.stamps {
             ctx.emit(stamp);
         }
@@ -1263,6 +1312,7 @@ pub(crate) mod tests {
             late_pct: 0,
             first: None,
             opening: None,
+            reserve: None,
         }
     }
 

@@ -100,6 +100,7 @@
 #![forbid(unsafe_code)]
 
 pub mod accrete;
+pub mod basin;
 pub mod carve;
 pub mod cave;
 pub mod chain;
@@ -121,14 +122,15 @@ pub mod testing;
 mod walk;
 pub mod winding;
 
-pub use accrete::{Accrete, Area, Barrier, District, FirstPiece, Join, LaidBarrier, Landmark, Opening, Piece, Shape, Side, Sides};
+pub use accrete::{Accrete, Area, Barrier, District, FirstPiece, Join, LaidBarrier, Landmark, Opening, Piece, Reserve, Reserved, Shape, Side, Sides};
+pub use basin::{Basin, Spit};
 pub use carve::{Aggregate, DrunkardsWalk, Origin};
 pub use cave::Cave;
 pub use chain::{BuildError, Chain, Pass, Phase};
 pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
 pub use lakes::{Bridge, Bridges, Lake, Lakes};
-pub use liquids::{LiquidKind, Liquids};
+pub use liquids::{LiquidKind, Liquids, Veins};
 pub use loops::OpenLoops;
 pub use patches::{DepthCurve, Patches};
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
@@ -143,13 +145,14 @@ pub mod prelude {
     // The pass and the trait only. What a game builds one from, `Rectangle`
     // above all, is named where it is built: Bevy's prelude has a
     // `Rectangle` of its own.
-    pub use crate::accrete::{Accrete, Shape};
+    pub use crate::accrete::{Accrete, Reserve, Reserved, Shape};
+    pub use crate::basin::{Basin, Spit};
     pub use crate::chain::{BuildError, Chain, Pass, Phase};
     pub use crate::context::{BaseContext, Outputs};
     pub use crate::dress::{DistrictDressings, Dress, Dressed, Dressing};
     pub use crate::dungeon;
     pub use crate::lakes::{Bridges, Lakes};
-    pub use crate::liquids::{LiquidKind, Liquids};
+    pub use crate::liquids::{LiquidKind, Liquids, Veins};
     pub use crate::loops::OpenLoops;
     pub use crate::passes;
     pub use crate::patches::{DepthCurve, Patches};

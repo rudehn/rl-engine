@@ -219,17 +219,74 @@ fn bodies(wet: &BitGrid) -> Vec<Vec<Point>> {
     found
 }
 
-impl Liquids {
-    /// One liquid, by weight out of `total`.
-    fn roll(&self, rng: &mut impl Rng, total: u32) -> LiquidKind {
-        let mut left = rng.random_range(0..total);
-        for kind in &self.liquids {
-            if left < kind.weight {
-                return *kind;
-            }
-            left -= kind.weight;
+/// One liquid of `kinds`, by weight out of `total`.
+fn roll(kinds: &[LiquidKind], rng: &mut impl Rng, total: u32) -> LiquidKind {
+    let mut left = rng.random_range(0..total);
+    for kind in kinds {
+        if left < kind.weight {
+            return *kind;
         }
-        unreachable!("a roll under the total lands on a weight")
+        left -= kind.weight;
+    }
+    unreachable!("a roll under the total lands on a weight")
+}
+
+impl Ground {
+    /// The map as it stands, with nothing yet laid over it.
+    fn read(ctx: &BaseContext) -> Self {
+        let bounds = ctx.terrain().bounds();
+        let (w, h) = (bounds.width, bounds.height);
+        let passable = passable_cells(ctx);
+        let open = ways(ctx, &passable);
+        let regions = label_regions(&open, |i| open.get_idx(i), Steps::Four).count();
+        let mut owner = Grid::filled(w, h, 0u32);
+        for area in ctx.outputs().iter::<Area>().filter(|a| a.entries.is_none()) {
+            for c in &area.cells {
+                owner.set(*c, area.index as u32 + 1);
+            }
+        }
+        Ground { kept: kept_dry(ctx), passable, open, regions, owner, wet: BitGrid::new(w, h) }
+    }
+
+    /// Lays what was kept: each body rolls what it is from `kinds`, takes
+    /// its edge on the open floor round it, and is published as a [`Lake`].
+    fn pour(&self, ctx: &mut BaseContext, kinds: &[LiquidKind]) {
+        let total: u32 = kinds.iter().map(|kind| kind.weight).sum();
+        let bounds = ctx.terrain().bounds();
+        let (w, h) = (bounds.width, bounds.height);
+        let mut edged = BitGrid::new(w, h);
+        for body in bodies(&self.wet) {
+            let kind = roll(kinds, ctx.rng(), total);
+            for p in &body {
+                ctx.terrain_mut().set(*p, kind.tile);
+            }
+            let mut shore = Vec::new();
+            if let Some((edge, width)) = kind.edge {
+                for p in &body {
+                    for q in geometry::square(*p, width) {
+                        let (dx, dy) = (q.x - p.x, q.y - p.y);
+                        let open = self.passable.contains(q) && !self.wet.contains(q) && !self.kept.contains(q);
+                        if dx * dx + dy * dy <= width * width && open && !edged.contains(q) {
+                            edged.insert(q);
+                            shore.push(q);
+                            ctx.terrain_mut().set(q, edge);
+                        }
+                    }
+                }
+            }
+            shore.sort_by_key(|p| (p.y, p.x));
+            ctx.emit(Lake { cells: body, wreath: shore });
+        }
+        // What a liquid made impassable leaves its area; one a body can
+        // walk is floor of it still.
+        let tables = ctx.tiles().tables();
+        let mut gone = BitGrid::new(w, h);
+        for p in self.wet.iter() {
+            if ctx.terrain().get(p).is_some_and(|t| !tables.passable[t.index()]) {
+                gone.insert(p);
+            }
+        }
+        take_out_of_areas(ctx, |c| gone.contains(c));
     }
 }
 
@@ -249,16 +306,7 @@ impl Pass for Liquids {
         if total == 0 || w < SMALLEST + 2 || h < SMALLEST + 2 {
             return Ok(());
         }
-        let passable = passable_cells(ctx);
-        let open = ways(ctx, &passable);
-        let regions = label_regions(&open, |i| open.get_idx(i), Steps::Four).count();
-        let mut owner = Grid::filled(w, h, 0u32);
-        for area in ctx.outputs().iter::<Area>().filter(|a| a.entries.is_none()) {
-            for c in &area.cells {
-                owner.set(*c, area.index as u32 + 1);
-            }
-        }
-        let mut ground = Ground { kept: kept_dry(ctx), passable, open, regions, owner, wet: BitGrid::new(w, h) };
+        let mut ground = Ground::read(ctx);
         let mut canvases = self.canvases.clone();
         canvases.sort_by_key(|(cw, ch)| Reverse(cw * ch));
         for (cw, ch) in canvases {
@@ -272,39 +320,78 @@ impl Pass for Liquids {
                 }
             }
         }
-        let mut edged = BitGrid::new(w, h);
-        for body in bodies(&ground.wet) {
-            let kind = self.roll(ctx.rng(), total);
-            for p in &body {
-                ctx.terrain_mut().set(*p, kind.tile);
-            }
-            let mut shore = Vec::new();
-            if let Some((edge, width)) = kind.edge {
-                for p in &body {
-                    for q in geometry::square(*p, width) {
-                        let (dx, dy) = (q.x - p.x, q.y - p.y);
-                        let open = ground.passable.contains(q) && !ground.wet.contains(q) && !ground.kept.contains(q);
-                        if dx * dx + dy * dy <= width * width && open && !edged.contains(q) {
-                            edged.insert(q);
-                            shore.push(q);
-                            ctx.terrain_mut().set(q, edge);
-                        }
-                    }
+        ground.pour(ctx, &self.liquids);
+        Ok(())
+    }
+}
+
+/// The chance in a hundred that a vein's walk steps aside.
+const VEIN_WANDERS_PCT: u32 = 30;
+
+/// Wanders across the map from one edge to the opposite, dropping a blob of
+/// a liquid every few steps. A blob is kept only where the dry floor stays
+/// as joined as it was, so what is refused leaves the narrow fords across.
+#[derive(Debug, Clone)]
+pub struct Veins {
+    /// A stable name, which keys its stream.
+    pub name: &'static str,
+    /// How many walks cross the map; none lays nothing.
+    pub walks: u32,
+    /// The fewest and most cells wide a blob is drawn.
+    pub blob_w: (i32, i32),
+    /// The fewest and most cells tall a blob is drawn.
+    pub blob_h: (i32, i32),
+    /// The fewest and most steps between two blobs.
+    pub every: (u32, u32),
+    /// What they are made of.
+    pub liquid: LiquidKind,
+}
+
+impl Pass for Veins {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn phase(&self) -> Phase {
+        Phase::Structures
+    }
+
+    fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
+        let bounds = ctx.terrain().bounds();
+        let (w, h) = (bounds.width, bounds.height);
+        if self.walks == 0 || w < self.blob_w.1 + 4 || h < self.blob_h.1 + 4 {
+            return Ok(());
+        }
+        let mut ground = Ground::read(ctx);
+        for _ in 0..self.walks {
+            let along_x = ctx.rng().random_range(0..2) == 0;
+            let forward = if ctx.rng().random_range(0..2) == 0 { 1 } else { -1 };
+            let (len, across) = if along_x { (w, h) } else { (h, w) };
+            let mut side = ctx.rng().random_range(across / 4..=across * 3 / 4);
+            let mut until = ctx.rng().random_range(self.every.0..=self.every.1);
+            let mut along = if forward > 0 { 1 } else { len - 2 };
+            while (1..len - 1).contains(&along) {
+                if ctx.rng().random_range(0..100) < VEIN_WANDERS_PCT {
+                    side = (side + if ctx.rng().random_range(0..2) == 0 { 1 } else { -1 }).clamp(2, across - 3);
+                } else {
+                    along += forward;
+                }
+                until = until.saturating_sub(1);
+                if until > 0 {
+                    continue;
+                }
+                until = ctx.rng().random_range(self.every.0..=self.every.1);
+                let (cw, ch) = (ctx.rng().random_range(self.blob_w.0..=self.blob_w.1), ctx.rng().random_range(self.blob_h.0..=self.blob_h.1));
+                let Some(cells) = blob(ctx.rng(), cw, ch) else { continue };
+                let (bw, bh) = (cells.iter().map(|p| p.x).max().unwrap_or(0) + 1, cells.iter().map(|p| p.y).max().unwrap_or(0) + 1);
+                let (x, y) = if along_x { (along, side) } else { (side, along) };
+                let at = Point::new((x - bw / 2).clamp(1, w - 1 - bw), (y - bh / 2).clamp(1, h - 1 - bh));
+                if let Some(body) = ground.fit(&cells, at) {
+                    ground.wet.union_with(&body);
                 }
             }
-            shore.sort_by_key(|p| (p.y, p.x));
-            ctx.emit(Lake { cells: body, wreath: shore });
         }
-        // What a liquid made impassable leaves its area; one a body can
-        // walk is floor of it still.
-        let tables = ctx.tiles().tables();
-        let mut gone = BitGrid::new(w, h);
-        for p in ground.wet.iter() {
-            if ctx.terrain().get(p).is_some_and(|t| !tables.passable[t.index()]) {
-                gone.insert(p);
-            }
-        }
-        take_out_of_areas(ctx, |c| gone.contains(c));
+        ground.pour(ctx, &[self.liquid]);
         Ok(())
     }
 }
@@ -493,6 +580,22 @@ mod tests {
         assert!(solid.outputs().first::<Lake>().is_none(), "no floor, no lake");
         let mut tiny = BaseContext::blank(4, 4, r.tiles.clone(), r.wall);
         Chain::new().then(liquids).run(&mut tiny, RunSeed(1)).unwrap();
+    }
+
+    #[test]
+    fn veins_lay_their_liquid_and_never_part_the_floor() {
+        let r = rigged();
+        let lava = LiquidKind { tile: r.chasm, edge: None, weight: 1 };
+        let mut laid = 0;
+        for seed in 0..32 {
+            let base = rig();
+            let veins = Veins { name: "veins", walks: 2, blob_w: (6, 14), blob_h: (4, 9), every: (6, 10), liquid: lava };
+            let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(veins);
+            let ctx = chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap();
+            laid += ctx.terrain().iter().filter(|(_, t)| *t == r.chasm).count();
+            assert_eq!(dry_parts(&ctx), 1, "seed {seed}: the veins parted the floor");
+        }
+        assert!(laid > 0, "no vein was laid over thirty-two floors");
     }
 
     #[test]

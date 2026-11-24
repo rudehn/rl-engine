@@ -251,6 +251,7 @@ mod tests {
             late_pct: 0,
             first: None,
             opening: None,
+            reserve: None,
         }
     }
 
