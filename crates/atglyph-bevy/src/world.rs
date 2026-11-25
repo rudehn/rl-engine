@@ -500,6 +500,25 @@ impl WorldMap {
         true
     }
 
+    /// Lays `tile` on the ground at `p` of the current map only if nothing
+    /// lies there or its rank is no weaker than what lies there, lower
+    /// being stronger, and returns whether it did.
+    ///
+    /// Laid through [`set_surface`](Self::set_surface), so sight, paths and
+    /// light follow. `false` when `p` is off the current map or the tile
+    /// was refused.
+    ///
+    /// # Panics
+    /// Panics as `set_surface` does for a tile that is not on the surface.
+    pub fn lay_surface(&mut self, p: Point, tile: TileId) -> bool {
+        if let Some(lying) = self.surface(p)
+            && self.tables.rank[tile.index()] > self.tables.rank[lying.index()]
+        {
+            return false;
+        }
+        self.set_surface(p, Some(tile))
+    }
+
     /// Moves the epochs a change of a cell from `was` to `now` calls for.
     fn note_change(&mut self, was: TileStack, now: TileStack) {
         if was.opaque(&self.tables) != now.opaque(&self.tables) {
@@ -975,6 +994,21 @@ mod tests {
         assert_eq!((view.cost_idx(idx(slow)), view.cost_idx(idx(solid))), (Some(250), None), "a flood prices it the same");
         assert!(view.is_opaque_idx(idx(solid)) && !view.is_opaque_idx(idx(slow)), "and sight stops at it");
         assert_eq!(map.tile(solid), Some(tiles.expect("floor")), "the ground under it is still the ground");
+    }
+
+    #[test]
+    fn what_is_laid_by_rank_lands_on_the_bare_the_weaker_and_the_equal_and_never_on_the_stronger() {
+        let mut tiles = TileRegistry::standard();
+        let stain = tiles.register(atglyph_grid::TileProps::floor("stain").on_surface().rank(80)).unwrap();
+        let sprout = tiles.register(atglyph_grid::TileProps::floor("sprout").on_surface().rank(60)).unwrap();
+        let cinders = tiles.register(atglyph_grid::TileProps::floor("cinders").on_surface().rank(80)).unwrap();
+        let (bare, sprouting, on_cinders) = (Point::new(1, 1), Point::new(2, 1), Point::new(3, 1));
+        let mut map = floor_with(&tiles, &[(sprouting, sprout), (on_cinders, cinders)]);
+        assert!(map.lay_surface(bare, stain) && map.surface(bare) == Some(stain));
+        assert!(!map.lay_surface(sprouting, stain) && map.surface(sprouting) == Some(sprout));
+        assert!(map.lay_surface(on_cinders, stain), "an equal rank gives way");
+        assert!(map.lay_surface(bare, stain), "and older of the same");
+        assert!(!map.lay_surface(Point::new(400, 400), stain), "nothing off the map");
     }
 
     /// Whatever would change a cached flood or sight moves its epoch, and

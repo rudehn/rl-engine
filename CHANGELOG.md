@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- A tile has a `rank`, `rank: 19` in a tiles file or `TileProps::rank`, lower holding the surface against what is laid over it and `DEFAULT_RANK` (100) when left out, and `WorldMap::lay_surface` lays a tile only where nothing lies or the tile's rank is no weaker than what lies there. **Breaking:** a `TileProps` or `TileTables` written as a struct literal adds `rank`.
 - A recipe may hold rock out of growth at the middle of the map, `reserve: (w: (44, 56), h: (28, 34))` in a layout file or `Accrete::reserve`, published as `Reserved`, and `Basin` fills it with a great body of liquid ringed by a shore, with an optional narrow `Spit` running out to its middle.
 - `Veins` wanders across a map dropping blobs of a liquid, each kept only where the dry floor stays whole, so what refuses a blob leaves narrow fords.
 - `Ruins` builds derelict buildings over a grown floor, embedded in rock, standing free or in clusters, eroded so the caves look to have swallowed them, each kept only if the dry floor stays whole and published as a `Ruin`.

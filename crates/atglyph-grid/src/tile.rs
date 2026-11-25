@@ -45,6 +45,9 @@ impl TileId {
 /// The normal movement cost, in the same hundredths the turn clock uses.
 pub const NORMAL_MOVE_COST: u16 = 100;
 
+/// The rank of a tile that does not say: see [`TileProps::rank`].
+pub const DEFAULT_RANK: u8 = 100;
+
 /// What a body finds underfoot on a tile: ground, or one of the liquids
 /// that take it.
 ///
@@ -99,6 +102,13 @@ pub struct TileProps {
     /// only what lies on the ground can burn away to nothing, there being a
     /// ground left under it, and it cannot open or close.
     pub surface: bool,
+    /// How strongly it holds the surface against what is laid over it,
+    /// lower being stronger, [`DEFAULT_RANK`] when it does not say.
+    ///
+    /// Only a tile [`on_surface`](Self::on_surface) is laid by rank, and
+    /// only by a rule that lays by it: a tile laid over one of equal or
+    /// weaker rank replaces it, over a stronger one does not.
+    pub rank: u8,
     /// What a body finds underfoot: ground, unless it is one of the liquids.
     pub footing: Footing,
     /// Whether it puts out whoever is burning on it, and nothing catches
@@ -302,7 +312,7 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 ///
 /// The full option space: `tile` always; `walkable`, `opaque`,
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
-/// `footing`, `Ground`; `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
+/// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it; `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`.
@@ -322,6 +332,8 @@ struct TileLine {
     cover: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     surface: bool,
+    #[serde(default = "default_rank", skip_serializing_if = "is_default_rank")]
+    rank: u8,
     #[serde(default, skip_serializing_if = "is_ground")]
     footing: Footing,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -365,6 +377,7 @@ impl TryFrom<TileLine> for TileProps {
             blocks_projectiles: line.blocks_projectiles,
             cover: line.cover,
             surface: line.surface,
+            rank: line.rank,
             footing: line.footing,
             douses: line.douses,
             move_cost: line.move_cost,
@@ -391,6 +404,7 @@ impl From<TileProps> for TileLine {
             blocks_projectiles: t.blocks_projectiles,
             cover: t.cover,
             surface: t.surface,
+            rank: t.rank,
             footing: t.footing,
             douses: t.douses,
             move_cost: t.move_cost,
@@ -410,6 +424,16 @@ impl From<TileProps> for TileLine {
 /// What a tile left without a cost costs, for serde.
 fn normal_move_cost() -> u16 {
     NORMAL_MOVE_COST
+}
+
+/// What a tile left without a rank has, for serde.
+fn default_rank() -> u8 {
+    DEFAULT_RANK
+}
+
+/// Whether a tile's rank is the one left unsaid, for serde.
+fn is_default_rank(rank: &u8) -> bool {
+    *rank == DEFAULT_RANK
 }
 
 /// Whether a tile's footing is the one left unsaid, for serde.
@@ -478,6 +502,7 @@ impl TileProps {
             blocks_projectiles: false,
             cover: false,
             surface: false,
+            rank: DEFAULT_RANK,
             footing: Footing::Ground,
             douses: false,
             move_cost: NORMAL_MOVE_COST,
@@ -569,6 +594,12 @@ impl TileProps {
     /// tile.
     pub fn on_surface(mut self) -> Self {
         self.surface = true;
+        self
+    }
+
+    /// Builder: how strongly it holds the surface, lower being stronger.
+    pub fn rank(mut self, rank: u8) -> Self {
+        self.rank = rank;
         self
     }
 
@@ -790,6 +821,7 @@ impl TileRegistry {
             blocks_projectiles: self.props.iter().map(|p| p.blocks_projectiles).collect(),
             cover: self.props.iter().map(|p| p.cover).collect(),
             surface: self.props.iter().map(|p| p.surface).collect(),
+            rank: self.props.iter().map(|p| p.rank).collect(),
             footing: self.props.iter().map(|p| p.footing).collect(),
             douses: self.props.iter().map(|p| p.douses).collect(),
             move_cost: self.props.iter().map(|p| p.effective_move_cost()).collect(),
@@ -818,6 +850,8 @@ pub struct TileTables {
     pub cover: Vec<bool>,
     /// Lies on the ground, in a [`SurfaceLayer`](crate::SurfaceLayer).
     pub surface: Vec<bool>,
+    /// How strongly each holds the surface, lower being stronger.
+    pub rank: Vec<u8>,
     /// What a body finds underfoot.
     pub footing: Vec<Footing>,
     /// Puts out whoever burns on it.
@@ -859,6 +893,18 @@ mod tests {
         assert_eq!(r.register(TileProps::floor("lava")), Err(RegisterError::Duplicate("lava".into())));
         assert_eq!(r.get(lava).effective_move_cost(), 300);
         assert_eq!(TileProps::floor("x").move_cost(0).effective_move_cost(), 100);
+    }
+
+    #[test]
+    fn a_tile_s_rank_is_a_hundred_unless_it_says_and_reads_back_from_its_line() {
+        assert_eq!(TileProps::floor("plain").rank, 100);
+        let thread = TileProps::floor("thread").on_surface().rank(19);
+        assert_eq!(ron::from_str::<TileProps>(&ron::to_string(&thread).unwrap()).unwrap(), thread);
+        assert!(!ron::to_string(&TileProps::floor("plain")).unwrap().contains("rank"));
+        let mut r = TileRegistry::new();
+        r.register(thread).unwrap();
+        r.register(TileProps::floor("plain")).unwrap();
+        assert_eq!(r.tables().rank, vec![19, DEFAULT_RANK]);
     }
 
     #[test]

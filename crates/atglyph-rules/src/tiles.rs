@@ -34,7 +34,8 @@ use crate::content::ContentError;
 /// The full option space of a line: `tile`, its name, always; `walkable`,
 /// `opaque`, `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out;
 /// `passable`, as `walkable` when left out; `footing`, one of `Ground`, `Deep`, `Drop` or
-/// `Molten`, `Ground` when left out; `move_cost`, hundredths of a step, normal when
+/// `Molten`, `Ground` when left out; `rank`, `0..=255`, lower holding the surface
+/// against what is laid over it, `100` when left out; `move_cost`, hundredths of a step, normal when
 /// left out; `opens_to` and `closes_to`, a door's other self by name;
 /// `burn`, `(catch_pct:, turns:, leaves:)`, a tile with `surface: true`
 /// leaving out `leaves` to burn away to the bare ground; `light`, a
