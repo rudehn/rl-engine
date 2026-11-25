@@ -40,6 +40,9 @@
 //! - [`gas`] and [`fire`]: the rules a turn steps a gas and a fire by over a
 //!   tile field; which gases there are is content, and what burns is the
 //!   caller's to say.
+//! - [`cycle`]: a rhythm of on and off phases as long as rolls of dice,
+//!   warning before each on phase, that a tile may run on: a pure function
+//!   of the turn and rolls the caller hashes, so nothing of it is saved.
 //! - [`ability`]: what an actor can spend a turn on besides a step and a
 //!   swing, as data: a shape, costs, requirements and a list of effects
 //!   the layer above resolves. [`EffectSpec`] is one effect as any content
@@ -136,6 +139,7 @@ pub mod balance;
 pub mod bump;
 pub mod charges;
 pub mod content;
+pub mod cycle;
 pub mod damage;
 pub mod dressing;
 pub mod effects;
@@ -174,6 +178,7 @@ pub use ai::{
 };
 pub use balance::{BandRow, Report, ThreatSubject, threat};
 pub use content::{BandedEntry, BandedTable, ContentError, Named, Registry, load_spawns};
+pub use cycle::{Cycle, CycleCursor, CycleState};
 pub use damage::{DamageKind, DamageStage, Hit, Resistances, TieredResistance, resolve};
 pub use dressing::DressingDef;
 pub use equip::{EquipError, EquipShape, Equipment, SlotDef, SlotId, Swap};
@@ -181,7 +186,7 @@ pub use events::{Change, CounterDef, CounterId, Fact, FactDef, FactKind, Ledger,
 pub use faction::{FactionId, Factions, Relation};
 pub use fire::Tinder;
 pub use forecast::{Combatant, Duel, Outlook, duel};
-pub use gas::{Breath, Darkens, GasDef, GasId};
+pub use gas::{Breath, Darkens, GasDef, GasId, GasVent};
 pub use layout::LayoutDef;
 pub use loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
 pub use namegen::{NameBook, NameSet};
@@ -207,6 +212,7 @@ pub mod prelude {
     };
     pub use crate::balance::{BandRow, Report, ThreatSubject, threat};
     pub use crate::content::{BandedEntry, BandedTable, ContentError, Named, Registry, load_spawns};
+    pub use crate::cycle::{Cycle, CycleCursor, CycleState};
     pub use crate::damage::{DamageKind, DamageStage, Hit, Resistances, TieredResistance, resolve};
     pub use crate::equip::{EquipError, EquipShape, Equipment, SlotDef, SlotId, Swap};
     pub use crate::events::{
@@ -216,7 +222,7 @@ pub mod prelude {
     pub use crate::fire::Tinder;
     pub use crate::forecast::{Combatant, Duel, Outlook, duel};
 
-    pub use crate::gas::{Breath, Darkens, GasDef, GasId};
+    pub use crate::gas::{Breath, Darkens, GasDef, GasId, GasVent};
     pub use crate::loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
     pub use crate::namegen::{NameBook, NameSet};
 

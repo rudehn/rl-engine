@@ -29,8 +29,9 @@
 //!   on a map besides its actors and items, and what an actor does there
 //!   across many turns.
 //! - [`fields`], [`fire`] and [`gas`]: what spreads over the map, stepped
-//!   by the rules in `atglyph-rules`; and [`tile_change`], the tiles that
-//!   change under a body or by chance.
+//!   by the rules in `atglyph-rules`; [`tile_change`], the tiles that
+//!   change under a body or by chance; and [`cycles`], the cycles a tile
+//!   runs on, such as one that vents a gas.
 //! - [`combat`], [`accuracy`], [`shields`], [`bump`], [`status`],
 //!   [`ability`], [`effects`], [`throwing`] and [`ammo`]: fighting, from a
 //!   blow, or the shield that turns it aside, to an ability's effects
@@ -61,6 +62,7 @@ pub mod combat;
 pub mod components;
 pub mod consumable;
 pub mod cue;
+pub mod cycles;
 pub mod doors;
 pub mod effects;
 pub mod events;
@@ -119,6 +121,7 @@ pub use combat::{
 pub use components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
 pub use consumable::{Attuned, Consumable, Recharge, SpendingMoments, Spent, WhenEmpty};
 pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
+pub use cycles::TileCycles;
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
     Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FromArgs, Harm, Ignite, Inflict, Landing,
@@ -212,6 +215,7 @@ pub mod prelude {
     pub use crate::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
     pub use crate::fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
 
+    pub use crate::cycles::TileCycles;
     pub use crate::fov::FovPlugin;
     pub use crate::gas::{Breathed, GasPlugin, Gases, Release, Vents};
 

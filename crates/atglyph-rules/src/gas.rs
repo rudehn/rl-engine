@@ -3,8 +3,9 @@
 //!
 //! A [`GasDef`] holds only what the engine acts on: how fast it spreads and
 //! fades, the concentration that hides what is behind it, how much of the
-//! light it takes, whether fire catches in it, and a status it inflicts on
-//! whoever breathes enough of it. Anything else a gas does is the game's.
+//! light it takes, whether fire catches in it, a status it inflicts on
+//! whoever breathes enough of it, and a tile that gives it off, always or on
+//! a [`Cycle`]. Anything else a gas does is the game's.
 //!
 //! A gas is a [`TileField<u8>`] of concentrations. [`release`] puts some down
 //! at a point, and what the cell has no room for spills outward at once, so a
@@ -24,6 +25,7 @@ use atglyph_grid::TileField;
 use serde::Deserialize;
 
 use crate::content::{ContentError, Named, Registry};
+use crate::cycle::Cycle;
 use crate::names::Names;
 use crate::status::StatusId;
 
@@ -48,6 +50,29 @@ pub struct GasDef {
     pub burns: bool,
     /// What breathing enough of it does.
     pub inflicts: Option<Breath>,
+    /// The tile that gives it off, if one does.
+    pub vent: Option<GasVent>,
+}
+
+/// A tile that gives a gas off at every cell of it on the map being played,
+/// as a content file writes it: `(tile: "vent", amount: 400, cycle: (on:
+/// "2d4", off: "2d10+9", warns: 2))`.
+///
+/// The tile is kept by its name, since which tiles there are is the map's
+/// and not this file's: the layer above finds it when play begins, and
+/// refuses play when there is none by that name.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GasVent {
+    /// The tile's name.
+    pub tile: String,
+    /// How much each cell of it gives off a turn, a full cell being
+    /// [`FULL`]: what the cell has no room for spills, as a release does.
+    pub amount: u16,
+    /// When it gives it off: only on the on turns of this cycle, each cell
+    /// out of step with the others, or every turn when there is none.
+    #[serde(default)]
+    pub cycle: Option<Cycle>,
 }
 
 /// How a gas takes the light from the cells it fills.
@@ -87,10 +112,10 @@ impl Named for GasDef {
 
 impl GasDef {
     /// A gas called `name` that spreads at half speed, fades a tenth a turn,
-    /// hides nothing, takes no light, does not burn and does nothing to
-    /// whoever breathes it.
+    /// hides nothing, takes no light, does not burn, does nothing to
+    /// whoever breathes it and no tile gives off.
     pub fn new(name: impl Into<String>) -> Self {
-        Self { name: name.into(), spread: 50, fade: 10, veils_at: None, darkens: None, burns: false, inflicts: None }
+        Self { name: name.into(), spread: 50, fade: 10, veils_at: None, darkens: None, burns: false, inflicts: None, vent: None }
     }
 
     /// Builder: sets `spread`.
@@ -175,6 +200,8 @@ struct Authored {
     burns: bool,
     #[serde(default)]
     inflicts: Option<(u8, String, atglyph_core::DiceRoll)>,
+    #[serde(default)]
+    vent: Option<GasVent>,
 }
 
 fn half() -> u8 {
@@ -210,10 +237,22 @@ impl Named for Authored {
 /// - `inflicts`: `(at, status, turns)`, a status for whoever breathes `at` or
 ///   more, a turn at a time, for `turns`, a number or dice, `"1d3+1"`;
 ///   nothing.
+/// - `vent`: `(tile, amount, cycle)`, a tile, by name, each cell of which
+///   gives off `amount` a turn, a full cell being 255, on the on turns of
+///   `cycle`, `(on, off, warns)`: each on phase lasting `on` turns and each
+///   off phase `off`, a number or dice rolled for each cycle, the last
+///   `warns` turns of an off phase warning of the next on phase, 0 when
+///   left out; every turn when `cycle` is left out; no tile gives it off
+///   when `vent` is. With `implicit_some`, `vent: (tile: "vent", amount:
+///   400, cycle: (on: "2d4", off: "2d10+9", warns: 2))`. Refused by the
+///   gas's name: an `amount` of 0, an `on` or `off` that could come to less
+///   than one turn, and a cycle with no `warns` on a gas that `inflicts`,
+///   since a rhythm that can hurt must be readable.
 ///
 /// A field a gas does not have is refused naming it.
 ///
-/// Reports every unknown status in the file at once.
+/// Reports every unknown status, and every problem above, in the file at
+/// once.
 ///
 /// ```
 /// use atglyph_rules::{Names, Registry, StatusDef, gas};
@@ -242,6 +281,17 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<GasDef>, ContentEr
         if a.darkens.is_some_and(|(_, full_at)| full_at == 0) {
             errors.push(format!("{}: `darkens` has a `full_at` of 0, and it must be full at a concentration of 1 or more", a.name));
         }
+        if let Some(vent) = &a.vent {
+            if vent.amount == 0 {
+                errors.push(format!("{}: `vent` gives off an `amount` of 0, and it must give off 1 or more", a.name));
+            }
+            if let Some(cycle) = &vent.cycle {
+                errors.extend(cycle.problems().into_iter().map(|problem| format!("{}: `vent`'s cycle {problem}", a.name)));
+                if cycle.warns == 0 && a.inflicts.is_some() {
+                    errors.push(format!("{}: `vent`'s cycle has no `warns`, and a gas that `inflicts` must warn before each on phase", a.name));
+                }
+            }
+        }
         defs.push(GasDef {
             name: a.name.clone(),
             spread: a.spread.min(100),
@@ -250,6 +300,7 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<GasDef>, ContentEr
             darkens: a.darkens.map(|(pct, full_at)| Darkens { pct: pct.min(100), full_at }),
             burns: a.burns,
             inflicts,
+            vent: a.vent.clone(),
         });
     }
     if !errors.is_empty() {
@@ -629,6 +680,85 @@ mod tests {
         release(&mut field, Point::new(2, 2), 500, |p| p != Point::new(2, 2), rolls(0));
         release(&mut field, Point::new(9, 2), 500, open, rolls(0));
         assert!(field.is_clear());
+    }
+
+    fn harms() -> Registry<crate::StatusDef> {
+        Registry::from_defs(vec![crate::StatusDef::new("scalded")]).unwrap()
+    }
+
+    #[test]
+    fn a_gas_vented_by_a_tile_on_a_cycle_reads_from_its_file() {
+        use atglyph_core::DiceRoll;
+        let statuses = harms();
+        let gases = load(
+            r#"#![enable(implicit_some)]
+            [
+                (name: "steam", inflicts: (30, "scalded", 1), vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: "2d10+9", warns: 2))),
+                (name: "mist", vent: (tile: "pool", amount: 30)),
+                (name: "reek", vent: (tile: "crack", amount: 5, cycle: (on: 1, off: "1d6"))),
+                (name: "smoke"),
+            ]"#,
+            &Names::new().statuses(&statuses),
+        )
+        .unwrap();
+        let vent = |name: &str| gases.get(gases.expect(name)).vent.clone();
+        let design = Cycle { on: DiceRoll::new(2, 4), off: DiceRoll { num: 2, sides: 10, bonus: 9 }, warns: 2 };
+        assert_eq!(vent("steam"), Some(GasVent { tile: "vent".into(), amount: 400, cycle: Some(design) }));
+        assert_eq!(vent("mist"), Some(GasVent { tile: "pool".into(), amount: 30, cycle: None }), "with no cycle, always on");
+        assert_eq!(vent("reek").and_then(|v| v.cycle).map(|c| c.warns), Some(0), "no warning when `warns` is left out");
+        assert_eq!(vent("smoke"), None, "and a gas no tile vents");
+    }
+
+    /// The machines design's rule that a rhythm that can hurt must be
+    /// readable: a cycle with no warning is refused on a gas that
+    /// inflicts, and left to one that does not.
+    #[test]
+    fn a_vent_of_a_harmful_gas_whose_cycle_gives_no_warning_is_refused_by_name() {
+        let statuses = harms();
+        let names = Names::new().statuses(&statuses);
+        let refused = load(
+            r#"#![enable(implicit_some)]
+            [
+                (name: "steam", inflicts: (30, "scalded", 1), vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: "2d10+9", warns: 0))),
+                (name: "brine", inflicts: (30, "scalded", 1), vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: "2d10+9"))),
+                (name: "fog", vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: "2d10+9"))),
+                (name: "haze", inflicts: (30, "scalded", 1), vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: "2d10+9", warns: 1))),
+                (name: "fume", inflicts: (30, "scalded", 1), vent: (tile: "vent", amount: 400)),
+            ]"#,
+            &names,
+        )
+        .expect_err("a harmful rhythm with no warning")
+        .to_string();
+        assert!(refused.contains("steam") && refused.contains("brine") && refused.contains("warns"), "{refused}");
+        for fine in ["fog", "haze", "fume"] {
+            assert!(!refused.contains(fine), "{fine} is fine: {refused}");
+        }
+    }
+
+    #[test]
+    fn a_vent_whose_dice_could_come_to_less_than_one_turn_is_refused_by_name() {
+        let refused = load(
+            r#"#![enable(implicit_some)]
+            [
+                (name: "steam", vent: (tile: "vent", amount: 400, cycle: (on: "1d4-1", off: "2d10+9"))),
+                (name: "brine", vent: (tile: "vent", amount: 400, cycle: (on: "2d4", off: 0))),
+                (name: "fog", vent: (tile: "vent", amount: 400, cycle: (on: 1, off: "1d2"))),
+            ]"#,
+            &Names::new(),
+        )
+        .expect_err("a phase that could last no turn")
+        .to_string();
+        assert!(refused.contains("steam") && refused.contains("1d4-1") && refused.contains("`on`"), "{refused}");
+        assert!(refused.contains("brine") && refused.contains("`off`"), "{refused}");
+        assert!(!refused.contains("fog"), "{refused}");
+    }
+
+    #[test]
+    fn a_vent_that_gives_off_nothing_is_refused_by_name() {
+        let refused = load(r#"#![enable(implicit_some)] [(name: "steam", vent: (tile: "vent", amount: 0))]"#, &Names::new())
+            .expect_err("an amount of nothing")
+            .to_string();
+        assert!(refused.contains("steam") && refused.contains("amount"), "{refused}");
     }
 
     #[test]

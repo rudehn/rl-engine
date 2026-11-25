@@ -141,6 +141,7 @@ pub mod minds {
 /// model beyond the core, the turn loop's sets and actions, the run's
 /// state, the grid's searches and fields, and the primitives under them.
 pub mod world {
+    pub use atglyph_bevy::cycles::TileCycles;
     pub use atglyph_bevy::doors::{Close, DoorEvent, DoorRules, Open};
     pub use atglyph_bevy::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
     pub use atglyph_bevy::falling::{Balked, Fell, Flounder, Leap, Plunged, Unburnable};
@@ -184,11 +185,12 @@ pub mod world {
     pub use atglyph_grid::tile::{Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, Footing, Kindling, TileId};
     pub use atglyph_grid::{LightBand, fov};
     pub use atglyph_rules::content::{BandedEntry, BandedTable, ContentError, Named, load_spawns};
+    pub use atglyph_rules::cycle::{Cycle, CycleCursor, CycleState};
     pub use atglyph_rules::events::{
         Change, CounterDef, CounterId, Fact, FactDef, FactKind, Ledger, Matcher, Need, Objective, QuestDef, QuestId, QuestState, Tally, Tracker,
     };
     pub use atglyph_rules::fire::Tinder;
-    pub use atglyph_rules::gas::{Breath, Darkens, GasDef, GasId};
+    pub use atglyph_rules::gas::{Breath, Darkens, GasDef, GasId, GasVent};
     pub use atglyph_rules::names::{NameRef, Names};
     pub use atglyph_rules::prop::{ContainerDef, ContentRoll, HiddenDef, OfferDef, PropDef, PropId, Stock};
 }

@@ -618,6 +618,78 @@ mod tests {
         assert_eq!(app2.world().get::<WornTimer>(plate2).map(|p| p.progress), Some(700));
     }
 
+    /// A vent keeps nothing of its own in a save: whether it is on is the
+    /// seed's, the map's, the cell's and the turn's, so a run continued from
+    /// a save vents on the turns the saved run would have, though the
+    /// restored world walks each cell's cycle afresh.
+    #[test]
+    fn a_vent_keeps_its_phase_through_a_save_and_a_load() {
+        use atglyph_rules::{Cycle, CycleState, GasDef, GasVent, Registry};
+        let venting = || {
+            let mut tiles = atglyph_grid::TileRegistry::standard();
+            let vent = tiles.register(atglyph_grid::TileProps::floor("vent").on_surface()).unwrap();
+            let mut app = atglyph_bevy::testing::headless_app();
+            app.add_plugins((atglyph_bevy::FovPlugin, atglyph_bevy::GasPlugin));
+            let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
+            let cycle = Cycle { on: "2d4".parse().unwrap(), off: "2d10+9".parse().unwrap(), warns: 2 };
+            let steam = GasDef { vent: Some(GasVent { tile: "vent".into(), amount: 300, cycle: Some(cycle) }), ..GasDef::new("steam").spread(60).fade(25) };
+            app.insert_resource(atglyph_bevy::Registries { gases: Registry::from_defs(vec![steam]).unwrap(), ..Default::default() });
+            app.insert_resource(Seed(RunSeed(5)));
+            (app, start, vent)
+        };
+        let wait = |app: &mut App, player: Entity| {
+            app.world_mut().write_message(Intent::new(player, Wait));
+            app.update();
+        };
+        let play = |app: &mut App| {
+            app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+            app.update();
+            app.update();
+        };
+        let (mut app, start, vent) = venting();
+        let vents: Vec<Point> = (0..8).map(|i| start.offset(i * 3 - 12, 4)).collect();
+        for p in &vents {
+            app.world_mut().resource_mut::<WorldMap>().set_surface(*p, Some(vent));
+        }
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6))).id();
+        play(&mut app);
+        for _ in 0..37 {
+            wait(&mut app, player);
+        }
+        let mut remap = EntityRemap::new();
+        let player_id = remap.save_id(player);
+        let save = EngineSave::capture(app.world_mut(), &mut remap);
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _, _) = venting();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6))).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(player_id, player2);
+        back.restore(app2.world_mut(), &remap2);
+        play(&mut app2);
+        let steam = atglyph_core::Id::from_raw(0);
+        let now = |app: &App| {
+            let w = app.world();
+            let turn = u64::from(w.resource::<Turns>().turn_number());
+            let states: Vec<Option<CycleState>> =
+                vents.iter().map(|p| w.resource::<atglyph_bevy::TileCycles>().state_at(w.resource::<Seed>(), MapId::ZERO, *p, vent, turn)).collect();
+            (turn, states, w.resource::<Gases>().cells(steam).collect::<Vec<_>>())
+        };
+        let mut seen: Vec<CycleState> = Vec::new();
+        for _ in 0..60 {
+            wait(&mut app, player);
+            wait(&mut app2, player2);
+            let (saved, loaded) = (now(&app), now(&app2));
+            assert_eq!(loaded, saved, "turn {}: the continued run vents as the saved one does", saved.0);
+            for state in saved.1.iter().flatten() {
+                if !seen.contains(state) {
+                    seen.push(*state);
+                }
+            }
+        }
+        assert_eq!(seen.len(), 3, "the vents were on, off and warning across the span: {seen:?}");
+    }
+
     /// A tile that changes by chance keeps nothing of its own in a save:
     /// each roll is the seed's, the turn's and the cell's, so a run
     /// continued from a save regrows the cells the saved run would have.
