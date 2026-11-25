@@ -137,8 +137,11 @@ fn change_tiles(mut ends: MessageReader<TurnEnd>, mut map: ResMut<WorldMap>, see
 /// Tiles that change under a body and by chance: trampling and
 /// [`becomes`](atglyph_grid::TileProps::becomes), as the tiles say, decided
 /// and made once a pass in [`TurnSet::React`], before
-/// [`ReactSet::Settle`], [`PrefabSet::Fill`] and [`LootSet::Scatter`], so
-/// a floor first entered is filled over the tiles as this pass left them.
+/// [`ReactSet::Settle`] and after [`PrefabSet::Fill`] and
+/// [`LootSet::Scatter`]: whoever a floor's prefabs or a game's own
+/// population put down this pass is standing there by then, the sync point
+/// between them having spawned it, so what it was put on tramples before
+/// the frame casts anyone's sight.
 ///
 /// Needs the run's [`Seed`], which the changes by chance roll from.
 pub struct TileChangePlugin;
@@ -147,7 +150,7 @@ impl Plugin for TileChangePlugin {
     fn build(&self, app: &mut App) {
         use crate::app::EngineApp;
         app.needs::<Seed>("TileChangePlugin", "`Seed(RunSeed(n))`, which tiles that change by chance roll from")
-            .add_systems(Turn, change_tiles.in_set(TurnSet::React).before(PrefabSet::Fill).before(LootSet::Scatter).before(ReactSet::Settle));
+            .add_systems(Turn, change_tiles.in_set(TurnSet::React).after(PrefabSet::Fill).after(LootSet::Scatter).before(ReactSet::Settle));
     }
 
     fn finish(&self, app: &mut App) {
@@ -313,6 +316,38 @@ mod tests {
         rig.app.world_mut().get_mut::<Position>(foe).unwrap().0 = cells[3];
         rig.app.update();
         assert_eq!(rig.lying(cells[3]), Some("flat"), "and under one put there by hand");
+    }
+
+    /// Where a game spawns an actor this pass, if it has one to spawn.
+    #[derive(Resource, Default)]
+    struct Spawning(Option<Point>);
+
+    /// A game's population, spawned through `Commands` in `React` where a
+    /// game's own goes: after the prefabs' and before the loot's.
+    fn spawn_one(mut commands: Commands, mut spawning: ResMut<Spawning>) {
+        if let Some(at) = spawning.0.take() {
+            commands.spawn((Actor, Position(at)));
+        }
+    }
+
+    #[test]
+    fn an_actor_spawned_onto_a_trampling_tile_flattens_it_before_the_frame_s_sight_is_cast() {
+        use crate::loot::LootSet;
+        use crate::plugin::{Turn, TurnSet};
+        use crate::prefabs::PrefabSet;
+        let mut rig = Rig::with(grass, |app| {
+            app.init_resource::<Spawning>().add_systems(Turn, spawn_one.in_set(TurnSet::React).after(PrefabSet::Fill).before(LootSet::Scatter));
+        });
+        let (at, beyond) = (rig.start.offset(2, 0), rig.start.offset(4, 0));
+        rig.lay(&[at], "tall");
+        rig.app.update();
+        let player = rig.player;
+        assert!(!rig.sees(player, beyond), "the tall grass hides what is behind it");
+
+        rig.app.world_mut().resource_mut::<Spawning>().0 = Some(at);
+        rig.app.update();
+        assert_eq!(rig.lying(at), Some("flat"), "flattened under the one spawned there, in the pass it was spawned");
+        assert!(rig.sees(player, beyond), "before the frame cast anyone's sight");
     }
 
     #[test]
