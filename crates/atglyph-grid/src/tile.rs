@@ -18,7 +18,8 @@
 //! A tiles file is a list of [`TileProps`], one a line, the look's fields
 //! written beside the rest: `(tile: "roots", walkable: true, opaque: true,
 //! glyph: '+', fg: (0.55, 0.74, 0.45))`, or `glyph: ['"', '"', ',']` for a
-//! tile drawn in several.
+//! tile drawn in several. A tile may have a second look, its
+//! [`warning`](TileProps::warning), shown while a rhythm it runs on warns.
 //!
 //! A tile on the surface may change into another: under a body, its
 //! [`trample`](TileProps::trample), and by chance each whole turn, its
@@ -148,6 +149,11 @@ pub struct TileProps {
     /// placeholder, and a renderer building its table from the registry
     /// names every tile left without one.
     pub look: Option<TileLook>,
+    /// How it looks while it warns of what it is about to do: a vent
+    /// brighter before it bursts. When it warns is a rhythm's to say, a
+    /// cycle the tile runs on; the tile says only how it looks then.
+    /// `None`, as most tiles are, never warns. Only beside a `look`.
+    pub warning: Option<TileLook>,
 }
 
 /// How a tile looks in full light: a glyph and its colours, plain data a
@@ -160,12 +166,15 @@ pub struct TileLook {
     /// The glyph's colour.
     pub fg: (f32, f32, f32),
     /// The cell's fill; black when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bg: Option<(f32, f32, f32)>,
     /// How far each cell strays from the authored colour, `(brightness,
     /// hue)` in `0..=1` each; none when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vary: Option<(f32, f32)>,
     /// Brightness drifting over time, `0..=1`, for water and anything else
     /// that should not sit still.
+    #[serde(default, skip_serializing_if = "is_still")]
     pub shimmer: f32,
 }
 
@@ -332,7 +341,9 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// `trample`, a tile's name, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
-/// list of at least one a cell picks among, `['"', '"', ',']`.
+/// list of at least one a cell picks among, `['"', '"', ',']`. `warning`,
+/// only beside a look, is a look of its own written with the same fields,
+/// `(glyph: 'o', fg: (1.0, 1.0, 1.0), bg: (0.3, 0.3, 0.3))`, none when left out.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TileLine {
     #[serde(alias = "name")]
@@ -379,6 +390,8 @@ struct TileLine {
     vary: Option<(f32, f32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shimmer: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    warning: Option<TileLook>,
 }
 
 impl TryFrom<TileLine> for TileProps {
@@ -390,6 +403,9 @@ impl TryFrom<TileLine> for TileProps {
             (None, None) if line.bg.is_none() && line.vary.is_none() && line.shimmer.is_none() => None,
             _ => return Err(format!("{}: a look needs a glyph and an fg, both", line.tile)),
         };
+        if look.is_none() && line.warning.is_some() {
+            return Err(format!("{}: a warning look needs a look of its own", line.tile));
+        }
         Ok(Self {
             name: line.tile,
             walkable: line.walkable,
@@ -409,6 +425,7 @@ impl TryFrom<TileLine> for TileProps {
             becomes: line.becomes,
             light: line.light,
             look,
+            warning: line.warning,
         })
     }
 }
@@ -442,8 +459,14 @@ impl From<TileProps> for TileLine {
             bg,
             vary,
             shimmer,
+            warning: t.warning,
         }
     }
+}
+
+/// Whether a look sits still, for serde.
+fn is_still(shimmer: &f32) -> bool {
+    *shimmer == 0.0
 }
 
 /// What a tile left without a cost costs, for serde.
@@ -561,6 +584,7 @@ impl TileProps {
             becomes: None,
             light: None,
             look: None,
+            warning: None,
         }
     }
 
@@ -688,6 +712,13 @@ impl TileProps {
     /// Builder: how it looks in full light.
     pub fn look(mut self, look: TileLook) -> Self {
         self.look = Some(look);
+        self
+    }
+
+    /// Builder: how it looks while it warns, beside its own
+    /// [`look`](Self::look).
+    pub fn warning(mut self, look: TileLook) -> Self {
+        self.warning = Some(look);
         self
     }
 
@@ -1016,6 +1047,28 @@ mod tests {
         let tables = r.tables();
         assert_eq!(tables.trample, vec![Some(flat), None]);
         assert_eq!(tables.becomes, vec![None, Some(Becoming { chance: 100, to: tall })]);
+    }
+
+    /// A warning look is written with a look's own fields, and a tile
+    /// with none says nothing of one.
+    #[test]
+    fn a_tiles_line_writes_its_warning_look_and_reads_back_the_same() {
+        let options = ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+        let line = r#"(tile: "vent", surface: true, walkable: true, glyph: '^', fg: (0.6, 0.6, 0.6), warning: (glyph: 'o', fg: (1.0, 1.0, 1.0), bg: (0.3, 0.3, 0.3)))"#;
+        let vent: TileProps = options.from_str(line).unwrap();
+        let warning = TileLook::new('o', (1.0, 1.0, 1.0)).on((0.3, 0.3, 0.3));
+        assert_eq!(vent, TileProps::floor("vent").on_surface().look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(warning));
+        assert_eq!(ron::from_str::<TileProps>(&ron::to_string(&vent).unwrap()).unwrap(), vent);
+        let plain = ron::to_string(&TileProps::floor("plain").look(TileLook::new('.', (0.5, 0.5, 0.5)))).unwrap();
+        assert!(!plain.contains("warning"), "a tile with no warning says none: {plain}");
+    }
+
+    /// A warning is a change of look, so a tile drawn in none has nothing
+    /// to change from.
+    #[test]
+    fn a_warning_look_on_a_tile_with_no_look_of_its_own_is_refused_by_name() {
+        let err = ron::from_str::<TileProps>(r#"(name: "bare", warning: Some((glyph: 'o', fg: (1.0, 1.0, 1.0))))"#).unwrap_err();
+        assert!(err.to_string().contains("bare: a warning look needs a look of its own"), "{err}");
     }
 
     #[test]

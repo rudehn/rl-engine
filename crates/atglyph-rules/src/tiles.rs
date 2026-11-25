@@ -4,7 +4,7 @@
 //! it can be walked and seen through, what it opens into, how it burns,
 //! what it becomes under a body or by chance,
 //! the light it sheds, and its glyph, or the glyphs each cell picks among,
-//! and colours. [`load`] reads the file
+//! and colours, and how it looks while it warns. [`load`] reads the file
 //! once into a [`TileRegistry`], with no renderer, so a game builds and
 //! tests its map headless; the renderer builds its colour table from the
 //! registry.
@@ -48,8 +48,11 @@ use crate::content::ContentError;
 /// wanted. `glyph` is one character, `'.'`, or a list of at least one,
 /// `['"', '"', ',']`, each cell drawing the one its position picks and a
 /// glyph listed twice picked twice as often
-/// ([`TileGlyphs`](atglyph_grid::TileGlyphs)). Refuses the file, naming every problem at once, when it does not
-/// parse, writes half a look, defines no tile, defines one twice, names
+/// ([`TileGlyphs`](atglyph_grid::TileGlyphs)); and `warning`, a second
+/// look written with the look's own fields, `(glyph: 'o', fg: (1.0, 1.0,
+/// 1.0), bg: (0.3, 0.3, 0.3))`, drawn while a cycle the tile runs on warns.
+/// Refuses the file, naming every problem at once, when it does not
+/// parse, writes half a look or a warning beside no look, defines no tile, defines one twice, names
 /// in `opens_to`, `closes_to`, `burn`, `trample` or `becomes` a tile it does not define, or breaks
 /// a rule of the two layers
 /// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).

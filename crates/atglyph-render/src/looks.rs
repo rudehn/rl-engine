@@ -12,6 +12,10 @@
 //! world position; under a [`Tileset`](crate::Tileset) each is its own
 //! character, so it is its own picture where the sheet names one.
 //!
+//! A tile's [`warning`](atglyph_grid::TileProps::warning) look goes into
+//! a table of its own beside the first, drawn while a cycle the tile runs
+//! on warns.
+//!
 //! Every tile must have a look: a tile with none would be drawn as a
 //! magenta question mark, so the table is refused at startup, naming every
 //! tile left without one, rather than the gap being found on the map.
@@ -51,7 +55,8 @@ pub(crate) fn drawn(look: &TileLook) -> Look {
 }
 
 impl TileAppearance {
-    /// The colour table for every tile in `tiles`, from each tile's look.
+    /// The colour table for every tile in `tiles`, from each tile's look,
+    /// and its warning look beside it where it has one.
     ///
     /// Refuses, naming every tile at once, when any tile has no look.
     /// Memory and shading stay at their defaults, since they are the
@@ -64,6 +69,9 @@ impl TileAppearance {
             match &props.look {
                 Some(look) => out.put(id, drawn(look)),
                 None => errors.push(format!("{}: has no look", props.name)),
+            }
+            if let Some(warning) = &props.warning {
+                out.put_warning(id, drawn(warning));
             }
         }
         if errors.is_empty() { Ok(out) } else { Err(ContentError::Invalid(errors)) }
@@ -111,6 +119,24 @@ mod tests {
         for glyph in ['"', ','] {
             assert!(patch.iter().any(|&p| look.seen(grass, p, 0.0).glyph == glyph), "{glyph:?} shows somewhere");
         }
+    }
+
+    /// A tile's warning look comes through to the table beside its own
+    /// look, and a tile with none has none there.
+    #[test]
+    fn a_tile_s_warning_look_fills_the_table_beside_its_own() {
+        let tiles = atglyph_rules::tiles::load(
+            r#"[
+                (tile: "vent", surface: true, walkable: true, glyph: '^', fg: (0.6, 0.6, 0.6), warning: (glyph: 'o', fg: (1.0, 1.0, 1.0), bg: (0.3, 0.3, 0.3))),
+                (tile: "moss", walkable: true, glyph: '.', fg: (0.4, 0.7, 0.3)),
+            ]"#,
+        )
+        .unwrap();
+        let look = TileAppearance::from_tiles(&tiles).unwrap();
+        let vent = tiles.expect("vent");
+        assert_eq!(look.warning(vent), Some(Cell::new('o', Color::srgb(1.0, 1.0, 1.0)).on(Color::srgb(0.3, 0.3, 0.3))));
+        assert_eq!(look.lit(vent).glyph, '^', "its own look stays its own");
+        assert_eq!(look.warning(tiles.expect("moss")), None);
     }
 
     /// Every tile left without a look is named at once.

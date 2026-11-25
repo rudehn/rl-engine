@@ -16,6 +16,14 @@
 //! than low, say, which scales a tile's colours before light and memory
 //! touch them, so a cell remembered is as bright as it was seen.
 //!
+//! A tile in sight with a [`warning`](atglyph_grid::TileProps::warning)
+//! look is drawn in it, under light as any tile is, for each turn the
+//! [`TileCycles`] say its cycle warns at that cell: the uppermost tile's,
+//! what lies on the surface if anything does. The turn asked about is the
+//! next, the one about to be spent, and the look is chosen as the cell is
+//! drawn, so it keeps nothing. A remembered tile is drawn in its own look,
+//! since memory holds what a tile is rather than the turn it was seen on.
+//!
 //! Fire and gas are drawn over the tiles they are on, from
 //! [`FieldAppearance`]: a flame over every burning cell with embers rising
 //! off it, and the ground tinted by the densest gas on it, thick enough to
@@ -36,6 +44,7 @@ use atglyph_bevy::prelude::*;
 use atglyph_core::{GridRect, Point};
 use atglyph_grid::{Light, Rgb, TileGlyphs, TileId};
 use atglyph_rules::GasId;
+use atglyph_rules::cycle::CycleState;
 use bevy::color::Mix;
 use bevy::prelude::*;
 
@@ -104,9 +113,13 @@ fn brighter(cell: Cell, by: f32) -> Cell {
 /// A tile whose look names several glyphs draws in each cell the one
 /// [`TileGlyphs::at`] picks for its world position, seen or remembered
 /// alike; a look [`set`](Self::set) by hand is drawn in its cell's one glyph.
+/// A tile's [`warning`](atglyph_grid::TileProps::warning) look is kept
+/// beside its own, for the turns a cycle it runs on warns.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TileAppearance {
     looks: Vec<Option<Look>>,
+    /// Each tile's warning look, by id, beside `looks`.
+    warnings: Vec<Option<Look>>,
     /// How a remembered tile is drawn.
     pub memory: Memory,
     /// How light, flicker and jitter become colour.
@@ -137,6 +150,15 @@ impl Look {
     }
 }
 
+/// Sets `table`'s entry for `id`, growing it to hold one.
+fn put_in(table: &mut Vec<Option<Look>>, id: TileId, look: Look) {
+    let i = id.index();
+    if table.len() <= i {
+        table.resize(i + 1, None);
+    }
+    table[i] = Some(look);
+}
+
 /// What a tile nobody described is drawn as: a magenta question mark, so
 /// the gap is visible rather than blank.
 fn missing() -> Look {
@@ -146,7 +168,7 @@ fn missing() -> Look {
 impl TileAppearance {
     /// An empty table.
     pub fn new() -> Self {
-        Self { looks: Vec::new(), memory: Memory::default(), shading: Shading::default() }
+        Self { looks: Vec::new(), warnings: Vec::new(), memory: Memory::default(), shading: Shading::default() }
     }
 
     /// Sets the appearance of `id`, the same in every cell.
@@ -161,11 +183,12 @@ impl TileAppearance {
 
     /// Sets the whole entry of `id`, its glyphs with it.
     pub(crate) fn put(&mut self, id: TileId, look: Look) {
-        let i = id.index();
-        if self.looks.len() <= i {
-            self.looks.resize(i + 1, None);
-        }
-        self.looks[i] = Some(look);
+        put_in(&mut self.looks, id, look);
+    }
+
+    /// Sets the whole warning entry of `id`.
+    pub(crate) fn put_warning(&mut self, id: TileId, look: Look) {
+        put_in(&mut self.warnings, id, look);
     }
 
     /// Gives each of [`TileRegistry::standard`](atglyph_grid::TileRegistry::standard)'s
@@ -193,6 +216,12 @@ impl TileAppearance {
         self.looks.get(id.index()).and_then(Option::as_ref).map_or_else(|| missing().cell, |look| look.cell)
     }
 
+    /// The authored warning look of `id`, its first glyph for a look of
+    /// several; `None` for a tile that never warns.
+    pub fn warning(&self, id: TileId) -> Option<Cell> {
+        self.warnings.get(id.index()).and_then(Option::as_ref).map(|look| look.cell)
+    }
+
     /// Calls `draw` with the look of `id`, or the missing one.
     fn with_look<T>(&self, id: TileId, draw: impl FnOnce(&Look) -> T) -> T {
         match self.looks.get(id.index()).and_then(Option::as_ref) {
@@ -204,10 +233,7 @@ impl TileAppearance {
     /// `id` as seen at `p` at time `t`, before light: its glyph picked for
     /// `p` and its colours jittered there.
     pub(crate) fn seen(&self, id: TileId, p: Point, t: f32) -> Cell {
-        self.with_look(id, |look| {
-            let cell = look.at(p);
-            Cell { fg: self.shading.vary(cell.fg, look.vary, p, t), bg: self.shading.vary(cell.bg, look.vary, p, t), ..cell }
-        })
+        self.with_look(id, |look| self.jittered(look, p, t))
     }
 
     /// `id` as remembered at `p`: the glyph and jitter it was seen with,
@@ -221,23 +247,39 @@ impl TileAppearance {
         })
     }
 
-    /// `drawn`, the look of `top` lying on the surface, over `under`, the
-    /// ground's: on the ground's background unless `top` wrote its own.
-    fn laid_on(&self, top: TileId, drawn: Cell, under: Cell) -> Cell {
-        let bg = if self.with_look(top, |look| look.clear) { under.bg } else { drawn.bg };
+    /// `look` as seen at `p` at time `t`, before light: its glyph picked
+    /// for `p` and its colours jittered there.
+    fn jittered(&self, look: &Look, p: Point, t: f32) -> Cell {
+        let cell = look.at(p);
+        Cell { fg: self.shading.vary(cell.fg, look.vary, p, t), bg: self.shading.vary(cell.bg, look.vary, p, t), ..cell }
+    }
+
+    /// `drawn`, a look lying on the surface, over `under`, the ground's: on
+    /// the ground's background when the look wrote none, `clear`.
+    fn laid_on(clear: bool, drawn: Cell, under: Cell) -> Cell {
+        let bg = if clear { under.bg } else { drawn.bg };
         Cell { bg, ..drawn }
     }
 
     /// `ground` with `top` lying on it, as seen at `p` at time `t`.
     pub(crate) fn seen_stacked(&self, ground: TileId, top: Option<TileId>, p: Point, t: f32) -> Cell {
         let under = self.seen(ground, p, t);
-        top.map_or(under, |top| self.laid_on(top, self.seen(top, p, t), under))
+        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.seen(top, p, t), under))
+    }
+
+    /// [`seen_stacked`](Self::seen_stacked) with the uppermost tile, `top`
+    /// if anything lies there and else the ground, in its warning look;
+    /// `None` when that tile has none.
+    pub(crate) fn seen_warning_stacked(&self, ground: TileId, top: Option<TileId>, p: Point, t: f32) -> Option<Cell> {
+        let warning = self.warnings.get(top.unwrap_or(ground).index()).and_then(Option::as_ref)?;
+        let drawn = self.jittered(warning, p, t);
+        Some(if top.is_some() { Self::laid_on(warning.clear, drawn, self.seen(ground, p, t)) } else { drawn })
     }
 
     /// `ground` with `top` lying on it, as remembered at `p`.
     pub(crate) fn remembered_stacked(&self, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
         let under = self.remembered(ground, p);
-        top.map_or(under, |top| self.laid_on(top, self.remembered(top, p), under))
+        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.remembered(top, p), under))
     }
 
     /// `ground`, a remembered tile, with `thing` drawn on it in the colours
@@ -692,6 +734,28 @@ impl DrawnActors {
     }
 }
 
+/// When a tile is drawn in its warning look: the cycles tiles run on, the
+/// run's seed their rhythms are hashed from, and the clock. One parameter
+/// of [`Scene`]'s, so the map's system stays within Bevy's count.
+///
+/// Absent, as [`TileCycles`] is without the gas plugin, nothing warns.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Rhythm<'w> {
+    cycles: Option<Res<'w, TileCycles>>,
+    seed: Option<Res<'w, Seed>>,
+    clock: Option<Res<'w, Turns>>,
+}
+
+impl Rhythm<'_> {
+    /// Whether `tile`, at the cell `p` of `map`, warns for the turn about
+    /// to be spent: the next whole turn, the one a cycle steps next, so
+    /// the warning drawn is of what that turn will do.
+    fn warns(&self, map: MapId, p: Point, tile: TileId) -> bool {
+        let (Some(cycles), Some(seed), Some(clock)) = (&self.cycles, &self.seed, &self.clock) else { return false };
+        cycles.state_at(seed, map, p, tile, u64::from(clock.turn_number()) + 1) == Some(CycleState::Warning)
+    }
+}
+
 /// What the map is drawn from.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Scene<'w, 's> {
@@ -715,11 +779,12 @@ pub struct Scene<'w, 's> {
     registries: Option<Res<'w, Registries>>,
     brightness: Option<Res<'w, CellBrightness>>,
     sliding: Option<Res<'w, Sliding>>,
+    rhythm: Rhythm<'w>,
 }
 
 /// Paints the viewport: lit where the player sees, dim where remembered.
 pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnActors>, scene: Scene) {
-    let Scene { time, view, map, look, knowledge, lighting, overlay, player, glyphs, sight, fields, shown, registries, brightness, sliding } = &scene;
+    let Scene { time, view, map, look, knowledge, lighting, overlay, player, glyphs, sight, fields, shown, registries, brightness, sliding, rhythm } = &scene;
     let now = time.elapsed_secs();
     let t = (now * ANIMATION_RATE).floor() / ANIMATION_RATE;
     let viewshed = player.single().ok();
@@ -732,7 +797,8 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         let lying = map.surface(p);
         let mut cell = match (map.tile(p), viewshed.is_some_and(|v| v.can_see(p))) {
             (Some(id), true) => {
-                let seen = brighter(look.seen_stacked(id, lying, p, t), bright);
+                let warning = look.seen_warning_stacked(id, lying, p, t).filter(|_| rhythm.warns(map.current(), p, lying.unwrap_or(id)));
+                let seen = brighter(warning.unwrap_or_else(|| look.seen_stacked(id, lying, p, t)), bright);
                 match lighting {
                     Some(l) => look.under(seen, l.at(p), p, t),
                     None => seen,
@@ -1248,6 +1314,86 @@ mod tests {
         assert!(brightness(shrouded.fg) < brightness(plain.fg) / 2.0, "its haze: {:?} against {:?}", shrouded.fg, plain.fg);
     }
 
+    /// A player on open ground with a vent lying two cells east, drawn
+    /// `^` and warning `o`, whose gas runs on a cycle on for one turn, off
+    /// for four and warning for the last two of them: the app, the player,
+    /// the vent's cell and its tile.
+    fn venting() -> (App, Entity, Point, TileId) {
+        use atglyph_bevy::components::RevealsMap;
+        use atglyph_bevy::gas::GasPlugin;
+        use atglyph_bevy::registries::Registries;
+        use atglyph_core::DiceRoll;
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::Cycle;
+        use atglyph_rules::gas::{GasDef, GasVent};
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        let vent = tiles
+            .register(TileProps::floor("vent").on_surface().look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(TileLook::new('o', (1.0, 1.0, 1.0))))
+            .unwrap();
+        let mut app = atglyph_bevy::testing::headless_app();
+        app.add_plugins((FovPlugin, GasPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
+        app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
+        app.insert_resource(atglyph_bevy::seed::Seed(atglyph_bevy::testing::TEST_SEED));
+        app.insert_resource(TileAppearance::from_tiles(&tiles).unwrap());
+        let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
+        let cycle = Cycle { on: DiceRoll::flat(1), off: DiceRoll::flat(4), warns: 2 };
+        let steam = GasDef { vent: Some(GasVent { tile: "vent".into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new("steam") };
+        app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(vec![steam]).unwrap(), ..Default::default() });
+        let at = start.offset(2, 0);
+        app.world_mut().resource_mut::<WorldMap>().set_surface(at, Some(vent));
+        let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
+        app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
+        app.update();
+        app.update();
+        (app, player, at, vent)
+    }
+
+    /// Lets one whole turn pass, and returns where the vent at `at` stands
+    /// for the turn about to be spent.
+    fn wait_a_turn(app: &mut App, player: Entity, at: Point, vent: TileId) -> atglyph_rules::cycle::CycleState {
+        app.world_mut().write_message(atglyph_bevy::turn::Intent::new(player, atglyph_bevy::turn::Wait));
+        app.update();
+        let w = app.world();
+        let next = u64::from(w.resource::<Turns>().turn_number()) + 1;
+        w.resource::<TileCycles>().state_at(w.resource::<Seed>(), MapId::ZERO, at, vent, next).expect("the vent runs on a cycle")
+    }
+
+    /// The rhythm is read off the map: for the two turns before each
+    /// burst, and only then, the vent is drawn in its warning look.
+    #[test]
+    fn a_vent_is_drawn_in_its_warning_look_for_the_turns_before_each_burst_and_not_otherwise() {
+        use atglyph_rules::cycle::CycleState;
+        let (mut app, player, at, vent) = venting();
+        assert!(sees(&mut app, at));
+        let mut warned = 0;
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            let drawn = drawn_at(&app, at).glyph;
+            assert_eq!(drawn, if state == CycleState::Warning { 'o' } else { '^' }, "turn {turn}, {state:?}");
+            warned += usize::from(state == CycleState::Warning);
+        }
+        assert_eq!(warned, 6, "two turns in every five warn");
+    }
+
+    /// Memory holds what a tile is, not the moment it was seen in: a vent
+    /// out of sight is drawn in its own look through every phase.
+    #[test]
+    fn a_remembered_vent_is_drawn_in_its_own_look_whatever_its_phase() {
+        use atglyph_rules::cycle::CycleState;
+        let (mut app, player, at, vent) = venting();
+        assert!(sees(&mut app, at));
+        let away = at.offset(-16, 0);
+        stand_at(&mut app, player, away);
+        assert!(!sees(&mut app, at));
+        let mut phases = Vec::new();
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            assert_eq!(drawn_at(&app, at).glyph, '^', "turn {turn}, {state:?}");
+            phases.push(state);
+        }
+        assert!(phases.contains(&CycleState::Warning), "the vent warned while remembered: {phases:?}");
+    }
+
     #[test]
     fn appearance_table_grows_varies_and_remembers() {
         let mut look = TileAppearance::new();
@@ -1317,5 +1463,32 @@ mod view_tests {
         assert_eq!(look.seen_stacked(flags, None, p, 0.0), ground);
         let recalled = look.remembered_stacked(flags, Some(ferns), p);
         assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered(flags, p).bg));
+    }
+
+    /// A warning look lying on the surface is laid as the tile's own look
+    /// is: on the ground's background unless it wrote its own; and only
+    /// the uppermost tile's warning is drawn, so a ground that warns under
+    /// something lying on it is not.
+    #[test]
+    fn a_warning_look_on_the_surface_shows_the_ground_s_background_unless_it_has_its_own() {
+        let tiles = atglyph_rules::tiles::load(
+            r#"[
+                (tile: "flags", walkable: true, glyph: '.', fg: (0.5, 0.5, 0.5), bg: (0.1, 0.2, 0.3), warning: (glyph: '!', fg: (1.0, 1.0, 1.0))),
+                (tile: "hiss", surface: true, walkable: true, glyph: '^', fg: (0.6, 0.6, 0.6), warning: (glyph: 'o', fg: (1.0, 1.0, 1.0))),
+                (tile: "glow", surface: true, walkable: true, glyph: '^', fg: (0.6, 0.6, 0.6), warning: (glyph: 'O', fg: (1.0, 1.0, 1.0), bg: (0.5, 0.1, 0.1))),
+                (tile: "ferns", surface: true, walkable: true, glyph: '"', fg: (0.2, 0.8, 0.2)),
+            ]"#,
+        )
+        .unwrap();
+        let look = TileAppearance::from_tiles(&tiles).unwrap();
+        let (flags, hiss, glow, ferns) = (tiles.expect("flags"), tiles.expect("hiss"), tiles.expect("glow"), tiles.expect("ferns"));
+        let p = Point::new(3, 3);
+        let ground = look.seen(flags, p, 0.0);
+        let clear = look.seen_warning_stacked(flags, Some(hiss), p, 0.0).expect("hiss warns");
+        assert_eq!((clear.glyph, clear.bg), ('o', ground.bg));
+        let own = look.seen_warning_stacked(flags, Some(glow), p, 0.0).expect("glow warns");
+        assert_eq!((own.glyph, own.bg), ('O', look.warning(glow).unwrap().bg));
+        assert_eq!(look.seen_warning_stacked(flags, None, p, 0.0).map(|c| c.glyph), Some('!'), "bare ground warns in its own warning look");
+        assert_eq!(look.seen_warning_stacked(flags, Some(ferns), p, 0.0), None, "under ferns, which never warn, nothing does");
     }
 }
