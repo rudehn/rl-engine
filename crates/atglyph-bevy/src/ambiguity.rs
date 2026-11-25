@@ -65,7 +65,7 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
 
 /// A name for each system an allowance names, for a failure to read by.
 fn names() -> Vec<(&'static str, TypeId)> {
-    use crate::{ability, ammo, combat, items, props, throwing};
+    use crate::{ability, combat, items, props, throwing};
     vec![
         ("items::resolve_items", id(items::resolve_items)),
         ("props::resolve_interactions", id(props::resolve_interactions)),
@@ -77,7 +77,6 @@ fn names() -> Vec<(&'static str, TypeId)> {
         ("throwing::land_throws", id(throwing::land_throws)),
         ("ability::resolve_abilities", id(ability::resolve_abilities)),
         ("ability::land_abilities", id(ability::land_abilities)),
-        ("ammo::spend_ammo", id(ammo::spend_ammo)),
     ]
 }
 
@@ -127,7 +126,7 @@ fn ids(world: &World) -> Vec<(&'static str, ComponentId)> {
 /// lands in a pass no action is resolved in.
 fn allowed(world: &World) -> Vec<Allowed> {
     use crate::plugin::{PerceiveSet, TurnSet};
-    use crate::{ability, ammo, combat, items, props, throwing};
+    use crate::{ability, combat, items, props, throwing};
     let ids = ids(world);
     let on = |names: &[&str]| -> Vec<ComponentId> { ambiguity::on(&ids, names) };
     let claims = ["Acting", "Messages<ActionDone>", "Messages<ActionRefused>"];
@@ -216,13 +215,6 @@ fn allowed(world: &World) -> Vec<Allowed> {
             id(items::forget_removed_items),
             on(&["Equipped"]),
             "a worn thing forgotten is despawned, so the attack pace finds no attack speed on it before or after",
-        ),
-        // Two bags that are never the same bag.
-        Allowed::pair(
-            id(props::close_emptied_containers),
-            id(ammo::spend_ammo),
-            on(&["Inventory"]),
-            "a container's bag and an actor's are never the same bag, and only an actor fires",
         ),
     ]
 }

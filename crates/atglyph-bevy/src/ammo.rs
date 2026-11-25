@@ -37,7 +37,7 @@ use bevy::prelude::*;
 
 use crate::combat::{BenchedAttack, RangedAttack};
 use crate::items::{Inventory, Stack, Tagged};
-use crate::plugin::{Turn, TurnSet};
+use crate::plugin::{ReactSet, Turn, TurnSet};
 
 /// What one shot of an ammunition-fed weapon spends: the tag its wielder's
 /// bag is searched for, one at a time.
@@ -84,7 +84,9 @@ pub struct AmmoChanged {
     pub dry: bool,
 }
 
-/// Where ammunition's own economy runs, inside [`TurnSet::React`].
+/// Where ammunition's own economy runs, inside [`TurnSet::React`] and
+/// after [`ReactSet::Settle`], so what the pass settled is settled before a
+/// bag is read for what it has left.
 ///
 /// A named set rather than a game ordering itself after `spend_ammo` or
 /// `sync_ammo` directly, which the engine's own rule against ordering a
@@ -202,7 +204,7 @@ pub struct AmmoPlugin;
 impl Plugin for AmmoPlugin {
     fn build(&self, app: &mut App) {
         app.add_message::<AmmoChanged>()
-            .configure_sets(Turn, AmmoSet::Resolve.in_set(TurnSet::React))
+            .configure_sets(Turn, AmmoSet::Resolve.in_set(TurnSet::React).after(ReactSet::Settle))
             .add_systems(Turn, (spend_ammo, sync_ammo).chain().in_set(AmmoSet::Resolve));
     }
 
