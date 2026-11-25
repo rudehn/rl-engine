@@ -617,4 +617,59 @@ mod tests {
         back.restore(app2.world_mut(), &remap2);
         assert_eq!(app2.world().get::<WornTimer>(plate2).map(|p| p.progress), Some(700));
     }
+
+    /// A tile that changes by chance keeps nothing of its own in a save:
+    /// each roll is the seed's, the turn's and the cell's, so a run
+    /// continued from a save regrows the cells the saved run would have.
+    #[test]
+    fn a_floor_mid_regrowth_regrows_the_same_after_a_save_and_a_load() {
+        let regrowing = || {
+            let mut tiles = atglyph_grid::TileRegistry::standard();
+            tiles.register(atglyph_grid::TileProps::floor("tall").on_surface().opaque(true).tramples_to("flat")).unwrap();
+            let flat = tiles.register(atglyph_grid::TileProps::floor("flat").on_surface().becomes(100, "tall")).unwrap();
+            let mut app = atglyph_bevy::testing::headless_app();
+            app.add_plugins((atglyph_bevy::FovPlugin, atglyph_bevy::TileChangePlugin));
+            let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
+            app.insert_resource(Seed(RunSeed(5)));
+            (app, start, flat)
+        };
+        let wait = |app: &mut App, player: Entity, turns: usize| {
+            for _ in 0..turns {
+                app.world_mut().write_message(Intent::new(player, Wait));
+                app.update();
+            }
+        };
+        let lying = |app: &App| app.world().resource::<WorldMap>().place(MapId::ZERO).unwrap().surface_tiles().collect::<Vec<_>>();
+        let (mut app, start, flat) = regrowing();
+        let field = atglyph_core::GridRect::new(start.x - 10, start.y - 10, 21, 21);
+        for p in field.cells() {
+            app.world_mut().resource_mut::<WorldMap>().set_surface(p, Some(flat));
+        }
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        wait(&mut app, player, 30);
+        let flat_left = |app: &App| lying(app).iter().filter(|(_, t)| *t == flat).count();
+        let saved_flat = flat_left(&app);
+        assert!(saved_flat > 0 && saved_flat < field.area() as usize, "saved mid-regrowth: {saved_flat} flat");
+        let mut remap = EntityRemap::new();
+        let player_id = remap.save_id(player);
+        let save = EngineSave::capture(app.world_mut(), &mut remap);
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _, _) = regrowing();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6))).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(player_id, player2);
+        back.restore(app2.world_mut(), &remap2);
+        app2.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app2.update();
+        app2.update();
+        assert_eq!(lying(&app2), lying(&app), "it loads as it was saved");
+        wait(&mut app, player, 60);
+        wait(&mut app2, player2, 60);
+        assert!(flat_left(&app2) < saved_flat, "it went on regrowing after the load");
+        assert_eq!(lying(&app2), lying(&app), "and regrew the same cells the saved run did");
+    }
 }

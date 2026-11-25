@@ -2,6 +2,7 @@
 //!
 //! A game keeps everything about a tile on one line of one file: whether
 //! it can be walked and seen through, what it opens into, how it burns,
+//! what it becomes under a body or by chance,
 //! the light it sheds, and its glyph, or the glyphs each cell picks among,
 //! and colours. [`load`] reads the file
 //! once into a [`TileRegistry`], with no renderer, so a game builds and
@@ -38,7 +39,10 @@ use crate::content::ContentError;
 /// against what is laid over it, `100` when left out; `move_cost`, hundredths of a step, normal when
 /// left out; `opens_to` and `closes_to`, a door's other self by name;
 /// `burn`, `(catch_pct:, turns:, leaves:)`, a tile with `surface: true`
-/// leaving out `leaves` to burn away to the bare ground; `light`, a
+/// leaving out `leaves` to burn away to the bare ground; `trample`, by name
+/// the tile a body on it makes it, and `becomes`, `(chance:, to:)`, the tile
+/// it becomes by `chance` in 10,000 each whole turn, both only on and into a
+/// tile with `surface: true`; `light`, a
 /// [`Glow`](atglyph_grid::Glow); and its look, `glyph` and `fg`, `(r, g,
 /// b)` in `0..=1`, with `bg`, `vary: (brightness, hue)` and `shimmer` when
 /// wanted. `glyph` is one character, `'.'`, or a list of at least one,
@@ -46,7 +50,7 @@ use crate::content::ContentError;
 /// glyph listed twice picked twice as often
 /// ([`TileGlyphs`](atglyph_grid::TileGlyphs)). Refuses the file, naming every problem at once, when it does not
 /// parse, writes half a look, defines no tile, defines one twice, names
-/// in `opens_to`, `closes_to` or `burn` a tile it does not define, or breaks
+/// in `opens_to`, `closes_to`, `burn`, `trample` or `becomes` a tile it does not define, or breaks
 /// a rule of the two layers
 /// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).
 pub fn load(text: &str) -> Result<TileRegistry, ContentError> {
@@ -68,6 +72,8 @@ pub fn load(text: &str) -> Result<TileRegistry, ContentError> {
             ("opens_to names", tile.opens_to.as_ref()),
             ("closes_to names", tile.closes_to.as_ref()),
             ("burn leaves", tile.burn.as_ref().and_then(|b| b.leaves.as_ref())),
+            ("trample names", tile.trample.as_ref()),
+            ("becomes names", tile.becomes.as_ref().map(|b| &b.to)),
         ];
         for (what, other) in named {
             if let Some(other) = other.filter(|o| tiles.id(o).is_none()) {
@@ -132,6 +138,26 @@ mod tests {
         let half = load(r#"[(tile: "rock", glyph: '#')]"#);
         assert!(matches!(&half, Err(ContentError::Parse(e)) if e.contains("rock: a look needs a glyph and an fg")), "half a look: {half:?}");
         assert!(matches!(load("not ron"), Err(ContentError::Parse(_))));
+    }
+
+    /// A change by trampling or by chance names its tile like a door or a
+    /// fire does, and one naming a tile the file lacks is refused by name.
+    #[test]
+    fn a_tiles_file_naming_a_change_into_a_tile_it_does_not_define_is_refused_by_name() {
+        let text = r#"[
+            (tile: "tall", surface: true, opaque: true, trample: "flat", glyph: '"', fg: (0.3, 0.6, 0.2)),
+            (tile: "flat", surface: true, walkable: true, becomes: (chance: 100, to: "tall"), glyph: ',', fg: (0.3, 0.6, 0.2)),
+            (tile: "reed", surface: true, trample: "bent", glyph: '|', fg: (0.3, 0.6, 0.2)),
+            (tile: "sprig", surface: true, walkable: true, becomes: (chance: 100, to: "bush"), glyph: '.', fg: (0.3, 0.6, 0.2)),
+        ]"#;
+        let Err(ContentError::Invalid(errors)) = load(text) else { panic!("a broken file was taken") };
+        assert_eq!(
+            errors,
+            vec!["reed: trample names \"bent\", which the file does not define", "sprig: becomes names \"bush\", which the file does not define"]
+        );
+        let tiles = load(&text.replace("\"bent\"", "\"flat\"").replace("\"bush\"", "\"tall\"")).unwrap();
+        assert_eq!(tiles.get(tiles.expect("reed")).trample.as_deref(), Some("flat"));
+        assert_eq!(tiles.get(tiles.expect("flat")).becomes, Some(atglyph_grid::Becomes { chance: 100, to: "tall".into() }));
     }
 
     /// `glyph` is one field of two forms: one character as ever, or a list

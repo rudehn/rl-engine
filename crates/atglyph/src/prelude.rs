@@ -163,6 +163,7 @@ pub mod world {
     pub use atglyph_bevy::remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived};
     pub use atglyph_bevy::seed::LaunchArgs;
     pub use atglyph_bevy::state::{Ending, EngineState, Outcome, Restart, RunOver};
+    pub use atglyph_bevy::tile_change::TileChangePlugin;
     pub use atglyph_bevy::turn::{
         Acting, Action, ActionDone, ActionRefused, Occupancy, Pace, PaceBounds, Passes, Resolution, Speeds, Step, Stepped, TurnEnd, TurnRules, Turns,
     };
@@ -180,7 +181,7 @@ pub mod world {
     pub use atglyph_grid::surface::{SurfaceLayer, TileStack};
     pub use atglyph_grid::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use atglyph_grid::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
-    pub use atglyph_grid::tile::{Burn, DEFAULT_RANK, Footing, Kindling, TileId};
+    pub use atglyph_grid::tile::{Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, Footing, Kindling, TileId};
     pub use atglyph_grid::{LightBand, fov};
     pub use atglyph_rules::content::{BandedEntry, BandedTable, ContentError, Named, load_spawns};
     pub use atglyph_rules::events::{

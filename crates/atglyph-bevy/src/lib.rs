@@ -29,7 +29,8 @@
 //!   on a map besides its actors and items, and what an actor does there
 //!   across many turns.
 //! - [`fields`], [`fire`] and [`gas`]: what spreads over the map, stepped
-//!   by the rules in `atglyph-rules`.
+//!   by the rules in `atglyph-rules`; and [`tile_change`], the tiles that
+//!   change under a body or by chance.
 //! - [`combat`], [`accuracy`], [`shields`], [`bump`], [`status`],
 //!   [`ability`], [`effects`], [`throwing`] and [`ammo`]: fighting, from a
 //!   blow, or the shield that turns it aside, to an ability's effects
@@ -95,6 +96,7 @@ pub mod stealth;
 #[doc(hidden)]
 pub mod testing;
 pub mod throwing;
+pub mod tile_change;
 pub mod title;
 pub mod trade;
 pub mod turn;
@@ -172,6 +174,7 @@ pub use state::{Ending, EngineState, Outcome, Restart, RunOver, world_is_shown};
 pub use status::{ActiveStatuses, ApplyStatus, RemoveStatus, SideWas, SleeperSight, StatBlock, StatusEvent};
 pub use stealth::{Aware, Deed, Hides, LastDeed, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
 pub use throwing::{Flight, Launched, Launcher, Throw, ThrowAs, ThrowRules, Throwable, ThrowingPlugin, Throws, flight};
+pub use tile_change::TileChangePlugin;
 pub use title::{AbandonRun, ContinueRun, HoldStart, LeaveRun, SavedRun, begin_afresh, begin_run};
 pub use trade::{Buy, Currency, Deal, Parties, Sell, TRADE, TradePlugin, TradeRefusal, TradeRefused, Traded, Trader, Trading, Ware, Worth, pay};
 pub use turn::{
@@ -258,6 +261,7 @@ pub mod prelude {
 
     pub use crate::stealth::{Aware, Deed, Hides, LastDeed, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
     pub use crate::throwing::{Launched, Launcher, Throw, ThrowAs, Throwable, ThrowingPlugin, Throws};
+    pub use crate::tile_change::TileChangePlugin;
     pub use crate::title::{AbandonRun, ContinueRun, HoldStart, LeaveRun, SavedRun, begin_run};
     pub use crate::trade::{Buy, Currency, Deal, Parties, Sell, TRADE, TradePlugin, TradeRefusal, TradeRefused, Traded, Trader, Trading, Ware, Worth};
 

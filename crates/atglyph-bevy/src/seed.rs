@@ -147,10 +147,11 @@ pub(crate) const GAS_SWIRL: SeedDomain = SeedDomain::engine(b"gas.swirl");
 pub(crate) const STATUS_TICK: SeedDomain = SeedDomain::engine(b"status.tick");
 pub(crate) const FIRE_INFLICT: SeedDomain = SeedDomain::engine(b"fire.inflict");
 pub(crate) const GAS_BREATH: SeedDomain = SeedDomain::engine(b"gas.breath");
+pub(crate) const TILE_CHANGE: SeedDomain = SeedDomain::engine(b"tiles.change");
 pub(crate) const RESTART: SeedDomain = SeedDomain::engine(b"restart");
 
 /// Every domain the engine draws under, by name: its streams, a place's
-/// loot and a piece's contents, the salts fire and gas hash a turn from,
+/// loot and a piece's contents, the salts fire, gas and changing tiles hash a turn from,
 /// the next run's seed on the web, and a place's own seed.
 ///
 /// So a game can check none of its own domains is one of these, in a test
@@ -176,6 +177,7 @@ pub const ENGINE_DOMAINS: &[(&str, SeedDomain)] = &[
     ("atglyph.status.tick", STATUS_TICK),
     ("atglyph.fire.inflict", FIRE_INFLICT),
     ("atglyph.gas.breath", GAS_BREATH),
+    ("atglyph.tiles.change", TILE_CHANGE),
     ("atglyph.restart", RESTART),
     ("atglyph.place", SeedDomain::engine(b"place")),
 ];

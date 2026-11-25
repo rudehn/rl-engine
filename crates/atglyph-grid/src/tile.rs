@@ -19,6 +19,11 @@
 //! written beside the rest: `(tile: "roots", walkable: true, opaque: true,
 //! glyph: '+', fg: (0.55, 0.74, 0.45))`, or `glyph: ['"', '"', ',']` for a
 //! tile drawn in several.
+//!
+//! A tile on the surface may change into another: under a body, its
+//! [`trample`](TileProps::trample), and by chance each whole turn, its
+//! [`becomes`](TileProps::becomes). The tile says what it becomes; when,
+//! and what stands there, is the Bevy layer's to judge.
 
 use std::collections::BTreeMap;
 
@@ -47,6 +52,10 @@ pub const NORMAL_MOVE_COST: u16 = 100;
 
 /// The rank of a tile that does not say: see [`TileProps::rank`].
 pub const DEFAULT_RANK: u8 = 100;
+
+/// What a [`Becomes::chance`] is out of: ten thousand, a whole turn, as
+/// fine as a rare change wants.
+pub const CHANCE_IN: u16 = 10_000;
 
 /// What a body finds underfoot on a tile: ground, or one of the liquids
 /// that take it.
@@ -125,6 +134,13 @@ pub struct TileProps {
     pub closes_to: Option<String>,
     /// How it burns, when it does. Nothing burns unless it says so.
     pub burn: Option<Burn>,
+    /// The tile this becomes, by name, while a body is on it: tall grass
+    /// that a step flattens. Only a tile on the surface, into another.
+    pub trample: Option<String>,
+    /// The tile this becomes by chance each whole turn, when it does:
+    /// flattened grass growing back. Only a tile on the surface, into
+    /// another.
+    pub becomes: Option<Becomes>,
     /// The light every cell of it sheds by itself: lava, a lit window, a
     /// wall lamp. `None`, as most tiles are, sheds nothing.
     pub light: Option<Glow>,
@@ -312,7 +328,8 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 ///
 /// The full option space: `tile` always; `walkable`, `opaque`,
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
-/// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it; `move_cost`, normal; `opens_to`, `closes_to`, `burn` and `light`, none;
+/// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
+/// `trample`, a tile's name, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`.
@@ -346,6 +363,10 @@ struct TileLine {
     closes_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burn: Option<Burn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trample: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    becomes: Option<Becomes>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     light: Option<Glow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,6 +405,8 @@ impl TryFrom<TileLine> for TileProps {
             opens_to: line.opens_to,
             closes_to: line.closes_to,
             burn: line.burn,
+            trample: line.trample,
+            becomes: line.becomes,
             light: line.light,
             look,
         })
@@ -411,6 +434,8 @@ impl From<TileProps> for TileLine {
             opens_to: t.opens_to,
             closes_to: t.closes_to,
             burn: t.burn,
+            trample: t.trample,
+            becomes: t.becomes,
             light: t.light,
             glyph,
             fg,
@@ -491,6 +516,29 @@ pub struct Kindling {
     pub leaves: Option<TileId>,
 }
 
+/// How a tile changes by chance, each whole turn.
+///
+/// Out of [`CHANCE_IN`] rather than a percent, as Brogue's are, because
+/// a change worth having is often rarer than one turn in a hundred: grass
+/// regrowing over a few hundred turns is `chance: 100`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Becomes {
+    /// The chance in 10,000 each whole turn, `1..=10_000`.
+    pub chance: u16,
+    /// The tile it becomes, by name, on the surface as it is.
+    pub to: String,
+}
+
+/// How a tile changes by chance, with the tile it becomes resolved to an
+/// id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Becoming {
+    /// The chance in 10,000 each whole turn.
+    pub chance: u16,
+    /// What it becomes.
+    pub to: TileId,
+}
+
 impl TileProps {
     /// A tile with the given name and every flag off.
     pub fn named(name: impl Into<String>) -> Self {
@@ -509,6 +557,8 @@ impl TileProps {
             opens_to: None,
             closes_to: None,
             burn: None,
+            trample: None,
+            becomes: None,
             light: None,
             look: None,
         }
@@ -586,6 +636,19 @@ impl TileProps {
     /// nothing under it to leave.
     pub fn burns_away(mut self, catch_pct: u8, turns: u8) -> Self {
         self.burn = Some(Burn { catch_pct, turns, leaves: None });
+        self
+    }
+
+    /// Builder: a body on it makes it the tile called `name`.
+    pub fn tramples_to(mut self, name: impl Into<String>) -> Self {
+        self.trample = Some(name.into());
+        self
+    }
+
+    /// Builder: each whole turn, with `chance` in 10,000, it becomes the
+    /// tile called `name`.
+    pub fn becomes(mut self, chance: u16, name: impl Into<String>) -> Self {
+        self.becomes = Some(Becomes { chance, to: name.into() });
         self
     }
 
@@ -765,11 +828,14 @@ impl TileRegistry {
     /// Every way a tile breaks the rules of the two layers, each line
     /// starting with its name: a cell's own tile that burns away to nothing,
     /// with nothing under it to leave; one that burns into a tile of the
-    /// other layer, which could not be laid where it burnt; or a tile on the
-    /// surface that opens or closes, which only a cell's own tile does.
+    /// other layer, which could not be laid where it burnt; a tile on the
+    /// surface that opens or closes, which only a cell's own tile does; and
+    /// a change by trampling or by chance on or into a cell's own tile, into
+    /// the tile itself, or with a chance of none or past [`CHANCE_IN`].
     pub fn layer_problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
         for tile in &self.props {
+            self.change_problems(tile, &mut problems);
             if tile.surface && (tile.opens_to.is_some() || tile.closes_to.is_some()) {
                 problems.push(format!("{}: lies on the surface, where nothing opens or closes", tile.name));
             }
@@ -788,14 +854,36 @@ impl TileRegistry {
         problems
     }
 
+    /// Every way `tile`'s changes break the rules of the surface, onto
+    /// `problems`: each change is a tile on the surface becoming another,
+    /// since a cell's own tile has nothing under it to become and one that
+    /// became itself would change nothing for its cost.
+    fn change_problems(&self, tile: &TileProps, problems: &mut Vec<String>) {
+        let changes = [("tramples to", tile.trample.as_deref()), ("becomes", tile.becomes.as_ref().map(|b| b.to.as_str()))];
+        for (verb, to) in changes {
+            let Some(to) = to else { continue };
+            if !tile.surface {
+                problems.push(format!("{}: {verb} {to:?}, which only a tile on the surface can", tile.name));
+            }
+            if to == tile.name {
+                problems.push(format!("{}: {verb} itself, which changes nothing", tile.name));
+            } else if self.id(to).is_some_and(|id| !self.get(id).surface) {
+                problems.push(format!("{}: {verb} {to:?}, a cell's own tile, which cannot lie on the surface", tile.name));
+            }
+        }
+        if let Some(b) = tile.becomes.as_ref().filter(|b| b.chance == 0 || b.chance > CHANCE_IN) {
+            problems.push(format!("{}: becomes {:?} with a chance of {} in {CHANCE_IN}, where it must be 1 to {CHANCE_IN}", tile.name, b.to, b.chance));
+        }
+    }
+
     /// The flags every algorithm consults, as parallel tables indexed by id.
     ///
     /// Built once per registry and cached by the callers that sit in hot
     /// loops, so a FOV or a flood never chases a `Vec<TileProps>` pointer.
     ///
     /// # Panics
-    /// Panics naming the tile if one opens, closes or burns into a name
-    /// nobody registered, or breaks a rule of [`layer_problems`](Self::layer_problems).
+    /// Panics naming the tile if one opens, closes, burns, tramples or
+    /// becomes into a name nobody registered, or breaks a rule of [`layer_problems`](Self::layer_problems).
     /// Names are resolved here rather than at registration so a door may be
     /// registered before the tile it opens into.
     pub fn tables(&self) -> TileTables {
@@ -828,6 +916,8 @@ impl TileRegistry {
             opens: self.props.iter().map(|p| resolve(p, &p.opens_to, "opens to")).collect(),
             closes: self.props.iter().map(|p| resolve(p, &p.closes_to, "closes to")).collect(),
             burns: self.props.iter().map(kindling).collect(),
+            trample: self.props.iter().map(|p| resolve(p, &p.trample, "tramples to")).collect(),
+            becomes: self.props.iter().map(|p| p.becomes.as_ref().map(|b| Becoming { chance: b.chance, to: named(p, &b.to, "becomes") })).collect(),
             lights: self.props.iter().map(|p| p.light).collect(),
         }
     }
@@ -864,6 +954,10 @@ pub struct TileTables {
     pub closes: Vec<Option<TileId>>,
     /// How each tile burns, if it does.
     pub burns: Vec<Option<Kindling>>,
+    /// What each tile becomes under a body, if it is trampled.
+    pub trample: Vec<Option<TileId>>,
+    /// What each tile becomes by chance, if it changes on its own.
+    pub becomes: Vec<Option<Becoming>>,
     /// The light each tile sheds by itself, if it sheds any.
     pub lights: Vec<Option<Glow>>,
 }
@@ -905,6 +999,50 @@ mod tests {
         r.register(thread).unwrap();
         r.register(TileProps::floor("plain")).unwrap();
         assert_eq!(r.tables().rank, vec![19, DEFAULT_RANK]);
+    }
+
+    #[test]
+    fn a_tiles_line_writes_what_it_tramples_to_and_becomes_and_reads_back_the_same() {
+        let tall = TileProps::named("tall").on_surface().opaque(true).tramples_to("flat");
+        let flat = TileProps::floor("flat").on_surface().becomes(100, "tall");
+        for tile in [&tall, &flat] {
+            assert_eq!(&ron::from_str::<TileProps>(&ron::to_string(tile).unwrap()).unwrap(), tile);
+        }
+        assert_eq!(flat.becomes, Some(Becomes { chance: 100, to: "tall".into() }));
+        let plain = ron::to_string(&TileProps::floor("plain")).unwrap();
+        assert!(!plain.contains("trample") && !plain.contains("becomes"), "a tile that does neither says neither: {plain}");
+        let mut r = TileRegistry::new();
+        let (tall, flat) = (r.register(tall).unwrap(), r.register(flat).unwrap());
+        let tables = r.tables();
+        assert_eq!(tables.trample, vec![Some(flat), None]);
+        assert_eq!(tables.becomes, vec![None, Some(Becoming { chance: 100, to: tall })]);
+    }
+
+    #[test]
+    fn a_change_on_or_into_a_cell_s_own_tile_or_into_itself_is_refused_by_name() {
+        let mut r = TileRegistry::standard();
+        r.register(TileProps::floor("lying").on_surface()).unwrap();
+        r.register(TileProps::floor("rooted").tramples_to("lying")).unwrap();
+        r.register(TileProps::floor("sinking").on_surface().becomes(10, "floor")).unwrap();
+        r.register(TileProps::floor("pressed").on_surface().tramples_to("floor")).unwrap();
+        r.register(TileProps::floor("still").on_surface().becomes(10, "still")).unwrap();
+        let problems = r.layer_problems();
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        for (problem, name) in problems.iter().zip(["rooted:", "sinking:", "pressed:", "still:"]) {
+            assert!(problem.starts_with(name), "{problem}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_no_chance_or_of_more_than_ten_thousand_is_refused_by_name() {
+        let mut r = TileRegistry::new();
+        r.register(TileProps::floor("bare").on_surface()).unwrap();
+        r.register(TileProps::floor("never").on_surface().becomes(0, "bare")).unwrap();
+        r.register(TileProps::floor("always").on_surface().becomes(10_000, "bare")).unwrap();
+        r.register(TileProps::floor("past").on_surface().becomes(10_001, "bare")).unwrap();
+        let problems = r.layer_problems();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].starts_with("never:") && problems[1].starts_with("past:"), "{problems:?}");
     }
 
     #[test]

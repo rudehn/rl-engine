@@ -129,13 +129,21 @@ pub struct WorldMap {
     /// Cells whose surface changed what light they shed, for the lighting
     /// to put right. A set, so a cell changed twice in a pass is lit once.
     surface_lights: BTreeSet<(MapId, Point)>,
+    /// The cells of the current map's window holding each watched tile, in
+    /// either layer, so a rule over every cell of a tile reads those and
+    /// not the whole map: what changes by chance, and whatever else asks
+    /// with [`watch`](Self::watch). Never saved, since the tiles say it
+    /// all: built again on every arrival, window move and load, and kept by
+    /// every edit between. Ordered sets, so the cells come in one order
+    /// every run.
+    watched: BTreeMap<TileId, BTreeSet<Point>>,
 }
 
 impl WorldMap {
     /// An empty map: no place built, and none current.
     pub fn new(tables: TileTables) -> Self {
-        Self {
-            tables,
+        let changing: Vec<TileId> = tables.becomes.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(i, _)| TileId(i as u16)).collect();
+        let mut map = Self {
             generation: 0,
             arrival: 0,
             opacity_epoch: 0,
@@ -144,6 +152,69 @@ impl WorldMap {
             places: BTreeMap::new(),
             veil: (Point::ZERO, BitGrid::new(0, 0)),
             surface_lights: BTreeSet::new(),
+            watched: BTreeMap::new(),
+            tables,
+        };
+        for tile in changing {
+            map.watch(tile);
+        }
+        map
+    }
+
+    /// Indexes the current map's cells of `tile` from now on, as every
+    /// tile that [`becomes`](atglyph_grid::TileProps::becomes) another is
+    /// from the start, for a rule that visits every cell of it each turn.
+    pub(crate) fn watch(&mut self, tile: TileId) {
+        if let std::collections::btree_map::Entry::Vacant(unwatched) = self.watched.entry(tile) {
+            unwatched.insert(BTreeSet::new());
+            self.reindex();
+        }
+    }
+
+    /// The current map's cells holding `tile` in either layer, in order,
+    /// where its window holds them; none for a tile nobody
+    /// [`watch`](Self::watch)es.
+    pub(crate) fn cells_of(&self, tile: TileId) -> impl Iterator<Item = Point> + '_ {
+        self.watched.get(&tile).into_iter().flatten().copied()
+    }
+
+    /// How many tiles are watched and how many cells hold them.
+    #[cfg(test)]
+    pub(crate) fn index_size(&self) -> (usize, usize) {
+        (self.watched.len(), self.watched.values().map(BTreeSet::len).sum())
+    }
+
+    /// Builds the index of watched tiles again over the current window:
+    /// on arriving, on the window moving, on loading. Nothing to do, and
+    /// nothing read, while nothing is watched.
+    fn reindex(&mut self) {
+        if self.watched.is_empty() {
+            return;
+        }
+        for cells in self.watched.values_mut() {
+            cells.clear();
+        }
+        let Some(place) = self.places.get(&self.current) else { return };
+        for p in place.ground.window().cells() {
+            for tile in [place.ground.get(p), place.surface.get(p)].into_iter().flatten() {
+                if let Some(cells) = self.watched.get_mut(&tile) {
+                    cells.insert(p);
+                }
+            }
+        }
+    }
+
+    /// Keeps the index as a cell of the current map's layer changes from
+    /// `was` to `now`.
+    fn reindex_cell(&mut self, p: Point, was: Option<TileId>, now: Option<TileId>) {
+        if was == now {
+            return;
+        }
+        if let Some(cells) = was.and_then(|t| self.watched.get_mut(&t)) {
+            cells.remove(&p);
+        }
+        if let Some(cells) = now.and_then(|t| self.watched.get_mut(&t)) {
+            cells.insert(p);
         }
     }
 
@@ -243,6 +314,9 @@ impl WorldMap {
             lit: false,
         };
         self.places.insert(map, place);
+        if map == self.current {
+            self.reindex();
+        }
     }
 
     /// Every cell of `map` still hiding what it is, in the order its builder
@@ -274,14 +348,19 @@ impl WorldMap {
         let (found, kept): (Vec<Secret>, Vec<Secret>) = std::mem::take(&mut place.secrets).into_iter().partition(|s| s.group == group);
         place.secrets = kept;
         let mut sight_changed = false;
+        let mut laid = Vec::new();
         for secret in &found {
             if place.ground.get(secret.at) != Some(secret.shows) {
                 continue;
             }
             place.ground.set(secret.at, secret.is);
+            laid.push(secret);
             sight_changed |= self.tables.opaque[secret.shows.index()] != self.tables.opaque[secret.is.index()];
         }
         if map == self.current {
+            for secret in laid {
+                self.reindex_cell(secret.at, Some(secret.shows), Some(secret.is));
+            }
             self.opacity_epoch += u64::from(sight_changed);
             self.cost_epoch += 1;
         }
@@ -325,6 +404,7 @@ impl WorldMap {
             self.generation += 1;
             self.arrival += 1;
             self.lift_veil();
+            self.reindex();
         }
         true
     }
@@ -353,6 +433,9 @@ impl WorldMap {
             lit: false,
         };
         self.places.insert(map, place);
+        if map == self.current {
+            self.reindex();
+        }
     }
 
     /// Moves the window of the streamed place `map` to the chunks round
@@ -378,6 +461,7 @@ impl WorldMap {
         if map == self.current {
             self.generation += 1;
             self.lift_veil();
+            self.reindex();
         }
         Ok(loaded.into_iter().map(|Loaded { chunk, first }| ChunkLoaded { map, chunk, bounds: layout.chunk_bounds(chunk), first }).collect())
     }
@@ -493,6 +577,7 @@ impl WorldMap {
         let Some(ground) = place.ground.get(p) else { return false };
         let was = place.surface.set(p, tile);
         self.note_change(TileStack::new(ground, was), TileStack::new(ground, tile));
+        self.reindex_cell(p, was, tile);
         let glow = |t: Option<TileId>| t.and_then(|t| self.tables.lights[t.index()]);
         if glow(was) != glow(tile) {
             self.surface_lights.insert((current, p));
@@ -558,6 +643,7 @@ impl WorldMap {
         let Some(was) = place.ground.set(p, id) else { return false };
         let lying = place.surface.get(p);
         self.note_change(TileStack::new(was, lying), TileStack::new(id, lying));
+        self.reindex_cell(p, Some(was), Some(id));
         true
     }
 
@@ -722,6 +808,7 @@ impl WorldMap {
         self.switch_to(save.current);
         self.generation += 1;
         self.arrival += 1;
+        self.reindex();
     }
 }
 
@@ -1042,6 +1129,53 @@ mod tests {
         let start = map.opacity_epoch();
         map.set_tile(at, tiles.expect("wall"));
         assert_eq!(map.opacity_epoch(), start);
+    }
+
+    /// The index of a watched tile follows every edit of either layer, is
+    /// the current map's alone, and is found again on arriving back and on
+    /// loading, never having been saved.
+    #[test]
+    fn the_cells_of_a_watched_tile_follow_every_edit_and_are_found_again_on_arrival_and_through_a_save() {
+        let mut tiles = TileRegistry::standard();
+        let sprig = tiles.register(atglyph_grid::TileProps::floor("sprig").on_surface().becomes(5, "stain")).unwrap();
+        tiles.register(atglyph_grid::TileProps::floor("stain").on_surface()).unwrap();
+        let (door, floor) = (tiles.expect("door_closed"), tiles.expect("floor"));
+        let (a, b, c) = (Point::new(1, 1), Point::new(2, 1), Point::new(3, 2));
+        let mut map = floor_with(&tiles, &[(a, sprig)]);
+        let cells = |map: &WorldMap, tile| map.cells_of(tile).collect::<Vec<_>>();
+        assert_eq!(cells(&map, sprig), [a], "a tile that changes is watched from the start");
+        assert_eq!(cells(&map, door), [], "and one nobody watches is never indexed");
+        map.watch(door);
+        map.set_tile(c, door);
+        map.set_surface(b, Some(sprig));
+        map.set_surface(a, None);
+        assert_eq!((cells(&map, sprig), cells(&map, door)), (vec![b], vec![c]), "in either layer, as it is laid and taken up");
+
+        map.install_place(MapId(2), bare_place(floor));
+        map.switch_to(MapId(2));
+        assert_eq!(cells(&map, sprig), [], "another map's cells are not the current map's");
+        map.switch_to(MapId(1));
+        assert_eq!(cells(&map, sprig), [b], "and arriving back finds them again");
+
+        let mut back = WorldMap::new(tiles.tables());
+        back.import(ron::from_str(&ron::to_string(&map.export()).unwrap()).unwrap());
+        assert_eq!(cells(&back, sprig), [b], "as loading does");
+    }
+
+    /// A small place of `floor` with nothing on it, for a test that wants
+    /// a second one.
+    fn bare_place(floor: TileId) -> PlaceBuild {
+        PlaceBuild {
+            surface: Default::default(),
+            terrain: Terrain::filled(4, 4, floor),
+            entry: Point::new(1, 1),
+            exit: None,
+            spots: Vec::new(),
+            locks: Vec::new(),
+            secrets: Vec::new(),
+            ambient: atglyph_grid::Light::DARK,
+            peaceful: false,
+        }
     }
 
     #[test]

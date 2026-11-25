@@ -57,6 +57,7 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
         crate::records::RecordsPlugin,
         crate::remains::RemainsPlugin,
         crate::trade::TradePlugin,
+        crate::tile_change::TileChangePlugin,
     ))
     .add_engine_effects();
     app
