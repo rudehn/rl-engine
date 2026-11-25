@@ -75,6 +75,10 @@
 //! corners, in the center, in rows or scattered at a density, in the area
 //! a `DressAt` names and in every room nothing took, by its district,
 //! never beside an opening and never cutting an area in two.
+//! [`Patches`] lays clusters of a tile, as many as a [`DepthCurve`] gives
+//! a depth, where a [`PatchOn`] form lets one lie, clear of what a
+//! [`KeepOff`] names and inside a mask, on any [`PatchGround`], the map
+//! being built or a live one, and publishes each as a [`Patch`].
 //!
 //! The values a content file writes, a [`Rotation`](prefab::Rotation), a
 //! [`Mirror`](prefab::Mirror), a [`Placement`](prefab::Placement), a
@@ -132,7 +136,7 @@ pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
 pub use lakes::{Bridge, Bridges, Lake, Lakes};
 pub use liquids::{LiquidKind, Liquids, Veins};
 pub use loops::OpenLoops;
-pub use patches::{DepthCurve, Patches};
+pub use patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
 pub use pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
 pub use ruins::{Ruin, RuinPlacing, RuinSize, RuinTiles, Ruins};
@@ -155,7 +159,7 @@ pub mod prelude {
     pub use crate::liquids::{LiquidKind, Liquids, Veins};
     pub use crate::loops::OpenLoops;
     pub use crate::passes;
-    pub use crate::patches::{DepthCurve, Patches};
+    pub use crate::patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
     pub use crate::place::{Ladder, MapId, PlaceBuild, PlaceRules, StairLook, Streamed};
     pub use crate::pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
     pub use crate::prefab::{Orient, Placement, Prefab, PrefabShape, StampEachRoom, StampOneOf, StampPrefab, Stamped};

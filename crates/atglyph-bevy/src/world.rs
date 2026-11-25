@@ -9,11 +9,15 @@
 //! [`Streamed`] one, which [`stream`](WorldMap::stream) moves as the player
 //! does. A tile outside the window is not there to read, as a tile off the
 //! map is not.
+//!
+//! The current map is also ground a patch grows on in play
+//! ([`PatchGround`]), as a floor's patches grow in generation.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use atglyph_core::{Grid2D, GridRect, Point};
 use atglyph_grid::{BitGrid, CostSource, Footing, OpacitySource, SurfaceLayer, Terrain, TileId, TileStack, TileTables};
+use atglyph_mapgen::PatchGround;
 use bevy::prelude::*;
 
 use crate::ground::{Chunked, Ground, Loaded};
@@ -812,6 +816,36 @@ impl WorldMap {
     }
 }
 
+/// The current map as ground a patch grows on in play, its window the
+/// cells it may take, so [`Patches::grow`](atglyph_mapgen::Patches::grow)
+/// lays in play what it lays in generation.
+///
+/// It lays through [`set_surface`](WorldMap::set_surface) and
+/// [`set_tile`](WorldMap::set_tile), so sight, paths, light and the
+/// watched cells follow as for any other edit; a surface tile is laid
+/// whatever its rank, as generation lays it.
+impl PatchGround for WorldMap {
+    fn bounds(&self) -> GridRect {
+        self.window_tiles()
+    }
+
+    fn ground(&self, p: Point) -> Option<TileId> {
+        self.tile(p)
+    }
+
+    fn lying(&self, p: Point) -> Option<TileId> {
+        self.surface(p)
+    }
+
+    fn lay(&mut self, p: Point, tile: TileId) {
+        if self.tables.surface[tile.index()] {
+            self.set_surface(p, Some(tile));
+        } else {
+            self.set_tile(p, tile);
+        }
+    }
+}
+
 /// A place as saved.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PlaceSave {
@@ -1096,6 +1130,63 @@ mod tests {
         assert!(map.lay_surface(on_cinders, stain), "an equal rank gives way");
         assert!(map.lay_surface(bare, stain), "and older of the same");
         assert!(!map.lay_surface(Point::new(400, 400), stain), "nothing off the map");
+    }
+
+    /// A patch grown in play is the one generation grows, draw for draw,
+    /// and what it lays is laid as any edit is.
+    #[test]
+    fn a_patch_grown_on_a_live_map_lays_the_cells_it_lays_in_generation() {
+        use atglyph_mapgen::BaseContext;
+        use atglyph_mapgen::patches::{KeepOff, PatchOn, Patches};
+        use rand::SeedableRng;
+        use rand::rngs::StdRng;
+
+        let mut tiles = TileRegistry::standard();
+        let moss = tiles.register(atglyph_grid::TileProps::floor("moss")).unwrap();
+        let ash = tiles.register(atglyph_grid::TileProps::floor("ash").on_surface()).unwrap();
+        let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
+        let bounds = GridRect::new(0, 0, 24, 16);
+        let terrain = Terrain::from_fn(24, 16, |p| if bounds.is_border(p) || (p.x == 12 && p.y < 10) { wall } else { floor });
+        let keep = KeepOff { ways: vec![Point::new(1, 1), Point::new(22, 14)], shores: Vec::new(), fixed: vec![Point::new(12, 12)] };
+        let mut mask = BitGrid::new(24, 16);
+        for p in GridRect::new(0, 0, 18, 16).cells() {
+            mask.insert(p);
+        }
+        let growths = [
+            Patches::new("moss", moss, 6, (5, 20)).clear(2),
+            Patches::new("ash", ash, 6, (5, 20)).on(PatchOn::Corners).within(mask),
+            Patches::new("more ash", ash, 3, (5, 20)).on(PatchOn::Beside(ash)),
+        ];
+        let tables = tiles.tables();
+        let mut generating = BaseContext::new(terrain.clone(), tiles.clone());
+        let mut map = WorldMap::new(tables.clone());
+        let build = PlaceBuild {
+            surface: SurfaceLayer::default(),
+            terrain,
+            entry: Point::new(1, 1),
+            exit: None,
+            spots: Vec::new(),
+            locks: Vec::new(),
+            secrets: Vec::new(),
+            ambient: atglyph_grid::Light::DARK,
+            peaceful: false,
+        };
+        map.install_place(MapId(1), build);
+        map.switch_to(MapId(1));
+        map.watch(ash);
+        let (mut drawn, mut played) = (StdRng::seed_from_u64(9), StdRng::seed_from_u64(9));
+        let mut ashen = BTreeSet::new();
+        for growth in &growths {
+            let patches = growth.grow(&mut generating, &tables, &keep, &mut drawn);
+            assert!(!patches.is_empty(), "{} grew", growth.name);
+            assert_eq!(growth.grow(&mut map, &tables, &keep, &mut played), patches, "{} grew the same in play", growth.name);
+            ashen.extend(patches.iter().filter(|p| p.tile == ash).flat_map(|p| p.cells.iter().copied()));
+        }
+        assert_eq!(map.bounds(), bounds);
+        for p in bounds.cells() {
+            assert_eq!((map.tile(p), map.surface(p)), (generating.terrain().get(p), generating.surface().get(p)), "{p:?} is as generation left it");
+        }
+        assert_eq!(map.cells_of(ash).collect::<BTreeSet<_>>(), ashen, "and every cell laid is indexed as an edit's is");
     }
 
     /// Whatever would change a cached flood or sight moves its epoch, and

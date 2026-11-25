@@ -202,6 +202,7 @@ pub mod mapgen {
     pub use atglyph_mapgen::dress::{DistrictDressings, Dress, Dressed, Dressing};
     pub use atglyph_mapgen::loops::OpenLoops;
     pub use atglyph_mapgen::passes;
+    pub use atglyph_mapgen::patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
     pub use atglyph_mapgen::pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
     pub use atglyph_mapgen::prefab::{Orient, Placement, Prefab, PrefabShape, StampEachRoom, StampOneOf, StampPrefab, Stamped};
     pub use atglyph_mapgen::secrets::{HideOpenings, SecretCell};
