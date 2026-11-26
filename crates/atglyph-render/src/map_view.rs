@@ -17,10 +17,11 @@
 //! touch them, so a cell remembered is as bright as it was seen.
 //!
 //! A tile in sight with a [`warning`](atglyph_grid::TileProps::warning)
-//! look is drawn in it, under light as any tile is, for each turn the
-//! [`TileCycles`] say its cycle warns at that cell: the uppermost tile's,
-//! what lies on the surface if anything does. The turn asked about is the
-//! next, the one about to be spent, and the look is chosen as the cell is
+//! look is drawn in it, under light as any tile is, from the turns the
+//! [`TileCycles`] say its cycle warns at that cell through its on phase:
+//! the uppermost tile's, what lies on the surface if anything does. The
+//! turn asked about is the next, the one about to be spent, so the screen
+//! before an on phase always warns, and the look is chosen as the cell is
 //! drawn, so it keeps nothing. A remembered tile is drawn in its own look,
 //! since memory holds what a tile is rather than the turn it was seen on.
 //!
@@ -114,7 +115,7 @@ fn brighter(cell: Cell, by: f32) -> Cell {
 /// [`TileGlyphs::at`] picks for its world position, seen or remembered
 /// alike; a look [`set`](Self::set) by hand is drawn in its cell's one glyph.
 /// A tile's [`warning`](atglyph_grid::TileProps::warning) look is kept
-/// beside its own, for the turns a cycle it runs on warns.
+/// beside its own, for the turns a cycle it runs on warns or is on.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct TileAppearance {
     looks: Vec<Option<Look>>,
@@ -747,12 +748,14 @@ pub(crate) struct Rhythm<'w> {
 }
 
 impl Rhythm<'_> {
-    /// Whether `tile`, at the cell `p` of `map`, warns for the turn about
-    /// to be spent: the next whole turn, the one a cycle steps next, so
-    /// the warning drawn is of what that turn will do.
+    /// Whether `tile`, at the cell `p` of `map`, is drawn in its warning
+    /// look: when the turn about to be spent, the next whole turn, finds
+    /// its cycle warning or on. The look holds from the warning turns
+    /// through the on phase, so the screen before an on phase always
+    /// warns, and only an off turn is plain.
     fn warns(&self, map: MapId, p: Point, tile: TileId) -> bool {
         let (Some(cycles), Some(seed), Some(clock)) = (&self.cycles, &self.seed, &self.clock) else { return false };
-        cycles.state_at(seed, map, p, tile, u64::from(clock.turn_number()) + 1) == Some(CycleState::Warning)
+        matches!(cycles.state_at(seed, map, p, tile, u64::from(clock.turn_number()) + 1), Some(CycleState::Warning | CycleState::On))
     }
 }
 
@@ -1358,21 +1361,27 @@ mod tests {
         w.resource::<TileCycles>().state_at(w.resource::<Seed>(), MapId::ZERO, at, vent, next).expect("the vent runs on a cycle")
     }
 
-    /// The rhythm is read off the map: for the two turns before each
-    /// burst, and only then, the vent is drawn in its warning look.
+    /// The rhythm is read off the map: from the warning turns before each
+    /// burst through the burst, the vent is drawn in its warning look, and
+    /// plain only when the turn about to be spent finds it off.
     #[test]
-    fn a_vent_is_drawn_in_its_warning_look_for_the_turns_before_each_burst_and_not_otherwise() {
+    fn a_vent_is_drawn_in_its_warning_look_from_its_warning_turns_through_its_burst_and_plain_only_when_off() {
         use atglyph_rules::cycle::CycleState;
         let (mut app, player, at, vent) = venting();
         assert!(sees(&mut app, at));
         let mut warned = 0;
+        let mut before = CycleState::Off;
         for turn in 0..15 {
             let state = wait_a_turn(&mut app, player, at, vent);
             let drawn = drawn_at(&app, at).glyph;
-            assert_eq!(drawn, if state == CycleState::Warning { 'o' } else { '^' }, "turn {turn}, {state:?}");
-            warned += usize::from(state == CycleState::Warning);
+            assert_eq!(drawn, if state == CycleState::Off { '^' } else { 'o' }, "turn {turn}, {state:?}");
+            if before == CycleState::Warning && state == CycleState::On {
+                assert_eq!(drawn, 'o', "the screen before a burst warns: turn {turn}");
+            }
+            warned += usize::from(state != CycleState::Off);
+            before = state;
         }
-        assert_eq!(warned, 6, "two turns in every five warn");
+        assert_eq!(warned, 9, "three turns in every five warn or burst");
     }
 
     /// Memory holds what a tile is, not the moment it was seen in: a vent

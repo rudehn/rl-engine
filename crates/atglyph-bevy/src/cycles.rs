@@ -12,7 +12,8 @@
 //! [`GasPlugin`](crate::gas::GasPlugin) gives each tile that vents a gas on
 //! a cycle its cycle here when play begins, and moves the cursors as it
 //! steps the turns; a reader asks [`TileCycles::state_at`], as a map that
-//! draws a tile's warning does.
+//! draws a tile's warning look, from its warning turns through its on
+//! phase, does.
 
 use std::collections::BTreeMap;
 

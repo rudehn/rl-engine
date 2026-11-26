@@ -13,8 +13,8 @@
 //! character, so it is its own picture where the sheet names one.
 //!
 //! A tile's [`warning`](atglyph_grid::TileProps::warning) look goes into
-//! a table of its own beside the first, drawn while a cycle the tile runs
-//! on warns.
+//! a table of its own beside the first, drawn from the turns a cycle the tile
+//! runs on warns through its on phase.
 //!
 //! Every tile must have a look: a tile with none would be drawn as a
 //! magenta question mark, so the table is refused at startup, naming every

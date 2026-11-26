@@ -19,7 +19,7 @@
 //! written beside the rest: `(tile: "roots", walkable: true, opaque: true,
 //! glyph: '+', fg: (0.55, 0.74, 0.45))`, or `glyph: ['"', '"', ',']` for a
 //! tile drawn in several. A tile may have a second look, its
-//! [`warning`](TileProps::warning), shown while a rhythm it runs on warns.
+//! [`warning`](TileProps::warning), shown from the turns a rhythm it runs on warns through its on phase.
 //!
 //! A tile on the surface may change into another: under a body, its
 //! [`trample`](TileProps::trample), and by chance each whole turn, its
@@ -150,8 +150,9 @@ pub struct TileProps {
     /// names every tile left without one.
     pub look: Option<TileLook>,
     /// How it looks while it warns of what it is about to do: a vent
-    /// brighter before it bursts. When it warns is a rhythm's to say, a
-    /// cycle the tile runs on; the tile says only how it looks then.
+    /// brighter before it bursts, and through the burst. When it warns is
+    /// a rhythm's to say, a cycle the tile runs on, from its warning turns
+    /// through its on phase; the tile says only how it looks then.
     /// `None`, as most tiles are, never warns. Only beside a `look`.
     pub warning: Option<TileLook>,
 }
