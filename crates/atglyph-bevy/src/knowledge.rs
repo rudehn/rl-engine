@@ -1,4 +1,4 @@
-//! What the player has seen.
+//! What the player has seen, and what is known of a place before it is seen.
 
 use std::collections::BTreeMap;
 
@@ -47,8 +47,19 @@ impl TileSet {
         self.0.values().map(|g| g.count()).sum()
     }
 
+    /// Takes `p` out, and the bucket it was in with it once that holds
+    /// nothing more, so a set emptied tile by tile saves as empty.
+    pub fn remove(&mut self, p: Point) {
+        let (bucket, local) = Self::split(p);
+        if let Some(grid) = self.0.get_mut(&bucket) {
+            grid.set(local, false);
+            if grid.is_clear() {
+                self.0.remove(&bucket);
+            }
+        }
+    }
+
     /// Whether the set holds nothing.
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.values().all(|g| g.is_clear())
     }
@@ -96,6 +107,9 @@ struct Seen {
     /// Tiles known without being seen whose still things the next look
     /// takes in. Not saved: that look is the frame they were learned in.
     learned: TileSet,
+    /// Explored tiles known without having been seen, until the first
+    /// sight of each; every one is in `explored` too.
+    revealed: TileSet,
 }
 
 /// Explored tiles and the still things last seen on them.
@@ -130,9 +144,35 @@ impl Knowledge {
         self.here.explored.contains(p)
     }
 
-    /// Records that `p` has been seen on the current map.
+    /// Records that `p` has been seen on the current map, so it is no
+    /// longer only [revealed](Self::reveal).
     pub fn mark(&mut self, p: Point) {
         self.here.explored.insert(p);
+        self.here.revealed.remove(p);
+    }
+
+    /// Records that `p` of the current map is known before it is seen, as
+    /// a map read or a sense shows it: explored at once, and
+    /// [revealed](Self::is_revealed) until it is first seen, so the map
+    /// may draw it apart from a tile once seen.
+    ///
+    /// A tile already seen is left as it is, since what was seen is not
+    /// made unseen by being shown again. Unlike [`learn`](Self::learn) it
+    /// remembers nothing that stands on it; what the player is to know
+    /// stands there is the game's to put through
+    /// [`see_still`](Self::see_still).
+    pub fn reveal(&mut self, p: Point) {
+        if !self.here.explored.contains(p) {
+            self.here.explored.insert(p);
+            self.here.revealed.insert(p);
+        }
+    }
+
+    /// Whether the tile `p` of the current map is known but has not been
+    /// seen since it was [revealed](Self::reveal). A revealed tile is
+    /// explored too.
+    pub fn is_revealed(&self, p: Point) -> bool {
+        self.here.revealed.contains(p)
     }
 
     /// Records that `p` of the current map is known without being seen, as
@@ -185,6 +225,7 @@ impl Knowledge {
             current: self.current,
             explored: maps.iter().map(|(m, s)| (*m, s.explored.export())).collect(),
             recalled: maps.iter().filter(|(_, s)| !s.things.is_empty()).map(|(m, s)| (*m, s.things.iter().map(|(p, r)| (*p, *r)).collect())).collect(),
+            revealed: maps.iter().filter(|(_, s)| !s.revealed.is_empty()).map(|(m, s)| (*m, s.revealed.export())).collect(),
         }
     }
 
@@ -196,6 +237,9 @@ impl Knowledge {
         }
         for (m, things) in save.recalled {
             self.stash.entry(m).or_default().things = things.into_iter().collect();
+        }
+        for (m, r) in save.revealed {
+            self.stash.entry(m).or_default().revealed = TileSet::import(r);
         }
         self.here = self.stash.remove(&save.current).unwrap_or_default();
         self.current = save.current;
@@ -214,6 +258,11 @@ pub struct KnowledgeSave {
     /// as though none had been seen yet.
     #[serde(default)]
     pub recalled: Vec<(MapId, Vec<(Point, Recalled)>)>,
+    /// Revealed tiles not yet seen per map, in buckets, each map with none
+    /// left out. Empty in a save written before tiles could be revealed,
+    /// which a run continues as though none had been.
+    #[serde(default)]
+    pub revealed: Vec<(MapId, Vec<(Point, BitGrid)>)>,
 }
 
 #[cfg(test)]
@@ -262,6 +311,69 @@ mod tests {
         assert!(!back.is_explored(Point::new(3, 3)));
         back.switch(MapId::ZERO);
         assert!(back.is_explored(Point::new(3, 3)));
+    }
+
+    /// A tile revealed is known before it is seen: explored at once, and
+    /// revealed until the first sight of it makes it a tile like any other.
+    #[test]
+    fn a_revealed_tile_is_explored_and_revealed_until_it_is_marked_seen() {
+        let mut k = Knowledge::default();
+        let (p, beside) = (Point::new(BUCKET + 4, -2), Point::new(BUCKET + 5, -2));
+        k.reveal(p);
+        assert!(k.is_explored(p) && k.is_revealed(p), "known, not yet seen");
+        assert!(!k.is_explored(beside) && !k.is_revealed(beside), "and nothing more than was revealed");
+        k.mark(p);
+        assert!(k.is_explored(p), "seen, and still explored");
+        assert!(!k.is_revealed(p), "and no longer only revealed");
+        k.mark(beside);
+        assert!(!k.is_revealed(beside), "a tile seen without being revealed was never revealed");
+    }
+
+    /// What has been seen is not made unseen by being revealed after.
+    #[test]
+    fn a_tile_already_seen_is_not_revealed_by_a_reveal() {
+        let mut k = Knowledge::default();
+        let p = Point::new(2, 2);
+        k.mark(p);
+        k.reveal(p);
+        assert!(k.is_explored(p) && !k.is_revealed(p));
+    }
+
+    /// Revealed tiles are per map, as explored ones are, and a save keeps
+    /// every map's.
+    #[test]
+    fn revealed_tiles_survive_export_and_import_per_map() {
+        let mut k = Knowledge::default();
+        let (a, b) = (Point::new(3, 3), Point::new(-7, BUCKET * 2));
+        k.reveal(a);
+        k.switch(MapId(2));
+        assert!(!k.is_revealed(a), "another map has nothing revealed there");
+        k.reveal(b);
+
+        let mut back = Knowledge::default();
+        back.import(k.export());
+        assert_eq!(back.current(), MapId(2));
+        assert!(back.is_revealed(b) && back.is_explored(b));
+        assert!(!back.is_revealed(a));
+        back.switch(MapId::ZERO);
+        assert!(back.is_revealed(a) && back.is_explored(a), "every map's revealed tiles are saved");
+        assert!(!back.is_revealed(b));
+    }
+
+    /// A save written before tiles could be revealed has no field for them,
+    /// and loads as though none had been.
+    #[test]
+    fn a_save_without_revealed_tiles_loads() {
+        let mut k = Knowledge::default();
+        k.mark(Point::new(3, 3));
+        let text = ron::to_string(&k.export()).unwrap();
+        assert!(text.contains(",revealed:[]"), "the save as written now names the field: {text}");
+        let older = text.replace(",revealed:[]", "");
+        let save: KnowledgeSave = ron::from_str(&older).expect("an older save still reads");
+        let mut back = Knowledge::default();
+        back.import(save);
+        assert!(back.is_explored(Point::new(3, 3)));
+        assert!(!back.is_revealed(Point::new(3, 3)));
     }
 
     fn look(glyph: char) -> Recalled {

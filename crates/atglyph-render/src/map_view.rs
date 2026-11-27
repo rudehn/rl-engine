@@ -1,20 +1,22 @@
 //! The map, drawn from the player's point of view.
 //!
-//! Visible tiles are drawn lit, remembered tiles in the colours of
-//! memory, unknown tiles blank. A remembered tile shows the still thing
-//! last seen on it, an item, a prop or a way through, faded with it; a
-//! creature is never remembered, since where one stood says nothing of
-//! where it is. What a tile looks like is the game's
-//! business: it fills a [`TileAppearance`] table keyed by [`TileId`], with
-//! a glyph or several each cell picks among by its world position, both
-//! colours, and how the tile varies from cell to cell; the
-//! standard tiles it leaves out are drawn in the engine's plain look. With
-//! lighting turned on, a visible tile's glyph and background and whatever
-//! stands on it are coloured by the light that lands there; see
-//! [`shade`](crate::shade) for how. A game may draw a place brighter or
-//! darker cell by cell with a [`CellBrightness`], high ground brighter
-//! than low, say, which scales a tile's colours before light and memory
-//! touch them, so a cell remembered is as bright as it was seen.
+//! Visible tiles are drawn lit, remembered tiles in the colours of memory,
+//! unknown tiles blank. A tile [revealed](atglyph_bevy::Knowledge::reveal)
+//! and not yet seen is drawn in a memory of its own,
+//! [`TileAppearance::revealed`], until it is seen. A remembered tile shows
+//! the still thing last seen on it, an item, a prop or a way through, faded
+//! with it; a creature is never remembered, since where one stood says
+//! nothing of where it is. What a tile looks like is the game's business:
+//! it fills a [`TileAppearance`] table keyed by [`TileId`], with a glyph or
+//! several each cell picks among by its world position, both colours, and
+//! how the tile varies from cell to cell; the standard tiles it leaves out
+//! are drawn in the engine's plain look. With lighting turned on, a visible
+//! tile's glyph and background and whatever stands on it are coloured by
+//! the light that lands there; see [`shade`](crate::shade) for how. A game
+//! may draw a place brighter or darker cell by cell with a
+//! [`CellBrightness`], high ground brighter than low, say, which scales a
+//! tile's colours before light and memory touch them, so a cell remembered
+//! is as bright as it was seen.
 //!
 //! Of a cell's ground and what lies on it, the one of stronger
 //! [`rank`](atglyph_grid::TileProps::rank) is drawn, a tie going to what
@@ -122,13 +124,17 @@ fn brighter(cell: Cell, by: f32) -> Cell {
 /// alike; a look [`set`](Self::set) by hand is drawn in its cell's one glyph.
 /// A tile's [`warning`](atglyph_grid::TileProps::warning) look is kept
 /// beside its own, for the turns a cycle it runs on warns or is on.
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone)]
 pub struct TileAppearance {
     looks: Vec<Option<Look>>,
     /// Each tile's warning look, by id, beside `looks`.
     warnings: Vec<Option<Look>>,
     /// How a remembered tile is drawn.
     pub memory: Memory,
+    /// How a tile [revealed](atglyph_bevy::Knowledge::reveal) and not yet
+    /// seen is drawn, and the still thing remembered on it:
+    /// [`Memory::REVEALED`] unless the game sets its own.
+    pub revealed: Memory,
     /// How light, flicker and jitter become colour.
     pub shading: Shading,
 }
@@ -172,10 +178,16 @@ fn missing() -> Look {
     Look::plain(Cell::new('?', Color::srgb(1.0, 0.0, 1.0)), Vary::NONE)
 }
 
+impl Default for TileAppearance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TileAppearance {
     /// An empty table.
     pub fn new() -> Self {
-        Self { looks: Vec::new(), warnings: Vec::new(), memory: Memory::default(), shading: Shading::default() }
+        Self { looks: Vec::new(), warnings: Vec::new(), memory: Memory::default(), revealed: Memory::REVEALED, shading: Shading::default() }
     }
 
     /// Sets the appearance of `id`, the same in every cell.
@@ -245,11 +257,18 @@ impl TileAppearance {
 
     /// `id` as remembered at `p`: the glyph and jitter it was seen with,
     /// then faded.
+    #[cfg(test)]
     pub(crate) fn remembered(&self, id: TileId, p: Point) -> Cell {
+        self.remembered_with(self.memory, id, p)
+    }
+
+    /// `id` as remembered at `p`, faded by `memory`: the glyph and jitter
+    /// it was seen with.
+    fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);
             let still = Vary { shimmer: 0.0, ..look.vary };
-            let fade = |c| self.memory.recall(self.shading.vary(c, still, p, 0.0));
+            let fade = |c| memory.recall(self.shading.vary(c, still, p, 0.0));
             Cell { fg: fade(cell.fg), bg: fade(cell.bg), ..cell }
         })
     }
@@ -284,16 +303,23 @@ impl TileAppearance {
     }
 
     /// `ground` with `top` lying on it, as remembered at `p`.
+    #[cfg(test)]
     pub(crate) fn remembered_stacked(&self, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
-        let under = self.remembered(ground, p);
-        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.remembered(top, p), under))
+        self.remembered_stacked_with(self.memory, ground, top, p)
     }
 
-    /// `ground`, a remembered tile, with `thing` drawn on it in the colours
-    /// of memory, the way the tile's own glyph is.
-    pub(crate) fn recalled(&self, ground: Cell, thing: Recalled) -> Cell {
+    /// `ground` with `top` lying on it, as remembered at `p` and faded by
+    /// `memory`.
+    pub(crate) fn remembered_stacked_with(&self, memory: Memory, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
+        let under = self.remembered_with(memory, ground, p);
+        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.remembered_with(memory, top, p), under))
+    }
+
+    /// `ground`, a remembered tile, with `thing` drawn on it in `memory`,
+    /// the colours its ground was faded by, the way the tile's own glyph is.
+    pub(crate) fn recalled_with(&self, memory: Memory, ground: Cell, thing: Recalled) -> Cell {
         let Rgb { r, g, b } = thing.color;
-        Cell { glyph: thing.glyph, fg: self.memory.recall(Color::srgb_u8(r, g, b)), bg: ground.bg }
+        Cell { glyph: thing.glyph, fg: memory.recall(Color::srgb_u8(r, g, b)), bg: ground.bg }
     }
 
     /// `cell` under `light` at `p` at time `t`: both colours coloured by it.
@@ -817,9 +843,10 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
                 }
             }
             (Some(id), false) if knowledge.is_explored(p) => {
-                let ground = brighter(look.remembered_stacked(id, lying, p), bright);
+                let memory = if knowledge.is_revealed(p) { look.revealed } else { look.memory };
+                let ground = brighter(look.remembered_stacked_with(memory, id, lying, p), bright);
                 match knowledge.recalled(p) {
-                    Some(thing) => look.recalled(ground, thing),
+                    Some(thing) => look.recalled_with(memory, ground, thing),
                     None => ground,
                 }
             }
@@ -1198,6 +1225,34 @@ mod tests {
         assert!(!sees(&mut app, far));
         assert_eq!(drawn_at(&app, far).glyph, '>', "known by heart, and drawn from memory");
         assert!(!app.world().resource::<Knowledge>().is_explored(beside), "and nothing more than was learned");
+    }
+
+    /// A tile revealed is known before it is seen, and drawn in a memory of
+    /// its own, the still thing the game put on it too, so the player tells
+    /// it from a tile once seen; the first sight of it makes it one.
+    #[test]
+    fn a_revealed_tile_out_of_sight_is_drawn_in_the_revealed_memory_and_a_seen_one_in_the_ordinary() {
+        let (mut app, start, player) = open_ground();
+        let (far, bare, seen) = (start.offset(15, 0), start.offset(15, 1), start.offset(3, 0));
+        let grey = Color::srgb(0.5, 0.5, 0.5);
+        let mut knowledge = app.world_mut().resource_mut::<Knowledge>();
+        knowledge.reveal(far);
+        knowledge.reveal(bare);
+        knowledge.see_still(|p| p == far, [(far, Recalled { glyph: '>', color: Rgb::new(242, 217, 77) })]);
+        stand_at(&mut app, player, start.offset(-12, 0));
+        assert!(!sees(&mut app, far) && !sees(&mut app, bare) && !sees(&mut app, seen));
+        let look = app.world().resource::<TileAppearance>().clone();
+        assert_ne!(look.revealed, look.memory, "the two memories are told apart by default");
+        let (drawn_far, drawn_bare, drawn_seen) = (drawn_at(&app, far), drawn_at(&app, bare), drawn_at(&app, seen));
+        assert_eq!((drawn_bare.glyph, drawn_bare.fg), ('.', look.revealed.recall(grey)), "a revealed tile in the revealed memory");
+        assert_eq!((drawn_far.glyph, drawn_far.fg), ('>', look.revealed.recall(Color::srgb_u8(242, 217, 77))), "the thing on it in the revealed memory");
+        assert_eq!(drawn_seen.fg, look.memory.recall(grey), "a tile once seen in the ordinary memory");
+
+        stand_at(&mut app, player, far.offset(-2, 0));
+        assert!(sees(&mut app, far));
+        stand_at(&mut app, player, start.offset(-12, 0));
+        let drawn = drawn_at(&app, far);
+        assert_eq!((drawn.glyph, drawn.fg), ('.', look.memory.recall(grey)), "once seen, it is remembered as any tile is");
     }
 
     #[test]
