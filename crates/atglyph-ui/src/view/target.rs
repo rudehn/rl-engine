@@ -773,8 +773,8 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         view.unknown = reach.unknown.contains(item);
         let span = AimRange { distance: atglyph_core::geometry::chebyshev(from, reaches), effective: throwable.effective, max: throwable.range };
         view.span = (!view.unknown).then_some(span);
-        // Whether a throw is rolled at all, only a thing that strikes being
-        // rolled, and how far it flies without penalty are the thing's, so
+        // Whether a throw is rolled at all, only an aimed one being rolled,
+        // and how far it flies without penalty are the thing's, so
         // one not yet known gives no chance, as its bag row gives no strike.
         let shift = -reach.seems.get(user).map_or(0, |s| s.accuracy);
         view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift));

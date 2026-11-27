@@ -278,6 +278,12 @@ impl Triggers {
         self.on(TriggerKinds::USE).find_map(|t| t.asks.as_ref())
     }
 
+    /// Whether a landing of this carrier acts on whoever its throw struck,
+    /// which makes a throw of it an attack on them even with no strike.
+    pub fn lands_on_struck(&self) -> bool {
+        self.on(TriggerKinds::LAND).any(|t| t.struck)
+    }
+
     /// The triggers on `moment`, in the order they were written.
     pub fn on(&self, moment: TriggerKindId) -> impl Iterator<Item = &Trigger> {
         self.0.iter().filter(move |t| t.on == moment)
