@@ -255,16 +255,9 @@ impl TileAppearance {
         self.with_look(id, |look| self.jittered(look, p, t))
     }
 
-    /// `id` as remembered at `p`: the glyph and jitter it was seen with,
-    /// then faded.
-    #[cfg(test)]
-    pub(crate) fn remembered(&self, id: TileId, p: Point) -> Cell {
-        self.remembered_with(self.memory, id, p)
-    }
-
     /// `id` as remembered at `p`, faded by `memory`: the glyph and jitter
     /// it was seen with.
-    fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
+    pub(crate) fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);
             let still = Vary { shimmer: 0.0, ..look.vary };
@@ -300,12 +293,6 @@ impl TileAppearance {
         let warning = self.warnings.get(top.unwrap_or(ground).index()).and_then(Option::as_ref)?;
         let drawn = self.jittered(warning, p, t);
         Some(if top.is_some() { Self::laid_on(warning.clear, drawn, self.seen(ground, p, t)) } else { drawn })
-    }
-
-    /// `ground` with `top` lying on it, as remembered at `p`.
-    #[cfg(test)]
-    pub(crate) fn remembered_stacked(&self, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
-        self.remembered_stacked_with(self.memory, ground, top, p)
     }
 
     /// `ground` with `top` lying on it, as remembered at `p` and faded by
@@ -1617,7 +1604,7 @@ mod tests {
         look.set_varied(TileId(4), Cell::new('#', Color::WHITE).on(Color::srgb(0.3, 0.3, 0.3)), Vary::new(0.2, 0.0));
         assert_eq!(look.lit(TileId(3)).glyph, '.');
         assert_eq!(look.lit(TileId(1)).glyph, '?');
-        assert!(look.remembered(TileId(3), Point::ZERO).fg.to_linear().red < 0.5);
+        assert!(look.remembered_with(look.memory, TileId(3), Point::ZERO).fg.to_linear().red < 0.5);
         let a = look.seen(TileId(4), Point::new(1, 1), 0.0);
         let b = look.seen(TileId(4), Point::new(2, 1), 0.0);
         assert_ne!(a.bg, b.bg, "each cell its own shade");
@@ -1677,8 +1664,8 @@ mod view_tests {
         let own = look.seen_stacked(flags, Some(rug), p, 0.0);
         assert_eq!((own.glyph, own.bg), ('~', look.seen(rug, p, 0.0).bg));
         assert_eq!(look.seen_stacked(flags, None, p, 0.0), ground);
-        let recalled = look.remembered_stacked(flags, Some(ferns), p);
-        assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered(flags, p).bg));
+        let recalled = look.remembered_stacked_with(look.memory, flags, Some(ferns), p);
+        assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered_with(look.memory, flags, p).bg));
     }
 
     /// A warning look lying on the surface is laid as the tile's own look

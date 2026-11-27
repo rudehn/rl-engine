@@ -72,14 +72,6 @@ impl Default for Memory {
     }
 }
 
-impl Memory {
-    /// The engine's look for a tile [revealed](atglyph_bevy::Knowledge::reveal)
-    /// and not yet seen: as dim and grey as [`Memory::default`], tinted a
-    /// cool green rather than its cool blue, so the two read as memory and
-    /// are still told apart.
-    pub const REVEALED: Self = Self { brightness: 0.4, saturation: 0.3, tint: Color::srgb(0.78, 1.0, 0.82) };
-}
-
 /// How light turns into colour.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Shading {
@@ -191,6 +183,12 @@ impl Shading {
 }
 
 impl Memory {
+    /// The engine's look for a tile [revealed](atglyph_bevy::Knowledge::reveal)
+    /// and not yet seen: as dim and grey as [`Memory::default`], tinted a
+    /// cool green rather than its cool blue, so the two read as memory and
+    /// are still told apart.
+    pub const REVEALED: Self = Self { brightness: 0.4, saturation: 0.3, tint: Color::srgb(0.78, 1.0, 0.82) };
+
     /// `c` as remembered.
     pub fn recall(&self, c: Color) -> Color {
         let l = c.to_linear();

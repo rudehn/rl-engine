@@ -114,7 +114,7 @@ mod tests {
         for &p in &patch {
             let glyph = look.seen(grass, p, 0.0).glyph;
             assert_eq!(look.seen(grass, p, 7.5).glyph, glyph, "{p:?} keeps its glyph as time passes");
-            assert_eq!(look.remembered(grass, p).glyph, glyph, "{p:?} is remembered as it was seen");
+            assert_eq!(look.remembered_with(look.memory, grass, p).glyph, glyph, "{p:?} is remembered as it was seen");
         }
         for glyph in ['"', ','] {
             assert!(patch.iter().any(|&p| look.seen(grass, p, 0.0).glyph == glyph), "{glyph:?} shows somewhere");
