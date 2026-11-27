@@ -189,6 +189,12 @@ impl Memory {
     /// are still told apart.
     pub const REVEALED: Self = Self { brightness: 0.4, saturation: 0.3, tint: Color::srgb(0.78, 1.0, 0.82) };
 
+    /// The engine's look for an actor [sensed](atglyph_bevy::Sensed)
+    /// beyond sight: brighter and more coloured than memory, since it is
+    /// where the actor is now rather than where something was, and tinted
+    /// magenta so it is never taken for a creature seen.
+    pub const SENSED: Self = Self { brightness: 0.75, saturation: 0.5, tint: Color::srgb(1.0, 0.7, 1.0) };
+
     /// `c` as remembered.
     pub fn recall(&self, c: Color) -> Color {
         let l = c.to_linear();

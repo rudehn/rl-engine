@@ -45,6 +45,12 @@ pub struct InspectView {
     pub gas: Option<String>,
     /// The topmost entity under the cursor, if any.
     pub subject: Option<Row>,
+    /// Whether the subject is there only because the player senses it
+    /// beyond sight, [`Sensed`]: then `subject` holds its name, glyph and
+    /// distance alone, and every other field about it stays empty, since
+    /// sensing says that it is there and nothing more. A subject seen is
+    /// never sensed.
+    pub sensed: bool,
     /// How a fight with the subject is likely to go, when both sides can
     /// be read as combatants and a fight could happen: never with an ally,
     /// and never with anyone standing in a peaceful place.
@@ -155,8 +161,9 @@ pub fn inspect_modal(modals: &Modals) -> ModalId {
     modals.get(INSPECT_MODAL).expect("InspectViewPlugin declares the inspect modal")
 }
 
-/// Everything the panel names the thing under the cursor by.
-type Subject = (Entity, &'static Position, &'static Name, &'static Glyph, Option<&'static OnMap>, Has<Concealed>);
+/// Everything the panel names the thing under the cursor by, and whether
+/// it is [`Concealed`] or [`Sensed`].
+type Subject = (Entity, &'static Position, &'static Name, &'static Glyph, Option<&'static OnMap>, Has<Concealed>, Has<Sensed>);
 /// Anything but the player: the cursor describes what you are looking
 /// at, and looking at yourself would forecast a duel with yourself.
 /// What the player is is the vitals panel's question. Never a prop nobody
@@ -234,7 +241,8 @@ pub struct Duelists<'w, 's> {
     focus: Res<'w, Focus>,
     /// What the player sees, the question the map draws by, so the cursor
     /// names nothing the map left out: a thing out of sight, or one
-    /// [`Concealed`] in the dark.
+    /// [`Concealed`] in the dark. And what it senses, which the map draws
+    /// too, so the cursor names a [`Sensed`] actor there and reads no more.
     sight: PlayerSight<'w, 's>,
     fire: Option<Res<'w, Fire>>,
     gases: Option<Res<'w, Gases>>,
@@ -435,6 +443,7 @@ type Fighter = Option<&'static Health>;
 /// ignores the player can still be fought.
 pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists) {
     view.subject = None;
+    view.sensed = false;
     view.duel = None;
     view.odds = None;
     view.seeming = false;
@@ -468,16 +477,29 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
     // What the cursor picked out, when that is here, so Tab onto the second
     // of two things on one tile describes the second. Otherwise the topmost
     // glyph, the one the map drew, so the panel and the map never disagree
-    // about what is being pointed at.
+    // about what is being pointed at. Something sensed only when nothing
+    // there is seen, since the map draws what is seen over it.
     let focused = duelists.focus.get();
     let under = duelists
         .subjects
         .iter()
-        .filter(|(_, pos, _, _, on, concealed)| pos.0 == view.cursor && duelists.sight.shows(pos.0, *on, *concealed))
-        .max_by_key(|(entity, _, _, glyph, _, _)| (Some(*entity) == focused, glyph.layer));
-    let Some((entity, pos, name, glyph, on, _)) = under else { return };
+        .filter(|(_, pos, ..)| pos.0 == cursor)
+        .filter_map(|subject| {
+            let (_, pos, _, _, on, concealed, sensed) = subject;
+            let seen = duelists.sight.shows(pos.0, on, concealed);
+            (seen || duelists.sight.senses(pos.0, on, sensed)).then_some((seen, subject))
+        })
+        .max_by_key(|(seen, (entity, _, _, glyph, ..))| (*seen, Some(*entity) == focused, glyph.layer));
+    let Some((seen, (entity, pos, name, glyph, on, _, _))) = under else { return };
     let count = duelists.stacks.get(entity).map_or(1, |s| s.count);
     let mut row = Row::new(entity, atglyph_core::noun::listed(name.as_str(), count), *glyph).at(geometry::chebyshev(origin.0, pos.0));
+    // Sensed, it is named and placed, and nothing is read that only seeing
+    // it would tell: not its health, its side, its work or its gear.
+    if !seen {
+        view.subject = Some(row);
+        view.sensed = true;
+        return;
+    }
     let theirs = duelists.fighters.get(entity).ok();
     if let Some((health, _)) = theirs {
         row.health = health.map(|h| (h.current, h.max));
@@ -1373,5 +1395,53 @@ mod tests {
         let duel = stage.app.world().resource::<InspectView>().duel.expect("a duel against something that fights");
         assert!(duel.turns_to_fell.is_some(), "the player's blow, once beside it: {duel:?}");
         assert!(duel.turns_to_fall.is_some(), "and its blow, once beside the player: {duel:?}");
+    }
+
+    /// Opens the cursor and puts it on `at`, the way stepping it there
+    /// would, and lets the panel read it.
+    fn look_at(stage: &mut Stage, at: Point) {
+        stage.press(CursorKeys::default().look);
+        stage.app.world_mut().resource_mut::<InspectView>().cursor = at;
+        stage.tick();
+    }
+
+    /// The cursor on an actor sensed beyond sight names it, by its name and
+    /// glyph, and reads nothing the player could only learn by seeing it:
+    /// no health, no forecast, no chance, nothing it wields or wears.
+    #[test]
+    fn the_look_cursor_on_a_sensed_actor_names_it_and_reads_nothing_more() {
+        let mut stage = stage();
+        let far = stage.actor("far one", 'f', 15, 0);
+        stage.app.world_mut().entity_mut(far).insert(Sensed);
+        let kind = stage.kind;
+        let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
+        let sword = stage.app.world_mut().spawn((Item, Name::new("sword"), Wearable(shape.clone()), MeleeAttack::new(kind, DiceRoll::new(1, 8)))).id();
+        let mut worn = atglyph_rules::Equipment::with_slot_count(1);
+        worn.equip(sword, &shape).unwrap();
+        stage.app.world_mut().entity_mut(far).insert(Equipped(worn));
+        stage.tick();
+        let at = stage.at.offset(15, 0);
+        look_at(&mut stage, at);
+        let view = stage.app.world().resource::<InspectView>();
+        let subject = view.subject.as_ref().expect("the sensed one is named");
+        assert_eq!((subject.entity, subject.label.as_str(), subject.glyph.ch), (far, "far one", 'f'), "by its name and glyph");
+        assert!(view.sensed, "and said to be sensed");
+        assert_eq!((subject.health, subject.relation), (None, None), "nothing of how it is or stands");
+        assert!(view.duel.is_none() && view.odds.is_none(), "no forecast and no chance");
+        assert!(view.wields.is_empty() && view.wears.is_empty() && view.shield.is_none(), "nothing it has on");
+    }
+
+    /// Sensed and in sight, an actor is examined as anyone seen is.
+    #[test]
+    fn a_sensed_actor_in_sight_is_examined_as_seen() {
+        let mut stage = stage();
+        let near = stage.actor("near one", 'n', 2, 0);
+        stage.app.world_mut().entity_mut(near).insert(Sensed);
+        stage.tick();
+        stage.press(CursorKeys::default().look);
+        let view = stage.app.world().resource::<InspectView>();
+        assert_eq!(view.subject.as_ref().map(|s| s.entity), Some(near), "the cursor opens on it, as it is in sight");
+        assert!(!view.sensed, "seen, not sensed");
+        assert!(view.duel.is_some() && view.subject.as_ref().is_some_and(|s| s.health.is_some()), "and read in full");
     }
 }

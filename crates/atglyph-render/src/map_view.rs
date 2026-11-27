@@ -41,8 +41,14 @@
 //! blended in and stirred, rather than the fields as they stand. Only on
 //! tiles in sight; memory holds no smoke.
 //!
+//! An actor [`Sensed`] beyond sight is drawn where it stands, over
+//! whatever its cell draws, its glyph in [`TileAppearance::sensed`]: the
+//! player perceives it there without seeing it, so it is drawn by
+//! [`PlayerSight::senses`] and never by the question of sight.
+//!
 //! Who the map drew this frame is kept in [`DrawnActors`], for whatever is
-//! drawn over it after, a cursor, to leave them showing.
+//! drawn over it after, a cursor, to leave them showing. Someone only
+//! sensed is not kept, since it is not seen.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -135,6 +141,10 @@ pub struct TileAppearance {
     /// seen is drawn, and the still thing remembered on it:
     /// [`Memory::REVEALED`] unless the game sets its own.
     pub revealed: Memory,
+    /// How an actor [sensed](atglyph_bevy::Sensed) beyond sight is drawn:
+    /// its glyph's colour, over whatever its cell draws, recalled by this,
+    /// [`Memory::SENSED`] unless the game sets its own.
+    pub sensed: Memory,
     /// How light, flicker and jitter become colour.
     pub shading: Shading,
 }
@@ -187,7 +197,14 @@ impl Default for TileAppearance {
 impl TileAppearance {
     /// An empty table.
     pub fn new() -> Self {
-        Self { looks: Vec::new(), warnings: Vec::new(), memory: Memory::default(), revealed: Memory::REVEALED, shading: Shading::default() }
+        Self {
+            looks: Vec::new(),
+            warnings: Vec::new(),
+            memory: Memory::default(),
+            revealed: Memory::REVEALED,
+            sensed: Memory::SENSED,
+            shading: Shading::default(),
+        }
     }
 
     /// Sets the appearance of `id`, the same in every cell.
@@ -715,9 +732,10 @@ pub struct LightOverlay(pub bool);
 /// enough to read as motion, slow enough that a still frame costs nothing.
 const ANIMATION_RATE: f32 = 12.0;
 
-/// What a thing on the map is drawn by: where, as what, on which map, and
-/// whether it is [`Concealed`] in the dark.
-type Drawn = (Entity, &'static Position, &'static Glyph, Option<&'static OnMap>, Has<Concealed>, Has<Actor>);
+/// What a thing on the map is drawn by: where, as what, on which map,
+/// whether it is [`Concealed`] in the dark, and whether it is [`Sensed`]
+/// beyond sight.
+type Drawn = (Entity, &'static Position, &'static Glyph, Option<&'static OnMap>, Has<Concealed>, Has<Actor>, Has<Sensed>);
 
 /// Where an actor shoved or pulled is drawn while it is seen on its way, in
 /// place of the cell it stands on: refilled every frame by the particles,
@@ -733,7 +751,8 @@ impl Sliding {
 }
 
 /// The tiles the map drew someone on this frame: every actor the player
-/// sees, the player among them, refilled by `draw_map`.
+/// sees, the player among them, and none it only senses, refilled by
+/// `draw_map`.
 ///
 /// What a mark drawn over the map after it asks so as not to cover
 /// anyone, a cursor's ticks above all: a tick standing on the player's
@@ -793,8 +812,9 @@ pub struct Scene<'w, 's> {
     /// unseen is the whole of what `Hidden` means, and it is one filter
     /// here rather than a second drawing path.
     glyphs: Query<'w, 's, Drawn, Without<Hidden>>,
-    /// Which of them the player sees: the question the list of what is in
-    /// sight asks too, so the map never draws a thing no panel names.
+    /// Which of them the player sees, the question the list of what is in
+    /// sight asks too, so the map never draws as seen a thing no panel
+    /// names; and which it only senses, drawn in a look of their own.
     sight: PlayerSight<'w, 's>,
     fields: Res<'w, FieldAppearance>,
     shown: Res<'w, ShownFields>,
@@ -867,16 +887,19 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     }
     let mut drawn: Vec<(Point, i32)> = Vec::new();
     actors.0.clear();
-    for (entity, pos, glyph, on, concealed, actor) in glyphs {
+    for (entity, pos, glyph, on, concealed, actor, sensed) in glyphs {
         // A shoved actor is drawn where it is seen on its way.
         let at = sliding.as_deref().and_then(|s| s.at(entity)).unwrap_or(pos.0);
-        if !sight.shows(at, on, concealed) {
+        let seen = sight.shows(at, on, concealed);
+        if !seen && !sight.senses(at, on, sensed) {
             continue;
         }
         if view.to_screen(at).is_none() {
             continue;
         }
-        if actor {
+        // Only someone seen is kept as drawn: a cursor's ticks leave what
+        // is seen showing, and no cursor stops on what is only sensed.
+        if actor && seen {
             actors.0.push(at);
         }
         if let Some(existing) = drawn.iter_mut().find(|(q, _)| *q == at) {
@@ -887,9 +910,12 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         } else {
             drawn.push((at, glyph.layer));
         }
-        let fg = match lighting {
+        // Lit only when seen: light is what sight sees by, so what is
+        // only sensed is drawn in its own look whatever lies on it.
+        let fg = match lighting.filter(|_| seen) {
             Some(l) => look.shading.light(glyph.fg, l.at(at), at, t),
-            None => glyph.fg,
+            None if seen => glyph.fg,
+            None => look.sensed.recall(glyph.fg),
         };
         view.put(&mut terminal, at, glyph.ch, fg);
     }
@@ -1141,6 +1167,49 @@ mod tests {
         assert!(drawn.at(rat), "and kept as drawn");
         assert!(!drawn.at(far), "not the one out of sight");
         assert!(!drawn.at(lying), "nor a thing lying about");
+    }
+
+    /// An actor [`Sensed`] out of sight is drawn where it stands, its
+    /// glyph in the sensed look over whatever the cell draws, and is not
+    /// kept as someone the map drew, since a cursor's ticks are for what
+    /// is seen.
+    #[test]
+    fn a_sensed_actor_out_of_sight_is_drawn_in_the_sensed_look() {
+        let (mut app, start, _) = open_ground();
+        let far = start.offset(12, 0);
+        let bright = Color::srgb(0.9, 0.3, 0.2);
+        let under = drawn_at(&app, far);
+        app.world_mut().spawn((Actor, Sensed, Position(far), Glyph::new('r', bright).on_layer(5)));
+        app.update();
+        assert!(!sees(&mut app, far), "the player does not see it");
+        let sensed = app.world().resource::<TileAppearance>().sensed;
+        let drawn = drawn_at(&app, far);
+        assert_eq!((drawn.glyph, drawn.fg, drawn.bg), ('r', sensed.recall(bright), under.bg), "drawn in the sensed look, on the cell's own ground");
+        assert!(!app.world().resource::<DrawnActors>().at(far), "and not kept as someone seen");
+    }
+
+    /// Out of sight and not sensed, an actor is not drawn at all.
+    #[test]
+    fn an_actor_out_of_sight_and_not_sensed_is_not_drawn() {
+        let (mut app, start, _) = open_ground();
+        let far = start.offset(12, 0);
+        let under = drawn_at(&app, far);
+        app.world_mut().spawn((Actor, Position(far), Glyph::new('r', Color::WHITE).on_layer(5)));
+        app.update();
+        assert_eq!(drawn_at(&app, far), under, "the cell as it was, and nobody on it");
+    }
+
+    /// In sight, a [`Sensed`] actor is drawn as anyone seen is, in its own
+    /// colour, and kept as drawn.
+    #[test]
+    fn a_sensed_actor_in_sight_is_drawn_as_seen() {
+        let (mut app, start, _) = open_ground();
+        let near = start.offset(3, 0);
+        let bright = Color::srgb(0.9, 0.3, 0.2);
+        app.world_mut().spawn((Actor, Sensed, Position(near), Glyph::new('r', bright).on_layer(5)));
+        app.update();
+        assert_eq!((drawn_at(&app, near).glyph, drawn_at(&app, near).fg), ('r', bright), "drawn as seen");
+        assert!(app.world().resource::<DrawnActors>().at(near), "and kept as drawn");
     }
 
     /// Memory is what was seen, not what is true: a thing taken away
