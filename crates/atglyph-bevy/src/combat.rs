@@ -1795,6 +1795,11 @@ fn meet(
     }
 }
 
+/// Who has health left and is not marked [`Dead`]: one killed this pass is
+/// marked only in the pass's cleanup, after a game's rule reading the
+/// pass's blows has run, so its health is what says it has fallen.
+type Standing<'w, 's> = Query<'w, 's, &'static Health, Without<Dead>>;
+
 /// The blow `strike` lands and where its striker and its target stand, as
 /// things stand now; `None` when it is refused: its striker or its target
 /// has fallen, the target is not beside the striker or is one it spares,
@@ -1807,13 +1812,14 @@ fn meet(
 fn free_blow(
     strike: &FreeStrike,
     targets: &Query<&Position, With<Health>>,
-    alive: &Query<(), (With<Health>, Without<Dead>)>,
+    standing: &Standing,
     sides: &crate::ability::Bystanders,
     loadout: &Loadout,
 ) -> Option<(Point, Point, MeleeAttack)> {
     let FreeStrike { attacker, target, with, attack_stat } = *strike;
     let (from, to) = (targets.get(attacker).ok()?.0, targets.get(target).ok()?.0);
-    if !alive.contains(attacker) || !alive.contains(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) {
+    let up = |who: Entity| standing.get(who).is_ok_and(|h| h.current > 0);
+    if !up(attacker) || !up(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) {
         return None;
     }
     Some((from, to, loadout.free_blow(attacker, with, attack_stat)?))
@@ -1830,7 +1836,7 @@ fn free_blow(
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct FreeStrikes<'w, 's> {
     targets: Query<'w, 's, &'static Position, With<Health>>,
-    alive: Query<'w, 's, (), (With<Health>, Without<Dead>)>,
+    standing: Standing<'w, 's>,
     sides: crate::ability::Bystanders<'w, 's>,
     loadout: Loadout<'w, 's>,
     asked: MessageWriter<'w, FreeStrike>,
@@ -1842,11 +1848,33 @@ impl FreeStrikes<'_, '_> {
     /// the target is not beside the striker or is one it spares, or the
     /// thing it names is not worn by the striker, has no blow or no charge.
     pub fn ask(&mut self, strike: FreeStrike) -> bool {
-        let lands = free_blow(&strike, &self.targets, &self.alive, &self.sides, &self.loadout).is_some();
+        let lands = free_blow(&strike, &self.targets, &self.standing, &self.sides, &self.loadout).is_some();
         if lands {
             self.asked.write(strike);
         }
         lands
+    }
+}
+
+/// The free strikes waiting to land, kept until a pass runs to answer
+/// them, however many frames the cues of the pass that asked hold the
+/// turns for, since their messages are never cleared by the frame.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Waiting<'w> {
+    asked: ResMut<'w, Messages<FreeStrike>>,
+    turns: ResMut<'w, Turns>,
+}
+
+impl Waiting<'_> {
+    /// Every strike waiting, taken to be answered once, the pass marked as
+    /// having done something when there were any, so the loop goes on to
+    /// deal the next turn rather than reading this pass as idle.
+    fn take(&mut self) -> Vec<FreeStrike> {
+        let waiting: Vec<FreeStrike> = self.asked.drain().collect();
+        if !waiting.is_empty() {
+            self.turns.made_progress();
+        }
+        waiting
     }
 }
 
@@ -1857,27 +1885,21 @@ impl FreeStrikes<'_, '_> {
 /// while a strike waits, so the strike, and its damage, land in the round
 /// of the blow it follows: before anyone moves, and against the shield
 /// blocks that round left. A strike refused as it lands does nothing.
-/// What is asked for is kept until a pass runs to answer it, however many
-/// frames the cues of the pass that asked hold the turns for, since its
-/// messages are never cleared by the frame: they are drained here, each
-/// answered once, and each marks the pass as having done something, so
-/// the loop goes on to deal the next turn.
 pub(crate) fn resolve_free_strikes(
-    mut asked: ResMut<Messages<FreeStrike>>,
+    mut waiting: Waiting,
     mut damage: MessageWriter<DamageEvent>,
     mut rng: ResMut<CombatRng>,
-    mut turns: ResMut<Turns>,
+    standing: Standing,
     mut arena: Arena,
     shown: Shown,
     mut guarding: crate::shields::Guarding,
 ) {
-    let Arena { targets, loadout, struck, fired, carried, marks, foiled, alive, sides, rules, watchers, .. } = &mut arena;
+    let Arena { targets, loadout, struck, fired, carried, marks, foiled, sides, rules, watchers, .. } = &mut arena;
     let Shown { mut cues, .. } = shown;
     let house = rules.as_deref().and_then(|r| r.unaware);
     let dodge_first = rules.as_deref().is_some_and(|r| r.dodge_first);
-    for strike in asked.drain() {
-        turns.made_progress();
-        let Some((from, to, blow)) = free_blow(&strike, targets, alive, sides, loadout) else { continue };
+    for strike in waiting.take() {
+        let Some((from, to, blow)) = free_blow(&strike, targets, &standing, sides, loadout) else { continue };
         let FreeStrike { attacker, target, with, .. } = strike;
         struck.write(Struck { attacker, target, with: Some(with), ranged: false, free: true });
         fired.write(crate::effects::Fired { on: with, moment: crate::effects::TriggerKinds::FIRE, by: Some(attacker), at: from });
@@ -4710,13 +4732,23 @@ mod tests {
         fn plain((attacker, [_, with, _], [target, _]): Rig) -> FreeStrike {
             FreeStrike { attacker, target, with, attack_stat: false }
         }
-        let cases: [Case; 8] = [
+        let cases: [Case; 10] = [
             ("the striker has fallen", |app, rig| {
                 app.world_mut().entity_mut(rig.0).insert(Dead);
                 plain(rig)
             }),
             ("the target has fallen", |app, rig| {
                 app.world_mut().entity_mut(rig.2[0]).insert(Dead);
+                plain(rig)
+            }),
+            // Killed this pass, and not yet marked: a game's rule reading
+            // the pass's blows meets one so.
+            ("the striker has no health left", |app, rig| {
+                app.world_mut().get_mut::<Health>(rig.0).unwrap().current = 0;
+                plain(rig)
+            }),
+            ("the target has no health left", |app, rig| {
+                app.world_mut().get_mut::<Health>(rig.2[0]).unwrap().current = 0;
                 plain(rig)
             }),
             ("the target is one the striker spares", |app, rig| {
@@ -4743,10 +4775,12 @@ mod tests {
             let asked = change(&mut app, rig);
             let lands = case == "nothing is in the way";
             assert_eq!(ask(&mut app, asked), lands, "{case}: asked for");
+            let left = |app: &App| app.world().get::<Health>(asked.target).map(|h| h.current);
+            let before = left(&app);
             app.world_mut().write_message(asked);
             app.update();
             // A fallen target is cleared away by the pass, and lost nothing to it.
-            let taken = app.world().get::<Health>(asked.target).map_or(0, |h| 1000 - h.current);
+            let taken = before.zip(left(&app)).map_or(0, |(before, after)| before - after);
             assert_eq!(taken, if lands { 2 + 2 } else { 0 }, "{case}: what landed, asked for twice");
             assert_eq!(app.world().resource::<Heard>().0.len(), if lands { 2 } else { 0 }, "{case}: the strikes made");
         }
