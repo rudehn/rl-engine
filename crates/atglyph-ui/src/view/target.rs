@@ -347,7 +347,7 @@ pub(crate) struct LastAimed(pub Option<Entity>);
 /// Whether the player sees someone, by the one question of sight every
 /// view asks, for what the aim chooses and names.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct AimSight<'w, 's> {
+pub(crate) struct AimSight<'w, 's> {
     sight: PlayerSight<'w, 's>,
     things: Query<'w, 's, (&'static Position, Option<&'static OnMap>, Has<Concealed>)>,
 }
