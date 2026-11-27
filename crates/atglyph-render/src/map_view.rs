@@ -1657,6 +1657,38 @@ mod tests {
         assert_eq!(glyphs(&app)[..3], ['=', '-', '_'], "remembered the same");
     }
 
+    /// A revealed tile is drawn by rank as a seen one is, in the revealed
+    /// memory: the stronger of its ground and what lies on it, and the
+    /// still thing the game put on it over whichever that is.
+    #[test]
+    fn a_revealed_tile_draws_the_stronger_of_its_ground_and_surface_and_the_thing_on_it_in_the_revealed_memory() {
+        let (mut app, player, at) = ranked();
+        stand_at(&mut app, player, at[0].offset(-20, 0));
+        // Unseen cells a row below, holding the seal over the plate, and
+        // the spill under it twice, once with a still thing on it.
+        let below = [(at[0], 10), (at[2], 10), (at[2], 11)].map(|(p, dy)| (p, p.offset(0, dy)));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        for (from, to) in below {
+            let (ground, lying) = (map.tile(from).expect("a ground"), map.surface(from));
+            map.set_tile(to, ground);
+            map.set_surface(to, lying);
+        }
+        let [(_, sealed), (_, bare), (_, holding)] = below;
+        let gold = Rgb::new(242, 217, 77);
+        let mut knowledge = app.world_mut().resource_mut::<Knowledge>();
+        for p in [sealed, bare, holding] {
+            knowledge.reveal(p);
+        }
+        knowledge.see_still(|p| p == holding, [(holding, Recalled { glyph: '>', color: gold })]);
+        app.update();
+        assert!([sealed, bare, holding].iter().all(|p| !sees(&mut app, *p)), "none of them seen");
+        let revealed = app.world().resource::<TileAppearance>().revealed;
+        let (s, b, h) = (drawn_at(&app, sealed), drawn_at(&app, bare), drawn_at(&app, holding));
+        assert_eq!((s.glyph, s.fg), ('=', revealed.recall(Color::srgb(0.6, 0.6, 0.2))), "the seal over the weaker plate");
+        assert_eq!((b.glyph, b.fg), ('_', revealed.recall(Color::srgb(0.5, 0.5, 0.5))), "the plate over the weaker spill");
+        assert_eq!((h.glyph, h.fg, h.bg), ('>', revealed.recall(Color::srgb_u8(242, 217, 77)), b.bg), "the thing on the plate, on the plate's ground");
+    }
+
     /// Tiles that set no rank all have the default, so whatever lies on the
     /// ground is drawn over it, as it was before ranks were drawn by.
     #[test]
