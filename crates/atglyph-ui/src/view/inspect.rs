@@ -460,7 +460,8 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
     // on it: what a burnt cell is now, and what hangs in the air over it.
     let cursor = view.cursor;
     if let Some(stack) = duelists.map.stack(cursor) {
-        view.ground = duelists.map.tables().names.get(stack.top().index()).cloned().unwrap_or_default();
+        // What the map draws there, so the panel and the map agree.
+        view.ground = duelists.map.tables().names.get(stack.drawn(duelists.map.tables()).top().index()).cloned().unwrap_or_default();
     }
     view.burning = duelists.fire.as_deref().is_some_and(|f| f.is_burning(cursor));
     view.gas = duelists.gases.as_deref().and_then(|g| g.densest(cursor)).map(|(gas, _)| duelists.registries.gases.name(gas).to_string());
@@ -826,23 +827,26 @@ mod tests {
         assert_eq!(numbers(&stage), ("pebble".into(), None, None, "0".into()), "and a thing with none has none");
     }
 
-    /// What lies on the ground is what is seen there, so it is what the
-    /// cursor names.
-    #[test]
-    fn the_cursor_names_what_lies_on_the_ground_over_the_ground_itself() {
+    /// What the cursor names on its cell when the cell's ground is
+    /// `ground`, the plain floor if `None`, with `lying` on it.
+    fn named_on(ground: Option<atglyph_grid::TileProps>, lying: atglyph_grid::TileProps) -> String {
         let mut stage = stage();
         let mut tiles = atglyph_grid::TileRegistry::standard();
-        let growth = tiles.register(atglyph_grid::TileProps::floor("growth").on_surface()).unwrap();
+        let ground = match ground {
+            Some(g) => tiles.register(g).unwrap(),
+            None => tiles.expect("floor"),
+        };
+        let lying = tiles.register(lying).unwrap();
         let at = stage.at;
         let here = stage.app.world().resource::<WorldMap>().current();
         let mut surface = atglyph_grid::SurfaceLayer::default();
-        surface.set(at, Some(growth));
+        surface.set(at, Some(lying));
         let mut map = WorldMap::new(tiles.tables());
         map.install_place(
             here,
             atglyph_bevy::PlaceBuild {
                 surface,
-                terrain: atglyph_grid::Terrain::filled(at.x + 4, at.y + 4, tiles.expect("floor")),
+                terrain: atglyph_grid::Terrain::filled(at.x + 4, at.y + 4, ground),
                 entry: at,
                 exit: None,
                 spots: Vec::new(),
@@ -856,7 +860,24 @@ mod tests {
         stage.app.insert_resource(map);
         stage.tick();
         stage.press(CursorKeys::default().look);
-        assert_eq!(stage.app.world().resource::<InspectView>().ground, "growth");
+        stage.app.world().resource::<InspectView>().ground.clone()
+    }
+
+    /// What lies on the ground is what is seen there, so it is what the
+    /// cursor names.
+    #[test]
+    fn the_cursor_names_what_lies_on_the_ground_over_the_ground_itself() {
+        assert_eq!(named_on(None, atglyph_grid::TileProps::floor("growth").on_surface()), "growth");
+    }
+
+    /// A ground that outranks what lies on it is what the map draws there,
+    /// so the cursor names it, and the panel and the map never disagree.
+    #[test]
+    fn the_cursor_names_the_ground_when_it_outranks_what_lies_on_it() {
+        use atglyph_grid::TileProps;
+        let plate = || Some(TileProps::floor("plate").rank(50));
+        assert_eq!(named_on(plate(), TileProps::floor("growth").on_surface()), "plate", "a weaker rank lies hidden");
+        assert_eq!(named_on(plate(), TileProps::floor("growth").on_surface().rank(50)), "growth", "an equal one is named");
     }
 
     /// The ground is always something: the cursor names the tile it is

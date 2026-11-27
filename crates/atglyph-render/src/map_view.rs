@@ -16,10 +16,16 @@
 //! than low, say, which scales a tile's colours before light and memory
 //! touch them, so a cell remembered is as bright as it was seen.
 //!
+//! Of a cell's ground and what lies on it, the one of stronger
+//! [`rank`](atglyph_grid::TileProps::rank) is drawn, a tie going to what
+//! lies there ([`TileStack::drawn`](atglyph_grid::TileStack::drawn)): what
+//! lies on a ground that outranks it is not drawn at all, seen, remembered
+//! or warning, though it is still there.
+//!
 //! A tile in sight with a [`warning`](atglyph_grid::TileProps::warning)
 //! look is drawn in it, under light as any tile is, from the turns the
 //! [`TileCycles`] say its cycle warns at that cell through its on phase:
-//! the uppermost tile's, what lies on the surface if anything does. The
+//! the uppermost tile drawn there, what lies on the surface if it shows. The
 //! turn asked about is the next, the one about to be spent, so the screen
 //! before an on phase always warns, and the look is chosen as the cell is
 //! drawn, so it keeps nothing. A remembered tile is drawn in its own look,
@@ -797,8 +803,11 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     let cloud = shown.clouds_in_sight(view.tiles(), now, sees, |p| knowledge.is_explored(p));
     for p in view.tiles() {
         let bright = brightness.as_deref().map_or(1.0, |b| b.at(map.current(), p));
-        let lying = map.surface(p);
-        let mut cell = match (map.tile(p), viewshed.is_some_and(|v| v.can_see(p))) {
+        // What is drawn of the cell's two tiles, decided once for every look
+        // below: what lies on the ground is left out under a stronger ground.
+        let stack = map.stack(p).map(|s| s.drawn(map.tables()));
+        let lying = stack.and_then(|s| s.surface);
+        let mut cell = match (stack.map(|s| s.ground), viewshed.is_some_and(|v| v.can_see(p))) {
             (Some(id), true) => {
                 let warning = look.seen_warning_stacked(id, lying, p, t).filter(|_| rhythm.warns(map.current(), p, lying.unwrap_or(id)));
                 let seen = brighter(warning.unwrap_or_else(|| look.seen_stacked(id, lying, p, t)), bright);
@@ -1317,22 +1326,33 @@ mod tests {
         assert!(brightness(shrouded.fg) < brightness(plain.fg) / 2.0, "its haze: {:?} against {:?}", shrouded.fg, plain.fg);
     }
 
-    /// A player on open ground with a vent lying two cells east, drawn
-    /// `^` and warning `o`, whose gas runs on a cycle on for one turn, off
-    /// for four and warning for the last two of them: the app, the player,
-    /// the vent's cell and its tile.
+    /// A vent, drawn `^` and warning `o`, a cell's own tile until it is
+    /// laid on the surface.
+    fn vent_tile() -> atglyph_grid::TileProps {
+        use atglyph_grid::{TileLook, TileProps};
+        TileProps::floor("vent").look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(TileLook::new('o', (1.0, 1.0, 1.0)))
+    }
+
+    /// A player on open ground with a vent lying two cells east, whose gas
+    /// runs on a cycle on for one turn, off for four and warning for the
+    /// last two of them: the app, the player, the vent's cell and its tile.
     fn venting() -> (App, Entity, Point, TileId) {
+        venting_at(vec![vent_tile().on_surface()], "floor", Some("vent"))
+    }
+
+    /// [`venting`]'s scene with `extra` tiles registered, the vent among
+    /// them, and the cell two east of the player holding the tile named
+    /// `ground` with the one named `lying` on it.
+    fn venting_at(extra: Vec<atglyph_grid::TileProps>, ground: &str, lying: Option<&str>) -> (App, Entity, Point, TileId) {
         use atglyph_bevy::components::RevealsMap;
         use atglyph_bevy::gas::GasPlugin;
         use atglyph_bevy::registries::Registries;
         use atglyph_core::DiceRoll;
-        use atglyph_grid::{TileLook, TileProps};
         use atglyph_rules::cycle::Cycle;
         use atglyph_rules::gas::{GasDef, GasVent};
         let mut tiles = atglyph_grid::TileRegistry::standard();
-        let vent = tiles
-            .register(TileProps::floor("vent").on_surface().look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(TileLook::new('o', (1.0, 1.0, 1.0))))
-            .unwrap();
+        tiles.register_all(extra).unwrap();
+        let (vent, ground, lying) = (tiles.expect("vent"), tiles.expect(ground), lying.map(|l| tiles.expect(l)));
         let mut app = atglyph_bevy::testing::headless_app();
         app.add_plugins((FovPlugin, GasPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
         app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
@@ -1343,7 +1363,9 @@ mod tests {
         let steam = GasDef { vent: Some(GasVent { tile: "vent".into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new("steam") };
         app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(vec![steam]).unwrap(), ..Default::default() });
         let at = start.offset(2, 0);
-        app.world_mut().resource_mut::<WorldMap>().set_surface(at, Some(vent));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        map.set_tile(at, ground);
+        map.set_surface(at, lying);
         let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
         app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
         app.update();
@@ -1401,6 +1423,104 @@ mod tests {
             phases.push(state);
         }
         assert!(phases.contains(&CycleState::Warning), "the vent warned while remembered: {phases:?}");
+    }
+
+    /// Hidden under a ground that outranks it, a vent's warning is not
+    /// drawn either: the cell is the ground's, whatever the vent's phase.
+    #[test]
+    fn a_surface_tile_s_warning_look_is_not_drawn_over_a_ground_that_outranks_it() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let grate = TileProps::floor("grate").rank(10).look(TileLook::new('+', (0.5, 0.5, 0.5)));
+        let (mut app, player, at, vent) = venting_at(vec![vent_tile().on_surface(), grate], "grate", Some("vent"));
+        assert!(sees(&mut app, at));
+        let mut phases = Vec::new();
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            assert_eq!(drawn_at(&app, at).glyph, '+', "turn {turn}, {state:?}");
+            phases.push(state);
+        }
+        assert!(phases.contains(&CycleState::Warning), "the vent warned under the grate: {phases:?}");
+    }
+
+    /// A ground that outranks what lies on it is drawn in its own look,
+    /// its warning look included, as if nothing lay there.
+    #[test]
+    fn a_ground_that_outranks_what_lies_on_it_warns_in_its_own_warning_look() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let spill = TileProps::floor("spill").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1)));
+        let (mut app, player, at, vent) = venting_at(vec![vent_tile().rank(10), spill], "vent", Some("spill"));
+        assert!(sees(&mut app, at));
+        let mut warned = 0;
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            assert_eq!(drawn_at(&app, at).glyph, if state == CycleState::Off { '^' } else { 'o' }, "turn {turn}, {state:?}");
+            warned += usize::from(state != CycleState::Off);
+        }
+        assert_eq!(warned, 9, "three turns in every five warn or burst");
+    }
+
+    /// A player on open ground whose cells east hold `plate`, a ground of
+    /// rank 50 drawn `_`, under a tile of each rank against it: `seal` (30)
+    /// one east, `film` (50) two east and `spill` (the default, 100) three
+    /// east; and four east `spill` on the plain floor, where no rank is set
+    /// on either. The app, the player and those cells.
+    fn ranked() -> (App, Entity, [Point; 4]) {
+        use atglyph_bevy::components::RevealsMap;
+        use atglyph_grid::{TileLook, TileProps};
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        tiles
+            .register_all([
+                TileProps::floor("plate").rank(50).look(TileLook::new('_', (0.5, 0.5, 0.5))),
+                TileProps::floor("seal").on_surface().rank(30).look(TileLook::new('=', (0.6, 0.6, 0.2))),
+                TileProps::floor("film").on_surface().rank(50).look(TileLook::new('-', (0.2, 0.6, 0.6))),
+                TileProps::floor("spill").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1))),
+            ])
+            .unwrap();
+        let mut app = atglyph_bevy::testing::headless_app();
+        app.add_plugins((FovPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
+        app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
+        app.insert_resource(TileAppearance::from_tiles(&tiles).unwrap());
+        let (plate, floor) = (tiles.expect("plate"), tiles.expect("floor"));
+        let cells = [("seal", plate), ("film", plate), ("spill", plate), ("spill", floor)].map(|(lying, ground)| (tiles.expect(lying), ground));
+        let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
+        let at = [1, 2, 3, 4].map(|dx| start.offset(dx, 0));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        for (p, (lying, ground)) in at.iter().zip(cells) {
+            map.set_tile(*p, ground);
+            map.set_surface(*p, Some(lying));
+        }
+        let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
+        app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
+        app.update();
+        app.update();
+        (app, player, at)
+    }
+
+    /// Of a cell's ground and what lies on it, the stronger rank is drawn,
+    /// a tie going to what lies there, in sight and remembered alike.
+    #[test]
+    fn a_surface_tile_of_equal_or_stronger_rank_is_drawn_over_the_ground_and_one_of_weaker_rank_is_not_seen_and_remembered() {
+        let (mut app, player, at) = ranked();
+        assert!(at.iter().all(|p| sees(&mut app, *p)));
+        let glyphs = |app: &App| at.map(|p| drawn_at(app, p).glyph);
+        assert_eq!(glyphs(&app)[..3], ['=', '-', '_'], "seen: the stronger, the equal, and the plate over the weaker");
+        stand_at(&mut app, player, at[0].offset(-20, 0));
+        assert!(at.iter().all(|p| !sees(&mut app, *p)));
+        assert_eq!(glyphs(&app)[..3], ['=', '-', '_'], "remembered the same");
+    }
+
+    /// Tiles that set no rank all have the default, so whatever lies on the
+    /// ground is drawn over it, as it was before ranks were drawn by.
+    #[test]
+    fn with_no_ranks_set_anywhere_every_surface_is_drawn_over_its_ground_as_before() {
+        let (mut app, player, at) = ranked();
+        assert!(sees(&mut app, at[3]));
+        assert_eq!(drawn_at(&app, at[3]).glyph, '~', "seen");
+        stand_at(&mut app, player, at[3].offset(-20, 0));
+        assert!(!sees(&mut app, at[3]));
+        assert_eq!(drawn_at(&app, at[3]).glyph, '~', "remembered");
     }
 
     #[test]

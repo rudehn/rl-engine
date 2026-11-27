@@ -21,7 +21,9 @@
 //! - a step onto it costs the dearer of the two;
 //! - it is cover if either tile is;
 //! - what lies on top burns first, and the ground only once nothing above it
-//!   will.
+//!   will;
+//! - it is drawn and named as the stronger [`rank`](crate::TileProps::rank)
+//!   of the two, a tie going to what lies on top.
 //!
 //! ```
 //! use atglyph_core::Point;
@@ -183,9 +185,24 @@ impl TileStack {
         Self { ground, surface }
     }
 
-    /// The tile on top: what is seen and named there.
+    /// The tile on top, whether or not it shows: what lies there, or else
+    /// the ground. What is seen and named there is the top of
+    /// [`drawn`](Self::drawn).
     pub fn top(self) -> TileId {
         self.surface.unwrap_or(self.ground)
+    }
+
+    /// The stack as it is drawn and named: what lies on the ground left out
+    /// when the ground's [`rank`](crate::TileProps::rank) is the stronger,
+    /// numerically lower, so the cell shows its ground alone, as if nothing
+    /// lay there. A tie goes to what lies there, so tiles that set no rank
+    /// draw it over the ground.
+    ///
+    /// Only how the cell looks: what is hidden is still there, and every
+    /// other reading here takes the stack whole.
+    pub fn drawn(self, tables: &TileTables) -> Self {
+        let shows = |lying: &TileId| tables.rank[lying.index()] <= tables.rank[self.ground.index()];
+        Self { surface: self.surface.filter(shows), ..self }
     }
 
     /// Whether either tile answers yes in `table`.
@@ -294,6 +311,30 @@ mod tests {
         assert_eq!(burns(Some("straw")), Some(90), "the straw burns first");
         assert_eq!(burns(Some("stain")), Some(10), "what does not burn leaves the ground to");
         assert_eq!(burns(None), Some(10));
+    }
+
+    /// Of a cell's two tiles the stronger rank is drawn, a tie going to
+    /// what lies on top, so tiles that set no rank draw as they always did.
+    #[test]
+    fn a_cell_draws_the_stronger_of_its_ground_and_what_lies_on_it_ties_to_what_lies_on_it() {
+        let mut registry = TileRegistry::standard();
+        registry.register(TileProps::floor("plate").rank(50)).unwrap();
+        registry.register(TileProps::floor("strong").on_surface().rank(30)).unwrap();
+        registry.register(TileProps::floor("even").on_surface().rank(50)).unwrap();
+        registry.register(TileProps::floor("weak").on_surface()).unwrap();
+        let tables = registry.tables();
+        let drawn = |ground: &str, lying: &str| {
+            let stack = TileStack::new(registry.expect(ground), Some(registry.expect(lying)));
+            let drawn = stack.drawn(&tables);
+            assert_eq!(drawn.ground, stack.ground, "the ground is always drawn under it");
+            registry.get(drawn.top()).name.clone()
+        };
+        assert_eq!(drawn("plate", "strong"), "strong", "a stronger rank is drawn over the ground");
+        assert_eq!(drawn("plate", "even"), "even", "an equal one is too");
+        assert_eq!(drawn("plate", "weak"), "plate", "a weaker one is not");
+        assert_eq!(drawn("floor", "weak"), "weak", "with no rank set on either, what lies there is drawn, as before");
+        let bare = TileStack::new(registry.expect("plate"), None);
+        assert_eq!(bare.drawn(&tables), bare, "and a cell with nothing on it is its ground");
     }
 
     #[test]

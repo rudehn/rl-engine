@@ -36,7 +36,7 @@ use crate::content::ContentError;
 /// `opaque`, `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out;
 /// `passable`, as `walkable` when left out; `footing`, one of `Ground`, `Deep`, `Drop` or
 /// `Molten`, `Ground` when left out; `rank`, `0..=255`, lower holding the surface
-/// against what is laid over it, `100` when left out; `move_cost`, hundredths of a step, normal when
+/// against what is laid over it and, on a cell's own tile, showing through what lies on it, `100` when left out; `move_cost`, hundredths of a step, normal when
 /// left out; `opens_to` and `closes_to`, a door's other self by name;
 /// `burn`, `(catch_pct:, turns:, leaves:)`, a tile with `surface: true`
 /// leaving out `leaves` to burn away to the bare ground; `trample`, by name
