@@ -193,7 +193,9 @@ mod tests {
     use rand::Rng;
 
     use super::*;
-    use crate::combat::{Attack, CombatPlugin, CombatRng, DamageEvent, DamageRoute, Faction, FreeStrike, FreeStrikes, Health, MeleeAttack, RangedAttack, Struck};
+    use crate::combat::{
+        Attack, CombatPlugin, CombatRng, DamageEvent, DamageRoute, Faction, FreeStrike, FreeStrikes, Health, MeleeAttack, RangedAttack, Struck,
+    };
     use crate::components::{Actor, Blocks, Player, Position, Viewshed};
     use crate::cue::CueWait;
     use crate::effects::{Fired, TriggerKindId, TriggerKinds};

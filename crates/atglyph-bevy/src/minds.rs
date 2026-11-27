@@ -2765,6 +2765,63 @@ mod tests {
         assert_eq!(w.get::<Position>(worse).map(|p| p.0), Some(start.offset(2, 0)), "and left the worse one lying");
     }
 
+    /// A mind weighs a thing as it would be worn: a dagger worth two behind
+    /// the sword it strikes with is put in the free hand beside a plain
+    /// sword, and left lying beside a versatile one, worth ten more while
+    /// that hand is free.
+    #[test]
+    fn a_mind_weighs_a_thing_as_it_would_be_worn_beside_what_it_strikes_with() {
+        use atglyph_rules::ai::tactics::Scavenge;
+        use atglyph_rules::{EquipShape, Equipment, SlotId};
+        for versatile in [false, true] {
+            let (mut app, start, kind) = arena();
+            app.add_plugins(crate::items::ItemsPlugin);
+            let sides = crate::testing::two_sides(&mut app);
+            let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), Health::full(30), Faction(sides.ours))).id();
+            let (right, left) = (SlotId::from_raw(0), SlotId::from_raw(1));
+            let blow = MeleeAttack::new(kind, atglyph_core::DiceRoll::new(1, 4));
+            let sword = app.world_mut().spawn((Item, Wearable(EquipShape::in_slot(right)), GearScore(45), blow)).id();
+            if versatile {
+                app.world_mut().entity_mut(sword).insert(crate::items::WhileFreeScore { slot: left, more: 10 });
+            }
+            let at = start.offset(4, 0);
+            let dagger = app
+                .world_mut()
+                .spawn((Item, Position(at), Wearable(EquipShape::in_any([right, left])), GearScore(25), crate::items::BesideScore(2), blow))
+                .id();
+            let mut worn = Equipment::with_slot_count(2);
+            worn.equip(sword, &EquipShape::in_slot(right)).unwrap();
+            let marine = app
+                .world_mut()
+                .spawn((
+                    Actor,
+                    Blocks,
+                    Position(start.offset(3, 0)),
+                    Health::full(10),
+                    Faction(sides.theirs),
+                    Perception(8),
+                    Inventory { items: vec![sword] },
+                    Equipped(worn),
+                    Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))),
+                    Intelligence(Wits::SAPIENT),
+                ))
+                .id();
+            app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+            for _ in 0..8 {
+                if app.world().get::<MyTurn>(player).is_some() {
+                    app.world_mut().write_message(Intent::new(player, Wait));
+                }
+                app.update();
+            }
+            let w = app.world();
+            if versatile {
+                assert_eq!(w.get::<Position>(dagger).map(|p| p.0), Some(at), "beside the versatile sword it is left lying");
+            } else {
+                assert_eq!(w.get::<Equipped>(marine).unwrap().in_slot(left), Some(dagger), "beside the plain sword it goes in the free hand");
+            }
+        }
+    }
+
     /// Better gear is worth nothing to a mind whose slot holds a thing that
     /// will not come off, by the rule the resolver equips by, so it leaves
     /// the gear lying rather than spending its turns being refused.

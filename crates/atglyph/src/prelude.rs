@@ -110,9 +110,9 @@ pub mod combat {
 pub mod items {
     pub use atglyph_bevy::consumable::{Attuned, Consumable, WhenEmpty};
     pub use atglyph_bevy::items::{
-        Bestows, DropItem, Equip, EquipBoth, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LeftAlone, LitWhenWorn,
-        OwnBlowScore, PackWords, PickUp, PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, UseWord, WearBan, WearBans,
-        Wearable, WornStatuses, WornTimer, banned,
+        BesideScore, Bestows, DropItem, Equip, EquipBoth, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LeftAlone,
+        LitWhenWorn, OwnBlowScore, PackWords, PickUp, PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, UseWord,
+        WearBan, WearBans, Wearable, WhileFreeScore, WornStatuses, WornTimer, banned,
     };
     pub use atglyph_bevy::loot::{Drops, Found, ItemMaker, LootArea, LootPlugin, LootSet, Provenance};
     pub use atglyph_bevy::parts::{ActorParts, Attacks, ItemLevel, ItemParts, LightWhen, innate_statuses, insert_parts};

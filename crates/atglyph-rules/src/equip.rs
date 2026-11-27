@@ -279,36 +279,78 @@ pub struct Swap<I> {
     pub after: Equipment<I>,
 }
 
-/// How much better a wearer would be for putting `item` on in `shape`,
-/// scored `score`, than for what that displaces and, for a thing whose blow
-/// it would then strike with where it strikes with its own now, than for
-/// that `own_blow`; `None` when `item` cannot go on at all, since the shape
-/// names no slot or every slot it may take holds something that `stays`.
+/// What a thing is worth worn, to a mind weighing what it wears, in the
+/// game's own units: see [`gain`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GearWorth {
+    /// What wearing it is worth: for a thing with a blow, as the one its
+    /// wearer strikes with.
+    pub score: i32,
+    /// What a thing with a blow is worth worn behind another with one,
+    /// which is struck with in its place: what it still lends there, a blow
+    /// a game strikes beside the other now and then, or nothing. In place
+    /// of `score`; unused for a thing with no blow.
+    pub beside: i32,
+    /// What it is worth beyond, while the slot named is empty: a versatile
+    /// weapon's roll in both hands while the other hand is free.
+    pub while_free: Option<(SlotId, i32)>,
+    /// Whether it has a blow: the first worn thing with one, in slot order,
+    /// is the one its wearer strikes with.
+    pub blow: bool,
+}
+
+impl GearWorth {
+    /// Worth `score` wherever it is worn and beside whatever, with no blow.
+    pub fn of(score: i32) -> Self {
+        Self { score, beside: score, while_free: None, blow: false }
+    }
+}
+
+/// How much better a wearer would be for putting `item` on in `shape`
+/// than for what it wears now, `worth` reading each thing, `item` among
+/// them; `None` when `item` cannot go on at all, since the shape names no
+/// slot or every slot it may take holds something that `stays`.
+///
+/// What it wears is worth what each thing worn is worth, as it is worn
+/// there: a thing with a blow at its [`beside`](GearWorth::beside) when
+/// another is struck with ahead of it, and a thing at its
+/// [`while_free`](GearWorth::while_free) more while that slot is empty. Its
+/// own blow, `own_blow`, is given up only when `item` becomes the first
+/// blow where it wears none now, since an actor strikes with its own only
+/// while it wears no blow. A thing worth only its score wherever it is
+/// worn gains its score less what it displaces, so only a game that says
+/// more of a thing changes what the weighing reads.
 ///
 /// Tried on a copy by [`Equipment::equip_keeping`], the rule the resolver
 /// equips by, so a mind never counts a gain the real equip would refuse.
-/// What a wearer strikes with is the first worn thing with a blow, in slot
-/// order, as a loadout reads it, and its own blow only while it wears none:
-/// the own blow is given up only when `item` becomes the first. `look` reads a worn thing as its score and whether it has a blow; a
-/// displaced thing with no score is worth nothing, so a caller answers 0.
+/// A thing with no score is worth nothing, so a caller answers
+/// [`GearWorth::default`].
 pub fn gain<I: Copy + Eq>(
     worn: &Equipment<I>,
     item: I,
     shape: &EquipShape,
     stays: impl Fn(I) -> bool,
-    score: i32,
-    look: impl Fn(I) -> (i32, bool),
+    worth: impl Fn(I) -> GearWorth,
     own_blow: i32,
 ) -> Option<i32> {
     let mut after = worn.clone();
-    let displaced = after.equip_keeping(item, shape, stays).ok()?;
-    let given_up: i32 = displaced.iter().map(|d| look(*d).0).sum();
-    let strikes_with = |worn: &Equipment<I>| worn.worn().map(|(_, thing)| thing).find(|thing| look(*thing).1);
+    after.equip_keeping(item, shape, stays).ok()?;
+    let strikes_with = |worn: &Equipment<I>| worn.worn().map(|(_, thing)| thing).find(|thing| worth(*thing).blow);
+    let value = |worn: &Equipment<I>| -> i32 {
+        let struck = strikes_with(worn);
+        worn.worn()
+            .map(|(_, thing)| {
+                let of = worth(thing);
+                let base = if of.blow && struck != Some(thing) { of.beside } else { of.score };
+                base + of.while_free.filter(|(slot, _)| worn.is_free(*slot)).map_or(0, |(_, more)| more)
+            })
+            .sum()
+    };
     let own = match (strikes_with(worn), strikes_with(&after)) {
         (None, Some(blow)) if blow == item => own_blow,
         _ => 0,
     };
-    Some(score - given_up - own)
+    Some(value(&after) - value(worn) - own)
 }
 
 /// Whether a thing may be used now: carried (`in_bag`), not known to be
@@ -511,31 +553,36 @@ mod tests {
         (hand, worn)
     }
 
+    /// GearWorth `score`, with no blow, unless `blow` says it has one.
+    fn worth(score: i32, blow: bool) -> GearWorth {
+        GearWorth { blow, ..GearWorth::of(score) }
+    }
+
     #[test]
     fn a_better_thing_gains_by_how_much_it_beats_what_it_displaces() {
         let (hand, worn) = one_hand();
-        let score_of = |i: u32| if i == 1 { 1 } else { 0 };
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 3, |i| (score_of(i), false), 0), Some(2));
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 0, |i| (score_of(i), false), 0), Some(-1), "a worse thing gains less than nothing");
+        let of = |better: i32| move |i: u32| worth(if i == 1 { 1 } else { better }, false);
+        assert_eq!(gain(&worn, 2, &hand, |_| false, of(3), 0), Some(2));
+        assert_eq!(gain(&worn, 2, &hand, |_| false, of(0), 0), Some(-1), "a worse thing gains less than nothing");
     }
 
     #[test]
     fn a_thing_with_no_score_for_what_it_displaces_counts_it_as_worth_nothing() {
         let (hand, worn) = one_hand();
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 3, |_| (0, false), 0), Some(3));
+        assert_eq!(gain(&worn, 2, &hand, |_| false, |i| worth(if i == 2 { 3 } else { 0 }, false), 0), Some(3));
     }
 
     #[test]
     fn a_thing_that_would_push_off_one_that_stays_gains_nothing_to_weigh() {
         let (hand, worn) = one_hand();
-        assert_eq!(gain(&worn, 2, &hand, |i| i == 1, 3, |_| (1, false), 0), None);
+        assert_eq!(gain(&worn, 2, &hand, |i| i == 1, |_| worth(1, false), 0), None);
     }
 
     #[test]
     fn a_thing_for_a_shape_naming_no_slot_gains_nothing_to_weigh() {
         let (_, worn) = one_hand();
         let none = EquipShape { any_of: Vec::new(), also: Vec::new() };
-        assert_eq!(gain(&worn, 2, &none, |_| false, 3, |_| (1, false), 0), None);
+        assert_eq!(gain(&worn, 2, &none, |_| false, |_| worth(1, false), 0), None);
     }
 
     #[test]
@@ -543,15 +590,16 @@ mod tests {
         let (hand, worn) = one_hand();
         // Nothing worn strikes, so the actor strikes with its own; the new
         // thing's blow would replace it.
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 8, |i| (0, i == 2), 5), Some(3));
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 3, |i| (0, i == 2), 5), Some(-2), "so a blow worth three does not beat the own five");
+        let new = |score: i32| move |i: u32| if i == 2 { worth(score, true) } else { worth(0, false) };
+        assert_eq!(gain(&worn, 2, &hand, |_| false, new(8), 5), Some(3));
+        assert_eq!(gain(&worn, 2, &hand, |_| false, new(3), 5), Some(-2), "so a blow worth three does not beat the own five");
     }
 
     #[test]
     fn a_blow_gives_up_no_own_blow_when_one_is_worn_already_or_the_thing_has_none() {
         let (hand, worn) = one_hand();
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 8, |i| (0, i == 1 || i == 2), 5), Some(8), "already striking with a worn blow");
-        assert_eq!(gain(&worn, 2, &hand, |_| false, 8, |_| (0, false), 5), Some(8), "no blow on the new thing");
+        assert_eq!(gain(&worn, 2, &hand, |_| false, |i| worth(if i == 2 { 8 } else { 0 }, true), 5), Some(8), "already striking with a worn blow");
+        assert_eq!(gain(&worn, 2, &hand, |_| false, |i| worth(if i == 2 { 8 } else { 0 }, false), 5), Some(8), "no blow on the new thing");
     }
 
     #[test]
@@ -561,11 +609,70 @@ mod tests {
         worn.equip(1, &EquipShape::in_slot(SlotId::from_raw(1))).unwrap();
         // The new thing takes the free first slot, ahead of a worn thing with
         // no blow, so it is the first to strike with.
-        assert_eq!(gain(&worn, 2, &hands, |_| false, 8, |i| (0, i == 2), 5), Some(3));
+        assert_eq!(gain(&worn, 2, &hands, |_| false, |i| if i == 2 { worth(8, true) } else { worth(0, false) }, 5), Some(3));
         // Behind a worn blow in slot order it never strikes.
         let mut behind = Equipment::with_slot_count(2);
         behind.equip(1, &EquipShape::in_slot(SlotId::from_raw(0))).unwrap();
-        assert_eq!(gain(&behind, 2, &hands, |_| false, 8, |i| (0, i == 1 || i == 2), 5), Some(8));
+        assert_eq!(gain(&behind, 2, &hands, |_| false, |i| worth(if i == 2 { 8 } else { 0 }, true), 5), Some(8));
+    }
+
+    /// The right hand and the left, a thing for either and one for the
+    /// right alone: a sword worth fifty struck with, a dagger worth
+    /// twenty-five struck with and two worn behind it, both with blows.
+    fn two_hands() -> (EquipShape, EquipShape, impl Fn(u32) -> GearWorth) {
+        let (right, left) = (SlotId::from_raw(0), SlotId::from_raw(1));
+        let worth = |i: u32| match i {
+            1 => worth(50, true),
+            2 => GearWorth { beside: 2, ..worth(25, true) },
+            _ => worth(0, false),
+        };
+        (EquipShape::in_slot(right), EquipShape::in_any([right, left]), worth)
+    }
+
+    /// A thing with a blow worn behind the one struck with is worth what it
+    /// lends there, not its blow: a dagger put in the left hand beside a
+    /// sword gains its two, and one put on as the only blow its twenty-five.
+    #[test]
+    fn a_blow_worn_behind_the_one_struck_with_is_worth_its_worth_beside() {
+        let (right, either, worth) = two_hands();
+        let mut sword = Equipment::with_slot_count(2);
+        sword.equip(1, &right).unwrap();
+        assert_eq!(gain(&sword, 2, &either, |_| false, &worth, 0), Some(2), "beside the sword");
+        assert_eq!(gain(&Equipment::with_slot_count(2), 2, &either, |_| false, &worth, 0), Some(25), "struck with");
+    }
+
+    /// The thing struck with changing changes what the one it displaces as
+    /// the first is worth: a sword put in the right hand ahead of a dagger
+    /// in the left gains its fifty less the dagger's twenty-five, and the
+    /// two the dagger is still worth behind it.
+    #[test]
+    fn a_blow_struck_with_ahead_of_another_leaves_the_other_its_worth_beside() {
+        let (right, _, worth) = two_hands();
+        let mut dagger = Equipment::with_slot_count(2);
+        dagger.equip(2, &EquipShape::in_slot(SlotId::from_raw(1))).unwrap();
+        assert_eq!(gain(&dagger, 1, &right, |_| false, &worth, 0), Some(50 - 25 + 2));
+    }
+
+    /// A thing worth more while a slot is empty, a versatile weapon, is
+    /// worth that only while the slot is: a dagger put in the hand it
+    /// wants free costs it the more, and the weapon put on beside a full
+    /// hand gains no more than its own.
+    #[test]
+    fn a_thing_worth_more_while_a_slot_is_empty_is_worth_it_only_while_it_is() {
+        let (right, left) = (SlotId::from_raw(0), SlotId::from_raw(1));
+        let worth = |i: u32| match i {
+            1 => GearWorth { while_free: Some((left, 10)), ..worth(45, true) },
+            2 => GearWorth { beside: 2, ..worth(25, true) },
+            3 => worth(5, false),
+            _ => worth(0, false),
+        };
+        let mut longsword = Equipment::with_slot_count(2);
+        longsword.equip(1, &EquipShape::in_slot(right)).unwrap();
+        assert_eq!(gain(&longsword, 2, &EquipShape::in_any([right, left]), |_| false, worth, 0), Some(2 - 10), "a dagger beside it costs it its both hands");
+        let mut shield = Equipment::with_slot_count(2);
+        shield.equip(3, &EquipShape::in_slot(left)).unwrap();
+        assert_eq!(gain(&shield, 1, &EquipShape::in_slot(right), |_| false, worth, 0), Some(45), "beside a shield, its one hand");
+        assert_eq!(gain(&Equipment::with_slot_count(2), 1, &EquipShape::in_slot(right), |_| false, worth, 0), Some(45 + 10), "and with the left free, both");
     }
 
     #[test]

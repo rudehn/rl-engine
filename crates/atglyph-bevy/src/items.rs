@@ -112,6 +112,28 @@ pub struct Wearable(pub EquipShape);
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub struct GearScore(pub i32);
 
+/// What a thing with a blow is worth worn behind another worn thing with
+/// one, in the game's [`GearScore`] units, in place of its `GearScore`:
+/// the engine strikes with the first worn blow, so a second one is struck
+/// with only as a game's own rule strikes it, an off-hand dagger's now and
+/// then, or never. Without it the thing is worth its `GearScore` there too,
+/// as it was before a game could say.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub struct BesideScore(pub i32);
+
+/// What a thing is worth beyond its [`GearScore`] while `slot` is empty,
+/// in the game's units: a versatile weapon's roll in both hands while the
+/// other hand is free. A mind weighing a thing for that slot counts what
+/// filling it would cost this one, and one weighing this thing counts the
+/// more only where the slot would be empty.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WhileFreeScore {
+    /// The slot that must be empty.
+    pub slot: atglyph_rules::SlotId,
+    /// What it is worth beyond while it is.
+    pub more: i32,
+}
+
 /// How much the blow an actor strikes with by itself is worth, in the
 /// game's [`GearScore`] units: what a mind gives up when it puts on a thing
 /// with a blow and strikes with that instead.
@@ -1330,6 +1352,10 @@ pub struct Belongings<'w, 's> {
     /// How far the thinker throws each thing, by its own reach.
     throws: crate::throwing::Throws<'w, 's>,
     scores: Query<'w, 's, &'static GearScore>,
+    /// What a thing with a blow is worth behind another, where a game says.
+    besides: Query<'w, 's, &'static BesideScore>,
+    /// What a thing is worth beyond while a slot is empty, where a game says.
+    while_free: Query<'w, 's, &'static WhileFreeScore>,
     lying: Query<'w, 's, Lying, With<Item>>,
     blows: Query<'w, 's, (), (With<Item>, With<crate::combat::MeleeAttack>)>,
     own: Query<'w, 's, &'static OwnBlowScore>,
@@ -1394,26 +1420,28 @@ impl Belongings<'_, '_> {
         bag.items.iter().filter(own).filter_map(|item| told(*item)).collect()
     }
 
-    /// How much better `thinker` would be for wearing `item` in `shape`,
-    /// scored `score`, than for what it would displace and, for a thing
-    /// whose blow it would strike with where it strikes with its own now,
-    /// than for its [`OwnBlowScore`], unless it is marked
+    /// How much better `thinker` would be for wearing `item` in `shape`
+    /// than for what it wears now, every thing worth its [`GearScore`]
+    /// as it would be worn, its [`BesideScore`] behind another blow and
+    /// its [`WhileFreeScore`] more while that slot is empty, and, for a
+    /// thing whose blow it would strike with where it strikes with its own
+    /// now, less its [`OwnBlowScore`], unless it is marked
     /// [`AddsOwnBlow`](crate::combat::AddsOwnBlow) and loses no blow by it;
-    /// `None` when it wears nothing, the
-    /// item is not scored, or putting it on would push off a [`Stuck`]
-    /// thing, which the resolver would refuse.
-    fn gain(&self, thinker: Entity, item: Entity, shape: &Wearable, score: &GearScore) -> Option<i32> {
+    /// `None` when it wears nothing, or putting it on would push off a
+    /// [`Stuck`] thing, which the resolver would refuse.
+    fn gain(&self, thinker: Entity, item: Entity, shape: &Wearable) -> Option<i32> {
         let Ok((_, Some(worn))) = self.bags.get(thinker) else { return None };
         let own_blow = if self.adds.contains(thinker) { 0 } else { self.own.get(thinker).map_or(0, |o| o.0) };
-        atglyph_rules::equip::gain(
-            &worn.0,
-            item,
-            &shape.0,
-            |other| self.stuck.contains(other),
-            score.0,
-            |other| (self.scores.get(other).map_or(0, |s| s.0), self.blows.contains(other)),
-            own_blow,
-        )
+        let worth = |thing: Entity| {
+            let score = self.scores.get(thing).map_or(0, |s| s.0);
+            atglyph_rules::equip::GearWorth {
+                score,
+                beside: self.besides.get(thing).map_or(score, |b| b.0),
+                while_free: self.while_free.get(thing).ok().map(|w| (w.slot, w.more)),
+                blow: self.blows.contains(thing),
+            }
+        };
+        atglyph_rules::equip::gain(&worn.0, item, &shape.0, |other| self.stuck.contains(other), worth, own_blow)
     }
 }
 
@@ -1440,7 +1468,7 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
             if !underfoot && !sight.perceives(&thinking, pos.0, on) {
                 continue;
             }
-            let gain = wearable.zip(score).and_then(|(shape, score)| belongings.gain(thinker, item, shape, score));
+            let gain = wearable.filter(|_| score.is_some()).and_then(|shape| belongings.gain(thinker, item, shape));
             let throw_range = belongings.throws.of(thinker, item).map(|t| t.range);
             items.push(atglyph_rules::ItemView { id: item, pos: pos.0, throw_range, gain });
         }
