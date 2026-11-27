@@ -891,7 +891,7 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         // A shoved actor is drawn where it is seen on its way.
         let at = sliding.as_deref().and_then(|s| s.at(entity)).unwrap_or(pos.0);
         let seen = sight.shows(at, on, concealed);
-        if !seen && !sight.senses(at, on, sensed) {
+        if !seen && !sight.senses(at, on, concealed, sensed) {
             continue;
         }
         if view.to_screen(at).is_none() {
@@ -912,10 +912,13 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         }
         // Lit only when seen: light is what sight sees by, so what is
         // only sensed is drawn in its own look whatever lies on it.
-        let fg = match lighting.filter(|_| seen) {
-            Some(l) => look.shading.light(glyph.fg, l.at(at), at, t),
-            None if seen => glyph.fg,
-            None => look.sensed.recall(glyph.fg),
+        let fg = if !seen {
+            look.sensed.recall(glyph.fg)
+        } else {
+            match lighting {
+                Some(l) => look.shading.light(glyph.fg, l.at(at), at, t),
+                None => glyph.fg,
+            }
         };
         view.put(&mut terminal, at, glyph.ch, fg);
     }

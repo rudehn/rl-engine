@@ -769,7 +769,7 @@ pub struct Concealed;
 /// [`PlayerSight::senses`], and once it is in sight it is seen as anyone
 /// is. The game puts it on and takes it off; the engine reads only whether
 /// it is there.
-#[derive(Component, Debug, Clone, Copy, Default)]
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Sensed;
 
 /// Whether a [`Concealed`] thing at `at` goes unseen by a viewer at
@@ -809,11 +809,12 @@ impl PlayerSight<'_, '_> {
     }
 
     /// Whether the player senses a thing at `at` on `on`, which is
-    /// [`Sensed`] when `sensed`, without seeing it: on the current map and
-    /// not shown, concealment aside, so what is seen is never also sensed.
-    /// With no player, nothing is sensed.
-    pub fn senses(&self, at: Point, on: Option<&OnMap>, sensed: bool) -> bool {
-        sensed && self.viewer().is_some() && on.map_or(MapId::ZERO, |m| m.0) == self.map.current() && !self.shows(at, on, false)
+    /// [`Concealed`] when `concealed` and [`Sensed`] when `sensed`, without
+    /// seeing it: on the current map and not [shown](Self::shows), so what
+    /// is seen is never also sensed and one concealed in the dark within
+    /// sight is still sensed. With no player, nothing is sensed.
+    pub fn senses(&self, at: Point, on: Option<&OnMap>, concealed: bool, sensed: bool) -> bool {
+        sensed && self.viewer().is_some() && on.map_or(MapId::ZERO, |m| m.0) == self.map.current() && !self.shows(at, on, concealed)
     }
 }
 
@@ -1931,11 +1932,15 @@ mod tests {
         rig.app.world_mut().run_system_once(ask).expect("the question ran")
     }
 
+    /// What sensing a thing is read off: where, on which map, and whether
+    /// it is [`Concealed`] and [`Sensed`].
+    type Felt = (&'static Position, Option<&'static OnMap>, Has<Concealed>, Has<Sensed>);
+
     /// Whether the player senses `e` beyond sight.
     fn sensed(rig: &mut Rig, e: Entity) -> bool {
-        let ask = move |sight: PlayerSight, things: Query<(&Position, Option<&OnMap>, Has<Sensed>)>| {
-            let (pos, on, sensed) = things.get(e).expect("the thing");
-            sight.senses(pos.0, on, sensed)
+        let ask = move |sight: PlayerSight, things: Query<Felt>| {
+            let (pos, on, concealed, sensed) = things.get(e).expect("the thing");
+            sight.senses(pos.0, on, concealed, sensed)
         };
         rig.app.world_mut().run_system_once(ask).expect("the question ran")
     }
@@ -1955,6 +1960,19 @@ mod tests {
         assert!(shown(&mut rig, near) && !sensed(&mut rig, near), "in sight it is seen, not sensed");
         assert!(!sensed(&mut rig, plain), "an actor not marked is not sensed");
         assert!(!sensed(&mut rig, elsewhere), "nor one on another map");
+    }
+
+    /// A [`Sensed`] actor [`Concealed`] in the dark within the player's
+    /// sight is not shown, so it is sensed, until it stands beside the
+    /// player and is seen.
+    #[test]
+    fn a_sensed_actor_concealed_in_the_dark_within_sight_is_still_sensed() {
+        let mut rig = Rig::new(Some(Light::DARK), Some(6));
+        let hiding = rig.app.world_mut().spawn((Actor, Sensed, Concealed, Position(Point::new(9, 4)), OnMap(MapId(1)))).id();
+        assert!(rig.sees(Point::new(9, 4)), "its cell is in sight");
+        assert!(!shown(&mut rig, hiding) && sensed(&mut rig, hiding), "concealed, it is not seen, and sensed");
+        rig.app.world_mut().entity_mut(hiding).insert(Position(Point::new(6, 4)));
+        assert!(shown(&mut rig, hiding) && !sensed(&mut rig, hiding), "beside the player it is seen, and so not sensed");
     }
 
     /// The player sees four tiles into the dark by dark sight: a plain

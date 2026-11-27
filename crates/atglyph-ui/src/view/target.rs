@@ -30,6 +30,14 @@
 //! stops on any actor but whoever sends it. The direction keys still reach
 //! every cell, and wherever the cursor goes the [`Focus`] follows.
 //!
+//! The aim names, rows and reads the odds of only what the player sees,
+//! by [`PlayerSight::shows`], the question the map and the look cursor
+//! ask: a shot is confirmed only at someone shown, and the box never
+//! names who a flight or a footprint would catch out of sight, nor one
+//! only [`Sensed`]. A throw or a use at such a cell still flies there and
+//! lands by its resolver's own rules; only what the aim chooses and tells
+//! is held to sight.
+//!
 //! What an aim was confirmed at is remembered apart from the focus, as
 //! `LastAimed`, and the next aim opens on it when nothing is picked out.
 //! The two are kept apart because they answer different questions: the
@@ -336,6 +344,22 @@ impl Pointing {
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LastAimed(pub Option<Entity>);
 
+/// Whether the player sees someone, by the one question of sight every
+/// view asks, for what the aim chooses and names.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct AimSight<'w, 's> {
+    sight: PlayerSight<'w, 's>,
+    things: Query<'w, 's, (&'static Position, Option<&'static OnMap>, Has<Concealed>)>,
+}
+
+impl AimSight<'_, '_> {
+    /// Whether `who` is shown to the player, or is `user`, whom an aim
+    /// always knows of since it is the one aiming.
+    fn to(&self, user: Entity, who: Entity) -> bool {
+        who == user || self.things.get(who).is_ok_and(|(pos, on, concealed)| self.sight.shows(pos.0, on, concealed))
+    }
+}
+
 /// Everything the cursor steers by.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Aiming<'w, 's> {
@@ -361,6 +385,8 @@ pub struct Aiming<'w, 's> {
     /// spends and is worn in, for whether it may be used at all.
     bags: Query<'w, 's, (&'static Inventory, Option<&'static Equipped>)>,
     things: Query<'w, 's, (Option<&'static Consumable>, Has<Wearable>, Has<Unknown>)>,
+    /// Whom the player sees, the only ones a shot is confirmed at.
+    shown: AimSight<'w, 's>,
 }
 
 impl Aiming<'_, '_> {
@@ -573,8 +599,8 @@ pub(crate) fn aim_cursor(mut view: ResMut<TargetView>, mut modals: ResMut<Modals
                     // under the cursor there is no attack to write, and the
                     // box already says there is no target, so the cursor
                     // stays up for the player to move.
-                    let Some(target) = mark(&aiming.occupancy, user, view.cursor, |who| aiming.living.contains(who) && !aiming.bystanders.spares(user, who))
-                    else {
+                    let may = |who| aiming.living.contains(who) && !aiming.bystanders.spares(user, who) && aiming.shown.to(user, who);
+                    let Some(target) = mark(&aiming.occupancy, user, view.cursor, may) else {
                         return;
                     };
                     intents.attacks.write(Intent::new(user, Attack(target)));
@@ -591,9 +617,9 @@ pub(crate) fn aim_cursor(mut view: ResMut<TargetView>, mut modals: ResMut<Modals
 }
 
 /// Who a shot at `cell` is at: whoever stands there that `may` allows,
-/// the living the shooter does not spare, never the one shooting. The one
-/// rule the cursor writes the attack by and the preview names its target
-/// by.
+/// the living the shooter does not spare and the player sees, never the
+/// one shooting. The one rule the cursor writes the attack by and the
+/// preview names its target by.
 fn mark(occupancy: &Occupancy, user: Entity, cell: Point, may: impl Fn(Entity) -> bool) -> Option<Entity> {
     occupancy.first_at(cell).filter(|who| *who != user && may(*who))
 }
@@ -665,12 +691,19 @@ pub struct TargetReach<'w, 's> {
     unknown: Query<'w, 's, (), With<Unknown>>,
     /// The accuracy the user seems to have, where a game says.
     seems: Query<'w, 's, &'static crate::view::Seems>,
+    /// Whom the player sees, the only ones the box names or reads odds
+    /// against.
+    shown: AimSight<'w, 's>,
 }
 
 impl TargetReach<'_, '_> {
     /// A row for `who` as `user` would see it under the cursor, if it is
-    /// anything a row can be made of.
+    /// anything a row can be made of and the player sees it: the box names
+    /// nobody the map does not show as seen.
     fn row(&self, user: Entity, from: Point, who: Entity) -> Option<Row> {
+        if !self.shown.to(user, who) {
+            return None;
+        }
         let (entity, at, name, glyph, health) = self.subjects.get(who).ok()?;
         let label = name.map(|n| n.as_str().to_string()).unwrap_or_default();
         // A blank glyph draws nothing and invents no colour, the same
@@ -727,7 +760,7 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // at one of them.
         let spared = |who: Entity| reach.bystanders.spares(user, who);
         let flies = shot(&reach.map, &reach.occupancy, from, view.cursor, gun.range, spared);
-        let target = mark(&reach.occupancy, user, view.cursor, |who| reach.living.contains(who) && !spared(who));
+        let target = mark(&reach.occupancy, user, view.cursor, |who| reach.living.contains(who) && !spared(who) && reach.shown.to(user, who));
         // Point blank is a blow, struck with whatever the user fights with
         // in hand; anything further needs a clear line to the target.
         let point_blank = atglyph_core::geometry::is_adjacent(from, view.cursor);
@@ -764,8 +797,9 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // Rolled against whoever living the flight strikes first, as the
         // resolver rolls, which need not be who the cursor is on; the range
         // read is to where it strikes, the distance the chance was worked
-        // out at, so the two lines of the box agree.
-        let struck = thrown.struck.filter(|who| reach.living.contains(*who));
+        // out at, so the two lines of the box agree. Only someone the
+        // player sees, so the box reads no chance against one it does not.
+        let struck = thrown.struck.filter(|who| reach.living.contains(*who) && reach.shown.to(user, *who));
         let reaches = match (struck, thrown.path.last()) {
             (Some(_), Some(end)) => *end,
             _ => view.cursor,
@@ -1775,6 +1809,70 @@ mod tests {
         let view = stage.app.world().resource::<TargetView>();
         assert_eq!(view.cursor, at.offset(5, 0));
         assert_eq!(view.why, vec![Blocked::OutOfReach], "five tiles is past a gun that reaches three");
+    }
+
+    /// A player who shoots and throws as far as twenty tiles, with odds
+    /// rolled, `them` standing `dx` tiles off, and a knife in the bag.
+    fn aims_at(dx: i32) -> (Stage, Entity, Entity) {
+        let mut stage = Stage::new_with((ThrowingPlugin, TargetViewPlugin), percent);
+        let (user, kind) = (stage.player, stage.kind);
+        stage.app.world_mut().entity_mut(user).insert(RangedAttack::new(kind, atglyph_core::DiceRoll::flat(2), 20));
+        let knife = stage.app.world_mut().spawn((Item, Name::new("knife"), Throwable::new(Some(20), Some((kind, atglyph_core::DiceRoll::flat(2)))))).id();
+        stage.app.world_mut().get_mut::<Inventory>(user).expect("a bag").items.push(knife);
+        let them = stage.actor("them", 't', dx, 0);
+        stage.tick();
+        (stage, them, knife)
+    }
+
+    /// What the box says with the cursor put on `at`: whom it names and
+    /// whether it reads a chance.
+    fn told_at(stage: &mut Stage, at: Point) -> (Vec<Entity>, bool) {
+        stage.app.world_mut().resource_mut::<TargetView>().cursor = at;
+        stage.tick();
+        let view = stage.app.world().resource::<TargetView>();
+        (view.targets.iter().map(|r| r.entity).collect(), view.odds.is_some())
+    }
+
+    fn attacks(stage: &mut Stage) -> Vec<Entity> {
+        stage.app.world_mut().resource_mut::<Messages<Intent<Attack>>>().drain().map(|i| i.action.0).collect()
+    }
+
+    /// An actor [`Sensed`] beyond sight is drawn, but the aim is held to
+    /// what is seen: a shot or a throw with the cursor on it names nobody
+    /// and reads no chance, and a shot is not confirmed at it.
+    #[test]
+    fn the_aim_never_names_or_reads_an_actor_the_player_does_not_see() {
+        let (mut stage, them, knife) = aims_at(13);
+        stage.app.world_mut().entity_mut(them).insert(Sensed);
+        let (user, there) = (stage.player, stage.at.offset(13, 0));
+        stage.app.world_mut().write_message(AimFire { user });
+        stage.tick();
+        assert_eq!(told_at(&mut stage, there), (Vec::new(), false), "a shot names it not and reads no chance");
+        let _ = attacks(&mut stage);
+        stage.press(KeyCode::Enter);
+        assert!(attacks(&mut stage).is_empty(), "and is not confirmed at it");
+        stage.press(KeyCode::Escape);
+        stage.app.world_mut().write_message(AimThrow { user, item: knife });
+        stage.tick();
+        assert_eq!(told_at(&mut stage, there), (Vec::new(), false), "nor does a throw");
+    }
+
+    /// The same aims at an actor in sight name it, read the chance and
+    /// shoot it, as they always have.
+    #[test]
+    fn an_actor_in_sight_under_the_aim_is_named_as_before() {
+        let (mut stage, them, knife) = aims_at(5);
+        stage.app.world_mut().entity_mut(them).insert(Sensed);
+        let (user, there) = (stage.player, stage.at.offset(5, 0));
+        stage.app.world_mut().write_message(AimFire { user });
+        stage.tick();
+        assert_eq!(told_at(&mut stage, there), (vec![them], true), "a shot names it and reads the chance");
+        let _ = attacks(&mut stage);
+        stage.press(KeyCode::Enter);
+        assert_eq!(attacks(&mut stage), vec![them], "and is confirmed at it");
+        stage.app.world_mut().write_message(AimThrow { user, item: knife });
+        stage.tick();
+        assert_eq!(told_at(&mut stage, there), (vec![them], true), "and so does a throw");
     }
 
     /// A user with nothing to shoot with opens no cursor.

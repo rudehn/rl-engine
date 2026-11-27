@@ -487,7 +487,7 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
         .filter_map(|subject| {
             let (_, pos, _, _, on, concealed, sensed) = subject;
             let seen = duelists.sight.shows(pos.0, on, concealed);
-            (seen || duelists.sight.senses(pos.0, on, sensed)).then_some((seen, subject))
+            (seen || duelists.sight.senses(pos.0, on, concealed, sensed)).then_some((seen, subject))
         })
         .max_by_key(|(seen, (entity, _, _, glyph, ..))| (*seen, Some(*entity) == focused, glyph.layer));
     let Some((seen, (entity, pos, name, glyph, on, _, _))) = under else { return };
@@ -1429,6 +1429,32 @@ mod tests {
         assert_eq!((subject.health, subject.relation), (None, None), "nothing of how it is or stands");
         assert!(view.duel.is_none() && view.odds.is_none(), "no forecast and no chance");
         assert!(view.wields.is_empty() && view.wears.is_empty() && view.shield.is_none(), "nothing it has on");
+    }
+
+    /// On a cell where one actor is seen and another, [`Concealed`] in the
+    /// dark, only sensed, the cursor reads the one seen, whatever is drawn
+    /// higher, and the sensed one once it is alone there.
+    #[test]
+    fn of_two_on_a_cell_the_one_seen_is_read_before_the_one_sensed() {
+        let mut stage = Stage::new_with(InspectViewPlugin, |app| {
+            app.add_plugins(LightingPlugin);
+            let player = app.world_mut().query_filtered::<Entity, With<Player>>().single(app.world()).expect("the player");
+            app.world_mut().entity_mut(player).insert(DarkSight(6));
+        });
+        let seen = stage.actor("seen one", 's', 4, 0);
+        let sensed = stage.actor("sensed one", 'z', 4, 0);
+        stage.app.world_mut().entity_mut(sensed).insert((Sensed, Concealed, Glyph::new('z', Color::WHITE).on_layer(9)));
+        stage.tick();
+        let at = stage.at.offset(4, 0);
+        look_at(&mut stage, at);
+        let read = |stage: &Stage| {
+            let view = stage.app.world().resource::<InspectView>();
+            (view.subject.as_ref().map(|s| s.entity), view.sensed)
+        };
+        assert_eq!(read(&stage), (Some(seen), false), "the one seen, though the sensed one is drawn higher");
+        stage.app.world_mut().despawn(seen);
+        stage.tick();
+        assert_eq!(read(&stage), (Some(sensed), true), "and the sensed one, alone");
     }
 
     /// Sensed and in sight, an actor is examined as anyone seen is.
