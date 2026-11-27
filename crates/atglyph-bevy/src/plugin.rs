@@ -344,7 +344,16 @@ impl Plugin for CorePlugin {
             .configure_sets(Turn, ReactSet::Lend.in_set(TurnSet::React).after(ReactSet::Settle))
             .configure_sets(
                 Turn,
-                (ResolveSet::Redirect, ResolveSet::Travel, ResolveSet::Act, ResolveSet::Triggers, ResolveSet::Fields, ResolveSet::Effects, ResolveSet::Damage)
+                (
+                    ResolveSet::FollowUp,
+                    ResolveSet::Redirect,
+                    ResolveSet::Travel,
+                    ResolveSet::Act,
+                    ResolveSet::Triggers,
+                    ResolveSet::Fields,
+                    ResolveSet::Effects,
+                    ResolveSet::Damage,
+                )
                     .chain()
                     .in_set(TurnSet::Resolve),
             )
@@ -690,6 +699,10 @@ pub enum ReactSet {
 /// its turn.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResolveSet {
+    /// What the last pass's reactions asked to follow from what was done:
+    /// a [`FreeStrike`](crate::combat::FreeStrike), first in the pass so it
+    /// lands before anyone moves.
+    FollowUp,
     /// Where one intent becomes another before anything claims the turn:
     /// a bump becomes a step, an opening or a blow. An alternate action of
     /// a game's own reads its intent here, writes the one it comes to, and

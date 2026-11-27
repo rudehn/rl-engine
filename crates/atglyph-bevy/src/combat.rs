@@ -762,6 +762,45 @@ pub struct Struck {
     pub with: Option<Entity>,
     /// Whether it was a shot rather than a blow in reach.
     pub ranged: bool,
+    /// Whether it was a [`FreeStrike`] rather than an attack its attacker
+    /// spent a turn on: what a game's own rule for striking again reads, so
+    /// a strike it asked for never sets off another.
+    pub free: bool,
+}
+
+/// Asks for a blow with one worn thing in particular, at no cost to its
+/// striker's time: a second weapon's strike, a riposte, a cleave.
+///
+/// The engine strikes with the first worn thing that has a blow, so a game
+/// that wants a blow with another thing, at a moment of its own choosing,
+/// asks for it here, and the blow goes through everything an ordinary blow
+/// does: the target's shield, the hit model's roll, the blow on the
+/// unaware, the thing's and the striker's `hit` triggers, its look, a
+/// [`Struck`] marked [`free`](Struck::free), and its damage in the pass.
+///
+/// It is `with`'s own blow alone: its roll, kind, unaware percent,
+/// penetration and scaling, with the striker's attack stat added only when
+/// `attack_stat` says, and never the striker's own blow beside it, a
+/// second roll kept for the best, the extra strikes worn things add, or a
+/// shape's other foes. It claims no turn and spends no time.
+///
+/// Resolved in [`ResolveSet::FollowUp`](crate::plugin::ResolveSet::FollowUp),
+/// first in a pass, so one asked for in [`TurnSet::React`](crate::plugin::TurnSet::React)
+/// lands at the start of the next pass, before anyone moves. Refused,
+/// doing nothing, when `with` is not worn by `attacker`, has no blow or no
+/// charge, or `target` is not alive, not beside `attacker`, or one it
+/// spares.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FreeStrike {
+    /// Who strikes.
+    pub attacker: Entity,
+    /// At whom.
+    pub target: Entity,
+    /// The worn thing it strikes with.
+    pub with: Entity,
+    /// Whether the striker's attack stat adds to the roll, as it does to an
+    /// ordinary blow.
+    pub attack_stat: bool,
 }
 
 /// How damage reached whoever took it, for whoever says what happened.
@@ -1558,7 +1597,7 @@ pub(crate) fn resolve_attacks(
             continue;
         };
         resolution.done_as(actor, loadout.attack_cost(actor, cost), crate::turn::Pace::Attack);
-        struck.write(Struck { attacker: actor, target, with: from, ranged });
+        struck.write(Struck { attacker: actor, target, with: from, ranged, free: false });
         // What the weapon does when it is used, whatever it strikes: a
         // wand's charge, a trigger on firing.
         if let Some(item) = from {
@@ -1578,69 +1617,27 @@ pub(crate) fn resolve_attacks(
             };
             struck_at.extend(reached(shape, pos.0, (target, target_pos.0), gun.map(|(_, r)| r.range), map, occupancy, foe));
         }
-        let strikes = loadout.strikes(actor);
-        let answers = |t: &&crate::effects::Triggers| t.on(crate::effects::TriggerKinds::HIT).next().is_some();
-        let own = carried.get(actor).ok().filter(answers).cloned();
-        let carried = from.and_then(|item| carried.get(item).ok()).filter(answers).cloned();
-        let reach = if ranged { DamageRoute::Shot } else { DamageRoute::Melee };
-        let mut landings = Vec::with_capacity(struck_at.len());
-        for &(foe, at) in &struck_at {
-            // The shield first, as the attack arrives: a blow turned aside
-            // is never rolled to land, so it draws no hit and no damage.
-            // With `dodge_first` the hit is drawn first and the shield is
-            // asked only of a blow that would have hit.
-            let (blocked, wide) = if dodge_first {
-                let wide = marks.odds(actor, foe, attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
-                (if wide { None } else { guarding.block(foe, actor, reach, &mut rng) }, wide)
-            } else {
-                let blocked = guarding.block(foe, actor, reach, &mut rng);
-                let wide = blocked.is_none() && marks.odds(actor, foe, attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
-                (blocked, wide)
-            };
-            // Read as the blow is rolled. The blow is what wakes the one it
-            // lands on, and only once the turn's consequences are read, in
-            // `TurnSet::React`, so every foe a sweep catches unaware is
-            // struck as one.
-            let worth = unaware.filter(|_| watchers.unaware(foe, actor)).unwrap_or(100);
-            let mut hits = Vec::new();
-            if !wide && blocked.is_none() {
-                // Floored where it is rolled: a blow that rolls below zero
-                // has missed, and the pipeline would read a negative one as
-                // a heal. A roll beside it is summed in first, so the two
-                // are one hit and armor meets them once.
-                // Rolled best of as many times as the attacker's blow asks,
-                // each floored as a single roll is; a shot rolls once.
-                let tries = if ranged { 1 } else { loadout.blow_rolls(actor) };
-                let rolled = (0..tries)
-                    .map(|_| match also {
-                        Some(also) => (dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
-                        None => dice.roll_at_least(&mut **rng, 0),
-                    })
-                    .max()
-                    .unwrap_or(0);
-                hits.push(Hit::by(actor, kind, rolled).piercing(penetration));
-                hits.extend(strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(penetration)));
-                for hit in &mut hits {
-                    hit.amount = atglyph_rules::arms::scale_unaware(hit.amount, worth);
-                    if let Some(pct) = scale {
-                        hit.amount = atglyph_rules::arms::scale_pct(hit.amount, pct);
-                    }
-                }
-            }
-            let shot = ShotLanding {
-                target: foe,
-                attacker: actor,
-                with: from,
-                carried: carried.clone(),
-                own: own.clone(),
-                stand_in: None,
-                reach,
-                hits,
-                missed: wide,
-                blocked,
-            };
-            landings.push((shot, at));
-        }
+        let (own, carried) = hit_triggers(carried, actor, from);
+        let swing = Swing {
+            actor,
+            from,
+            attempt,
+            reach: if ranged { DamageRoute::Shot } else { DamageRoute::Melee },
+            kind,
+            dice,
+            also,
+            // A blow is rolled best of as many times as its attacker's blow
+            // asks; a shot rolls once.
+            tries: if ranged { 1 } else { loadout.blow_rolls(actor) },
+            strikes: loadout.strikes(actor),
+            penetration,
+            unaware,
+            scale,
+            carried,
+            own,
+        };
+        let landings: Vec<(ShotLanding, Point)> =
+            struck_at.iter().map(|&(foe, at)| (meet(&swing, foe, dodge_first, marks, &mut guarding, watchers, &mut rng), at)).collect();
         match (look, ranged) {
             (Some(look), true) => {
                 // One flight, to the farthest a pierce runs on to; a sweep's
@@ -1666,6 +1663,169 @@ pub(crate) fn resolve_attacks(
         for (shot, at) in landings {
             land(shot, at, &mut damage, fired, foiled);
         }
+    }
+}
+
+/// One swing as every foe it reaches meets it: who made it, with what,
+/// and every roll it lands, the same for each foe.
+struct Swing<'a> {
+    actor: Entity,
+    /// The worn thing it was made with, `None` for the attacker's own.
+    from: Option<Entity>,
+    attempt: crate::accuracy::Attempt<'a>,
+    reach: DamageRoute,
+    kind: DamageKindId,
+    dice: DiceRoll,
+    /// The roll landing in the same hit as `dice`.
+    also: Option<DiceRoll>,
+    /// How many times the main roll is rolled, the highest kept.
+    tries: u32,
+    /// The extra strikes beside it.
+    strikes: Vec<(DamageKindId, DiceRoll)>,
+    penetration: u32,
+    /// What it is worth on the unaware, in percent, `None` nothing more.
+    unaware: Option<u32>,
+    scale: Option<i32>,
+    /// The thing's triggers that answer `hit`, taken as it struck.
+    carried: Option<crate::effects::Triggers>,
+    /// The attacker's own triggers that answer `hit`.
+    own: Option<crate::effects::Triggers>,
+}
+
+/// The attacker's own triggers and those of the thing it struck with,
+/// each only where it answers `hit`, taken as the attack is made: what the
+/// one it lands on will have landed on it.
+fn hit_triggers(
+    triggers: &Query<&crate::effects::Triggers>,
+    actor: Entity,
+    from: Option<Entity>,
+) -> (Option<crate::effects::Triggers>, Option<crate::effects::Triggers>) {
+    let answers = |t: &&crate::effects::Triggers| t.on(crate::effects::TriggerKinds::HIT).next().is_some();
+    let own = triggers.get(actor).ok().filter(answers).cloned();
+    let carried = from.and_then(|item| triggers.get(item).ok()).filter(answers).cloned();
+    (own, carried)
+}
+
+/// What `foe` meets of `swing`, rolled on the combat stream: its shield,
+/// then the hit model's roll, or the roll and then the shield under
+/// `dodge_first`, and the hits it takes when neither stopped it. The one
+/// path every blow and shot takes to whoever it reaches, so an ordinary
+/// attack and a [`FreeStrike`] land alike.
+fn meet(
+    swing: &Swing,
+    foe: Entity,
+    dodge_first: bool,
+    marks: &crate::accuracy::Marksmanship,
+    guarding: &mut crate::shields::Guarding,
+    watchers: &crate::stealth::Watchers,
+    rng: &mut CombatRng,
+) -> ShotLanding {
+    let actor = swing.actor;
+    // The shield first, as the attack arrives: a blow turned aside is never
+    // rolled to land, so it draws no hit and no damage. With `dodge_first`
+    // the hit is drawn first and the shield is asked only of a blow that
+    // would have hit.
+    let (blocked, wide) = if dodge_first {
+        let wide = marks.odds(actor, foe, swing.attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+        (if wide { None } else { guarding.block(foe, actor, swing.reach, rng) }, wide)
+    } else {
+        let blocked = guarding.block(foe, actor, swing.reach, rng);
+        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+        (blocked, wide)
+    };
+    // Read as the blow is rolled. The blow is what wakes the one it lands
+    // on, and only once the turn's consequences are read, in
+    // `TurnSet::React`, so every foe a sweep catches unaware is struck as
+    // one.
+    let worth = swing.unaware.filter(|_| watchers.unaware(foe, actor)).unwrap_or(100);
+    let mut hits = Vec::new();
+    if !wide && blocked.is_none() {
+        // Floored where it is rolled: a blow that rolls below zero has
+        // missed, and the pipeline would read a negative one as a heal. A
+        // roll beside it is summed in first, so the two are one hit and
+        // armor meets them once. Rolled best of `tries`, each floored as a
+        // single roll is.
+        let rolled = (0..swing.tries)
+            .map(|_| match swing.also {
+                Some(also) => (swing.dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
+                None => swing.dice.roll_at_least(&mut **rng, 0),
+            })
+            .max()
+            .unwrap_or(0);
+        hits.push(Hit::by(actor, swing.kind, rolled).piercing(swing.penetration));
+        hits.extend(swing.strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(swing.penetration)));
+        for hit in &mut hits {
+            hit.amount = atglyph_rules::arms::scale_unaware(hit.amount, worth);
+            if let Some(pct) = swing.scale {
+                hit.amount = atglyph_rules::arms::scale_pct(hit.amount, pct);
+            }
+        }
+    }
+    ShotLanding {
+        target: foe,
+        attacker: actor,
+        with: swing.from,
+        carried: swing.carried.clone(),
+        own: swing.own.clone(),
+        stand_in: None,
+        reach: swing.reach,
+        hits,
+        missed: wide,
+        blocked,
+    }
+}
+
+/// Answers every [`FreeStrike`] asked for: a blow with the worn thing it
+/// names, met by its target as any blow is, at no cost to its striker.
+///
+/// First in the pass, so a strike asked for in the last pass's
+/// [`TurnSet::React`](crate::plugin::TurnSet::React) lands before anyone
+/// moves; a target that died or stepped away since is out of reach, and
+/// the strike does nothing.
+pub(crate) fn resolve_free_strikes(
+    mut asked: MessageReader<FreeStrike>,
+    mut damage: MessageWriter<DamageEvent>,
+    mut rng: ResMut<CombatRng>,
+    mut arena: Arena,
+    shown: Shown,
+    mut guarding: crate::shields::Guarding,
+) {
+    let Arena { targets, loadout, struck, fired, carried, marks, foiled, alive, sides, rules, watchers, .. } = &mut arena;
+    let Shown { mut cues, .. } = shown;
+    let house = rules.as_deref().and_then(|r| r.unaware);
+    let dodge_first = rules.as_deref().is_some_and(|r| r.dodge_first);
+    for &FreeStrike { attacker, target, with, attack_stat } in asked.read() {
+        let (Ok(from), Ok(to)) = (targets.get(attacker), targets.get(target)) else { continue };
+        let (from, to) = (from.0, to.0);
+        if !alive.contains(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) || !loadout.charged(with) {
+            continue;
+        }
+        let Some(blow) = loadout.worn(attacker).find(|(item, ..)| *item == with).and_then(|(_, _, melee, ..)| melee.copied()) else { continue };
+        let bonus = if attack_stat { loadout.attack_bonus(attacker, Delivery::Melee) } else { 0 };
+        struck.write(Struck { attacker, target, with: Some(with), ranged: false, free: true });
+        fired.write(crate::effects::Fired { on: with, moment: crate::effects::TriggerKinds::FIRE, by: Some(attacker), at: from });
+        let (own, carried) = hit_triggers(carried, attacker, Some(with));
+        let swing = Swing {
+            actor: attacker,
+            from: Some(with),
+            attempt: crate::accuracy::Attempt::Blow,
+            reach: DamageRoute::Melee,
+            kind: blow.kind,
+            dice: DiceRoll { bonus: blow.dice.bonus + bonus, ..blow.dice },
+            also: None,
+            tries: 1,
+            strikes: Vec::new(),
+            penetration: blow.penetration,
+            unaware: blow.unaware.or(house),
+            scale: blow.scales_with.map(|stat| loadout.scale_pct(attacker, Some(stat))),
+            carried,
+            own,
+        };
+        let shot = meet(&swing, target, dodge_first, marks, &mut guarding, watchers, &mut rng);
+        if let Some(look) = blow.look {
+            cues.write(Cued { actor: attacker, cue: Cue::Burst { on: vec![Anchor::on(target, to)], look: LookOf::Given(look), from: None } });
+        }
+        land(shot, to, &mut damage, fired, foiled);
     }
 }
 
@@ -2084,6 +2244,7 @@ impl Plugin for CombatPlugin {
             // then the queue simply stays empty.
             .add_message::<crate::effects::Fired>()
             .add_message::<Struck>()
+            .add_message::<FreeStrike>()
             .add_message::<crate::accuracy::Missed>()
             // Written by the resolvers whether or not the game added
             // shields, which then never turn anything aside.
@@ -2100,6 +2261,7 @@ impl Plugin for CombatPlugin {
                 Turn,
                 (land_shots.in_set(crate::plugin::LandSet::Shot), resolve_attacks.in_set(ResolveSet::Act), keep_shooters.in_set(ResolveSet::Act)).chain(),
             )
+            .add_systems(Turn, resolve_free_strikes.in_set(ResolveSet::FollowUp))
             .add_systems(Turn, (apply_damage, apply_healing).chain().in_set(ResolveSet::Damage))
             .add_systems(Turn, end_run_on_player_death.in_set(crate::plugin::TurnSet::React))
             .add_systems(Turn, process_deaths.in_set(CleanupSet::Remove))
@@ -4369,5 +4531,128 @@ mod tests {
             assert_eq!(accuracy(&mut app, who, Delivery::Shot), Some(80));
             assert_eq!(accuracy(&mut app, who, Delivery::Thrown), Some(80));
         }
+    }
+
+    /// A player with a fist of one, a flat five worn in the first slot and
+    /// a flat two in the second, and a third thing carried and not worn;
+    /// a foe beside them and one two cells off, each of a thousand health.
+    /// The player's things and foes: the five, the two, the loose one, the
+    /// foe beside, the foe off.
+    fn free_striker(plugins: impl FnOnce(&mut App)) -> (App, Entity, [Entity; 3], [Entity; 2]) {
+        use atglyph_rules::{EquipShape, Equipment, SlotId};
+        let (mut app, _, player, foes) = crowd_with(plugins, 0, |kind| MeleeAttack::new(kind, DiceRoll::flat(1)), &[((1, 0), THEIRS), ((2, 0), THEIRS)]);
+        let kind = app.world().get::<MeleeAttack>(player).unwrap().kind;
+        let (first, second) = (SlotId::from_raw(0), SlotId::from_raw(1));
+        let mut item = |roll: i32, slot: SlotId| {
+            app.world_mut().spawn((crate::items::Item, MeleeAttack::new(kind, DiceRoll::flat(roll)), crate::items::Wearable(EquipShape::in_slot(slot)))).id()
+        };
+        let (five, two, loose) = (item(5, first), item(2, second), item(3, first));
+        let mut worn = Equipment::with_slot_count(2);
+        worn.equip(five, &EquipShape::in_slot(first)).unwrap();
+        worn.equip(two, &EquipShape::in_slot(second)).unwrap();
+        app.world_mut().entity_mut(player).insert((crate::items::Inventory { items: vec![five, two, loose] }, crate::items::Equipped(worn)));
+        app.init_resource::<Heard>().add_systems(PostUpdate, hear);
+        app.update();
+        app.world_mut().resource_mut::<Heard>().0.clear();
+        (app, player, [five, two, loose], [foes[0], foes[1]])
+    }
+
+    /// Asks for a free strike by `attacker` on `target` with `with`, and
+    /// runs the pass that resolves it.
+    fn free_strike(app: &mut App, attacker: Entity, target: Entity, with: Entity, attack_stat: bool) {
+        app.world_mut().write_message(FreeStrike { attacker, target, with, attack_stat });
+        app.update();
+    }
+
+    /// A free strike strikes with the item it names, not the first worn
+    /// thing with a blow, which an ordinary blow would swing.
+    #[test]
+    fn a_free_strike_strikes_with_the_item_it_names() {
+        let (mut app, player, [_, two, _], [beside, _]) = free_striker(|_| {});
+        free_strike(&mut app, player, beside, two, false);
+        assert_eq!(1000 - hp(&app, beside), 2, "the second thing's two, not the first's five");
+    }
+
+    /// A free strike claims no turn and spends no time: the striker holds
+    /// its turn still, the clock stands, and its blow in that turn lands.
+    #[test]
+    fn a_free_strike_costs_no_time() {
+        let (mut app, player, [_, two, _], [beside, _]) = free_striker(|_| {});
+        assert!(app.world().get::<MyTurn>(player).is_some(), "the player holds the turn to begin with");
+        let now = app.world().resource::<Turns>().now();
+        free_strike(&mut app, player, beside, two, false);
+        assert!(app.world().get::<MyTurn>(player).is_some(), "and still holds it");
+        assert_eq!(app.world().resource::<Turns>().now(), now, "the clock stands");
+        attack(&mut app, player, beside);
+        assert_eq!(1000 - hp(&app, beside), 2 + 5, "the turn's own blow lands after it");
+    }
+
+    /// A free strike with a thing its striker carries and does not wear
+    /// does nothing at all.
+    #[test]
+    fn a_free_strike_with_an_item_not_worn_does_nothing() {
+        let (mut app, player, [_, _, loose], [beside, _]) = free_striker(|_| {});
+        free_strike(&mut app, player, beside, loose, false);
+        assert_eq!(hp(&app, beside), 1000);
+        assert!(app.world().resource::<Heard>().0.is_empty(), "and no attack was made");
+    }
+
+    /// A free strike at one out of reach does nothing at all: a blow is a
+    /// blow, struck beside its target.
+    #[test]
+    fn a_free_strike_at_one_out_of_reach_does_nothing() {
+        let (mut app, player, [_, two, _], [_, off]) = free_striker(|_| {});
+        free_strike(&mut app, player, off, two, false);
+        assert_eq!(hp(&app, off), 1000);
+        assert!(app.world().resource::<Heard>().0.is_empty(), "and no attack was made");
+    }
+
+    /// The striker's attack stat adds to a free strike's roll only when
+    /// the strike asks for it.
+    #[test]
+    fn a_free_strike_adds_the_attack_stat_only_when_asked() {
+        use atglyph_rules::StatDef;
+        let (mut app, player, [_, two, _], [beside, _]) = free_striker(|_| {});
+        let stats = Registry::from_defs(vec![StatDef::new("attack", 3)]).unwrap();
+        let attack_stat = stats.expect("attack");
+        app.world_mut().resource_mut::<Registries>().stats = stats;
+        app.world_mut().resource_mut::<CombatRules>().attack = Some(attack_stat);
+        free_strike(&mut app, player, beside, two, false);
+        assert_eq!(1000 - hp(&app, beside), 2, "without the stat");
+        free_strike(&mut app, player, beside, two, true);
+        assert_eq!(1000 - hp(&app, beside), 2 + (2 + 3), "and with it");
+    }
+
+    /// A free strike on a target that has not noticed its striker lands at
+    /// the unaware percent, as any blow does.
+    #[test]
+    fn a_free_strike_on_the_unaware_lands_at_the_unaware_percent() {
+        let (mut app, player, [_, two, _], [beside, _]) = free_striker(|app| {
+            app.add_plugins((crate::minds::MindsPlugin, crate::stealth::StealthPlugin::per_observer()));
+        });
+        app.world_mut().entity_mut(player).insert(crate::stealth::Stealth::default());
+        app.world_mut().entity_mut(beside).insert(crate::stealth::Notice::default());
+        app.world_mut().resource_mut::<CombatRules>().unaware = Some(300);
+        app.update();
+        app.world_mut().get_mut::<crate::stealth::Aware>(beside).unwrap().0.clear();
+        free_strike(&mut app, player, beside, two, false);
+        assert_eq!(1000 - hp(&app, beside), 6, "three times the two");
+    }
+
+    /// A free strike reports its [`Struck`] as free, and an ordinary blow
+    /// its own as not.
+    #[test]
+    fn a_free_strike_reports_struck_as_free() {
+        let (mut app, player, [five, two, _], [beside, _]) = free_striker(|_| {});
+        free_strike(&mut app, player, beside, two, false);
+        attack(&mut app, player, beside);
+        let heard = app.world().resource::<Heard>().0.clone();
+        assert_eq!(
+            heard,
+            vec![
+                Struck { attacker: player, target: beside, with: Some(two), ranged: false, free: true },
+                Struck { attacker: player, target: beside, with: Some(five), ranged: false, free: false },
+            ]
+        );
     }
 }

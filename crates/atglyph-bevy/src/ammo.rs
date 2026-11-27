@@ -279,11 +279,11 @@ mod tests {
         let target = app.world_mut().spawn_empty().id();
         assert!(has_shot(&mut app, actor), "loaded to start");
 
-        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true });
+        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true, free: false });
         resolve(&mut app);
         assert!(has_shot(&mut app, actor), "one spent, one left");
 
-        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true });
+        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true, free: false });
         resolve(&mut app);
         assert!(app.world().get::<RangedAttack>(weapon).is_none(), "dry");
         assert!(!has_shot(&mut app, actor), "loadout finds nothing to fire with");
@@ -321,7 +321,7 @@ mod tests {
         app.world_mut().get_mut::<Inventory>(actor).unwrap().items.push(second);
         let target = app.world_mut().spawn_empty().id();
 
-        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(first), ranged: true });
+        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(first), ranged: true, free: false });
         resolve(&mut app);
         assert!(app.world().get::<RangedAttack>(first).is_none(), "dry: the bag has nothing left");
         assert!(app.world().get::<RangedAttack>(second).is_none(), "dry too: it shares that same now-empty bag");
@@ -358,7 +358,7 @@ mod tests {
         let tag = TagId::from_raw(0);
         let (actor, weapon) = wielder_with(&mut app, tag, &[1]);
         let target = app.world_mut().spawn_empty().id();
-        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true });
+        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(weapon), ranged: true, free: false });
         resolve(&mut app);
         let read = |app: &mut App| -> Vec<AmmoChanged> { app.world_mut().resource_mut::<Messages<AmmoChanged>>().drain().collect() };
         let after_drying = read(&mut app);
@@ -394,7 +394,7 @@ mod tests {
             .id();
         app.world_mut().get_mut::<Inventory>(actor).unwrap().items.push(second);
         let target = app.world_mut().spawn_empty().id();
-        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(first), ranged: true });
+        app.world_mut().write_message(crate::combat::Struck { attacker: actor, target, with: Some(first), ranged: true, free: false });
         app.world_mut().run_schedule(Turn);
         assert!(app.world().get::<RangedAttack>(first).is_none(), "first spent the only unit and is dry");
         assert!(app.world().get::<RangedAttack>(second).is_none(), "second shares that same now-empty bag and must dry in this same pass too");
