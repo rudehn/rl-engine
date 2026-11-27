@@ -785,11 +785,15 @@ pub struct Struck {
 /// shape's other foes. It claims no turn and spends no time.
 ///
 /// Resolved in [`ResolveSet::FollowUp`](crate::plugin::ResolveSet::FollowUp),
-/// first in a pass, so one asked for in [`TurnSet::React`](crate::plugin::TurnSet::React)
-/// lands at the start of the next pass, before anyone moves. Refused,
-/// doing nothing, when `with` is not worn by `attacker`, has no blow or no
-/// charge, or `target` is not alive, not beside `attacker`, or one it
-/// spares.
+/// first in a pass, and no turn is dealt while one waits, so one asked for
+/// in [`TurnSet::React`](crate::plugin::TurnSet::React) lands in the round
+/// of the blow it follows: in the next pass, with its damage, before
+/// anyone moves, and against the shield blocks the round left. Refused,
+/// doing nothing, when `attacker` or `target` has fallen, `with` is not
+/// worn by `attacker` or has no blow or no charge, or `target` is not
+/// beside `attacker` or is one it spares. A game that tells of a strike
+/// as it asks for it asks through [`FreeStrikes`], which says whether it
+/// will land.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FreeStrike {
     /// Who strikes.
@@ -1146,6 +1150,22 @@ impl Loadout<'_, '_> {
     /// roll of a blow or a shot: see [`attack_bonus`].
     fn attack_bonus(&self, who: Entity, delivery: Delivery) -> i32 {
         attack_bonus(self.rules.as_deref(), self.stats.get(who).ok().map(|s| &s.0), self.registries.as_deref(), delivery)
+    }
+
+    /// The blow `attacker` strikes with `with` in a [`FreeStrike`]: `with`'s
+    /// own, the attack stat added to its roll when `attack_stat` says, as it
+    /// is to an ordinary blow; `None` when `attacker` does not wear `with`,
+    /// or it has no blow or no charge. What the strike rolls, and so what a
+    /// panel forecasting one reads.
+    pub fn free_blow(&self, attacker: Entity, with: Entity, attack_stat: bool) -> Option<MeleeAttack> {
+        if !self.charged(with) {
+            return None;
+        }
+        let mut blow = self.worn(attacker).find(|(item, ..)| *item == with).and_then(|(_, _, melee, ..)| melee.copied())?;
+        if attack_stat {
+            blow.dice.bonus += self.attack_bonus(attacker, Delivery::Melee);
+        }
+        Some(blow)
     }
 
     /// The percent a hit by `who` is scaled by for `stat`: its value of the
@@ -1775,20 +1795,78 @@ fn meet(
     }
 }
 
+/// The blow `strike` lands and where its striker and its target stand, as
+/// things stand now; `None` when it is refused: its striker or its target
+/// has fallen, the target is not beside the striker or is one it spares,
+/// or the thing it names is not worn by the striker, has no blow or no
+/// charge.
+///
+/// The one test of a free strike, made as it is asked for through
+/// [`FreeStrikes`] and again as it lands, so what a game was told would
+/// land is what lands.
+fn free_blow(
+    strike: &FreeStrike,
+    targets: &Query<&Position, With<Health>>,
+    alive: &Query<(), (With<Health>, Without<Dead>)>,
+    sides: &crate::ability::Bystanders,
+    loadout: &Loadout,
+) -> Option<(Point, Point, MeleeAttack)> {
+    let FreeStrike { attacker, target, with, attack_stat } = *strike;
+    let (from, to) = (targets.get(attacker).ok()?.0, targets.get(target).ok()?.0);
+    if !alive.contains(attacker) || !alive.contains(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) {
+        return None;
+    }
+    Some((from, to, loadout.free_blow(attacker, with, attack_stat)?))
+}
+
+/// Asks for [`FreeStrike`]s, each only when it will land.
+///
+/// For a game that tells of a strike as it asks for it, as Delve's log
+/// says that an off-hand strikes too: it asks here rather than writing the
+/// message, and tells of the strike only when it was asked for. A strike is
+/// asked for only when it would land as things stand, by the test the
+/// resolver makes again as it lands, and nobody is dealt a turn between
+/// the two, so the strike asked for is the strike that lands.
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct FreeStrikes<'w, 's> {
+    targets: Query<'w, 's, &'static Position, With<Health>>,
+    alive: Query<'w, 's, (), (With<Health>, Without<Dead>)>,
+    sides: crate::ability::Bystanders<'w, 's>,
+    loadout: Loadout<'w, 's>,
+    asked: MessageWriter<'w, FreeStrike>,
+}
+
+impl FreeStrikes<'_, '_> {
+    /// Asks for `strike` when it would land as things stand, and whether
+    /// it was asked for: not when its striker or its target has fallen,
+    /// the target is not beside the striker or is one it spares, or the
+    /// thing it names is not worn by the striker, has no blow or no charge.
+    pub fn ask(&mut self, strike: FreeStrike) -> bool {
+        let lands = free_blow(&strike, &self.targets, &self.alive, &self.sides, &self.loadout).is_some();
+        if lands {
+            self.asked.write(strike);
+        }
+        lands
+    }
+}
+
 /// Answers every [`FreeStrike`] asked for: a blow with the worn thing it
 /// names, met by its target as any blow is, at no cost to its striker.
 ///
-/// First in the pass, so a strike asked for in the last pass's
-/// [`TurnSet::React`](crate::plugin::TurnSet::React) lands before anyone
-/// moves; a target that died or stepped away since is out of reach, and
-/// the strike does nothing. What is asked for is kept until a pass runs to
-/// answer it, however many frames the cues of the pass that asked hold the
-/// turns for, since its messages are never cleared by the frame: they are
-/// drained here, each answered once.
+/// First in the pass after the one that asked, which deals nobody a turn
+/// while a strike waits, so the strike, and its damage, land in the round
+/// of the blow it follows: before anyone moves, and against the shield
+/// blocks that round left. A strike refused as it lands does nothing.
+/// What is asked for is kept until a pass runs to answer it, however many
+/// frames the cues of the pass that asked hold the turns for, since its
+/// messages are never cleared by the frame: they are drained here, each
+/// answered once, and each marks the pass as having done something, so
+/// the loop goes on to deal the next turn.
 pub(crate) fn resolve_free_strikes(
     mut asked: ResMut<Messages<FreeStrike>>,
     mut damage: MessageWriter<DamageEvent>,
     mut rng: ResMut<CombatRng>,
+    mut turns: ResMut<Turns>,
     mut arena: Arena,
     shown: Shown,
     mut guarding: crate::shields::Guarding,
@@ -1797,14 +1875,10 @@ pub(crate) fn resolve_free_strikes(
     let Shown { mut cues, .. } = shown;
     let house = rules.as_deref().and_then(|r| r.unaware);
     let dodge_first = rules.as_deref().is_some_and(|r| r.dodge_first);
-    for FreeStrike { attacker, target, with, attack_stat } in asked.drain() {
-        let (Ok(from), Ok(to)) = (targets.get(attacker), targets.get(target)) else { continue };
-        let (from, to) = (from.0, to.0);
-        if !alive.contains(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) || !loadout.charged(with) {
-            continue;
-        }
-        let Some(blow) = loadout.worn(attacker).find(|(item, ..)| *item == with).and_then(|(_, _, melee, ..)| melee.copied()) else { continue };
-        let bonus = if attack_stat { loadout.attack_bonus(attacker, Delivery::Melee) } else { 0 };
+    for strike in asked.drain() {
+        turns.made_progress();
+        let Some((from, to, blow)) = free_blow(&strike, targets, alive, sides, loadout) else { continue };
+        let FreeStrike { attacker, target, with, .. } = strike;
         struck.write(Struck { attacker, target, with: Some(with), ranged: false, free: true });
         fired.write(crate::effects::Fired { on: with, moment: crate::effects::TriggerKinds::FIRE, by: Some(attacker), at: from });
         let (own, carried) = hit_triggers(carried, attacker, Some(with));
@@ -1814,7 +1888,7 @@ pub(crate) fn resolve_free_strikes(
             attempt: crate::accuracy::Attempt::Blow,
             reach: DamageRoute::Melee,
             kind: blow.kind,
-            dice: DiceRoll { bonus: blow.dice.bonus + bonus, ..blow.dice },
+            dice: blow.dice,
             also: None,
             tries: 1,
             strikes: Vec::new(),
@@ -4613,6 +4687,71 @@ mod tests {
         assert!(app.world().resource::<Heard>().0.is_empty(), "and no attack was made");
     }
 
+    /// Asks for `strike` through [`FreeStrikes`], as a game's rule does,
+    /// and whether it was asked for.
+    fn ask(app: &mut App, strike: FreeStrike) -> bool {
+        let mut state = bevy::ecs::system::SystemState::<FreeStrikes>::new(app.world_mut());
+        state.get_mut(app.world_mut()).expect("the free strikes").ask(strike)
+    }
+
+    /// A free strike by one who has fallen, at one who has, at one its
+    /// striker spares, or with a thing that has no blow or no charge left,
+    /// with a thing not worn or at one out of reach, is refused as it is
+    /// asked for, and lands nothing even when written straight to the
+    /// resolver; one with none of these is asked for and lands.
+    #[test]
+    fn a_free_strike_is_refused_as_it_is_asked_for_whenever_it_would_land_nothing() {
+        /// The player, its five, two and loose thing, and the foe beside it
+        /// and the one off.
+        type Rig = (Entity, [Entity; 3], [Entity; 2]);
+        /// What a case changes, and the strike it asks for.
+        type Case = (&'static str, fn(&mut App, Rig) -> FreeStrike);
+        /// The player's strike with its two at the foe beside it.
+        fn plain((attacker, [_, with, _], [target, _]): Rig) -> FreeStrike {
+            FreeStrike { attacker, target, with, attack_stat: false }
+        }
+        let cases: [Case; 8] = [
+            ("the striker has fallen", |app, rig| {
+                app.world_mut().entity_mut(rig.0).insert(Dead);
+                plain(rig)
+            }),
+            ("the target has fallen", |app, rig| {
+                app.world_mut().entity_mut(rig.2[0]).insert(Dead);
+                plain(rig)
+            }),
+            ("the target is one the striker spares", |app, rig| {
+                spare(app, OURS, THEIRS);
+                plain(rig)
+            }),
+            ("the thing has no blow", |app, rig| {
+                app.world_mut().entity_mut(rig.1[1]).remove::<MeleeAttack>();
+                plain(rig)
+            }),
+            ("the thing has no charge left", |app, rig| {
+                let mut empty = crate::consumable::Consumable::new(1, atglyph_rules::parts::WhenEmpty::Kept);
+                empty.left = 0;
+                app.world_mut().entity_mut(rig.1[1]).insert(empty);
+                plain(rig)
+            }),
+            ("the thing is carried and not worn", |_, rig| FreeStrike { attacker: rig.0, target: rig.2[0], with: rig.1[2], attack_stat: false }),
+            ("the target is out of reach", |_, rig| FreeStrike { attacker: rig.0, target: rig.2[1], with: rig.1[1], attack_stat: false }),
+            ("nothing is in the way", |_, rig| plain(rig)),
+        ];
+        for (case, change) in cases {
+            let (mut app, player, things, foes) = free_striker(|_| {});
+            let rig = (player, things, foes);
+            let asked = change(&mut app, rig);
+            let lands = case == "nothing is in the way";
+            assert_eq!(ask(&mut app, asked), lands, "{case}: asked for");
+            app.world_mut().write_message(asked);
+            app.update();
+            // A fallen target is cleared away by the pass, and lost nothing to it.
+            let taken = app.world().get::<Health>(asked.target).map_or(0, |h| 1000 - h.current);
+            assert_eq!(taken, if lands { 2 + 2 } else { 0 }, "{case}: what landed, asked for twice");
+            assert_eq!(app.world().resource::<Heard>().0.len(), if lands { 2 } else { 0 }, "{case}: the strikes made");
+        }
+    }
+
     /// The striker's attack stat adds to a free strike's roll only when
     /// the strike asks for it.
     #[test]
@@ -4627,6 +4766,10 @@ mod tests {
         assert_eq!(1000 - hp(&app, beside), 2, "without the stat");
         free_strike(&mut app, player, beside, two, true);
         assert_eq!(1000 - hp(&app, beside), 2 + (2 + 3), "and with it");
+        let mut state = bevy::ecs::system::SystemState::<Loadout>::new(app.world_mut());
+        let loadout = state.get(app.world()).expect("the loadout");
+        let rolls = [false, true].map(|stat| loadout.free_blow(player, two, stat).map(|b| b.dice));
+        assert_eq!(rolls, [Some(DiceRoll::flat(2)), Some(DiceRoll::flat(2 + 3))], "and the loadout says what each rolls");
     }
 
     /// A free strike on a target that has not noticed its striker lands at

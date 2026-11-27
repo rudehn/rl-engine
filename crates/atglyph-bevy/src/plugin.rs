@@ -700,8 +700,9 @@ pub enum ReactSet {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ResolveSet {
     /// What the last pass's reactions asked to follow from what was done:
-    /// a [`FreeStrike`](crate::combat::FreeStrike), first in the pass so it
-    /// lands before anyone moves.
+    /// a [`FreeStrike`](crate::combat::FreeStrike), first in a pass that
+    /// deals nobody a turn while one waits, so it lands, with its damage,
+    /// in the round of the blow it follows.
     FollowUp,
     /// Where one intent becomes another before anything claims the turn:
     /// a bump becomes a step, an opening or a blow. An alternate action of

@@ -193,7 +193,7 @@ mod tests {
     use rand::Rng;
 
     use super::*;
-    use crate::combat::{Attack, CombatPlugin, CombatRng, DamageEvent, DamageRoute, Faction, Health, MeleeAttack, RangedAttack, Struck};
+    use crate::combat::{Attack, CombatPlugin, CombatRng, DamageEvent, DamageRoute, Faction, FreeStrike, FreeStrikes, Health, MeleeAttack, RangedAttack, Struck};
     use crate::components::{Actor, Blocks, Player, Position, Viewshed};
     use crate::cue::CueWait;
     use crate::effects::{Fired, TriggerKindId, TriggerKinds};
@@ -475,6 +475,71 @@ mod tests {
             assert_eq!(landed, vec![Some(second.attacker)], "round {round}: the second lands");
             assert_eq!(rig.hp(player), before - 2);
         }
+    }
+
+    /// The thing a test's rule strikes again with.
+    #[derive(Resource)]
+    struct Again(Entity);
+
+    /// A game's rule, as Delve's off-hand is: every blow the player spent a
+    /// turn on asks for a free strike with [`Again`] at the same target.
+    fn strike_again(mut struck: MessageReader<Struck>, mut strikes: FreeStrikes, again: Res<Again>) {
+        for s in struck.read().filter(|s| !s.free) {
+            strikes.ask(FreeStrike { attacker: s.attacker, target: s.target, with: again.0, attack_stat: false });
+        }
+    }
+
+    /// The player with a sword striking for three and a dagger for two
+    /// worn beside it, and [`strike_again`] striking with the dagger after
+    /// every blow. The sword and the dagger.
+    fn striking_twice(rig: &mut Rig) -> (Entity, Entity) {
+        let sword = rig.app.world_mut().spawn((Item, MeleeAttack::new(rig.sides.kind, DiceRoll::flat(3)), Name::new("sword"))).id();
+        let dagger = rig.app.world_mut().spawn((Item, MeleeAttack::new(rig.sides.kind, DiceRoll::flat(2)), Name::new("dagger"))).id();
+        let player = rig.player;
+        rig.wear(player, &[sword, dagger]);
+        rig.app.insert_resource(Again(dagger)).add_systems(crate::plugin::Turn, strike_again.in_set(crate::plugin::TurnSet::React));
+        (sword, dagger)
+    }
+
+    /// A free strike belongs to the round of the blow it follows: at a
+    /// bearer of one block a turn, dealt a turn of its own every round, the
+    /// blow spends the block and is turned aside and the strike after it
+    /// lands, round after round. The strike never spends the block the
+    /// bearer raises for the next round.
+    #[test]
+    fn a_free_strike_meets_the_blocks_of_the_round_of_the_blow_it_follows() {
+        let mut rig = Rig::new(|app| {
+            app.add_plugins(MindsPlugin);
+        });
+        let (sword, _) = striking_twice(&mut rig);
+        let bearer = rig.foe(1, true);
+        let shield = rig.shield("round shield", 100, 1);
+        rig.wear(bearer, &[shield]);
+        rig.heard();
+        for round in 0..4 {
+            rig.attack(bearer);
+            let heard = rig.heard();
+            assert_eq!(heard.blocked.iter().map(|b| b.with).collect::<Vec<_>>(), vec![Some(sword)], "round {round}: the blow is turned aside");
+            assert_eq!(heard.damage.iter().map(|d| d.hit.amount).collect::<Vec<_>>(), vec![2], "round {round}: and the strike lands");
+        }
+    }
+
+    /// A free strike lands, and its damage with it, before anyone else is
+    /// dealt a turn: a goblin the blow leaves on its last legs, felled by
+    /// the strike after it, never strikes back.
+    #[test]
+    fn a_foe_a_free_strike_fells_never_strikes_back() {
+        let mut rig = Rig::new(|app| {
+            app.add_plugins(MindsPlugin);
+        });
+        striking_twice(&mut rig);
+        let goblin = rig.goblin(1, 0);
+        rig.app.world_mut().get_mut::<Health>(goblin).unwrap().current = 4;
+        rig.heard();
+        rig.attack(goblin);
+        let heard = rig.heard();
+        assert_eq!(heard.damage.iter().map(|d| (d.target, d.hit.amount)).collect::<Vec<_>>(), vec![(goblin, 3), (goblin, 2)], "the blow and the strike");
+        assert_eq!(rig.hp(rig.player), 1000, "and the goblin never struck");
     }
 
     /// What was spent is the bearer's, not the shield's: a round shield's

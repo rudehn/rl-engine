@@ -473,18 +473,22 @@ fn where_play_is(map: &WorldMap, pos: Point, on: Option<&OnMap>) -> bool {
 pub(crate) struct Brakes<'w> {
     cue_wait: Res<'w, CueWait>,
     pace: Res<'w, WatchPace>,
+    /// The free strikes asked for and not yet landed, in a game with combat.
+    follow_ups: Option<Res<'w, Messages<crate::combat::FreeStrike>>>,
 }
 
 impl Brakes<'_> {
     /// Whether nothing is to be dealt this pass.
     ///
     /// While something flies: what it does when it lands comes before
-    /// whatever the next actor would do. And while the pace has no game
-    /// time left to give: the rest of the pass still runs, so what was
-    /// asked for is answered, but nobody new is given a turn and the clock
-    /// stays where it is.
+    /// whatever the next actor would do. While a free strike waits: it
+    /// belongs to the round of the blow it follows, so it lands, with its
+    /// damage, before anyone moves or raises a shield again. And while the
+    /// pace has no game time left to give: the rest of the pass still
+    /// runs, so what was asked for is answered, but nobody new is given a
+    /// turn and the clock stays where it is.
     fn on(&self) -> bool {
-        self.cue_wait.in_flight() || self.pace.is_spent()
+        self.cue_wait.in_flight() || self.follow_ups.as_ref().is_some_and(|asked| !asked.is_empty()) || self.pace.is_spent()
     }
 }
 
