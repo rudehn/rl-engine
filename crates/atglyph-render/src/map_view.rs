@@ -1,25 +1,33 @@
 //! The map, drawn from the player's point of view.
 //!
-//! Visible tiles are drawn lit, remembered tiles in the colours of
-//! memory, unknown tiles blank. A remembered tile shows the still thing
-//! last seen on it, an item, a prop or a way through, faded with it; a
-//! creature is never remembered, since where one stood says nothing of
-//! where it is. What a tile looks like is the game's
-//! business: it fills a [`TileAppearance`] table keyed by [`TileId`], with
-//! a glyph or several each cell picks among by its world position, both
-//! colours, and how the tile varies from cell to cell; the
-//! standard tiles it leaves out are drawn in the engine's plain look. With
-//! lighting turned on, a visible tile's glyph and background and whatever
-//! stands on it are coloured by the light that lands there; see
-//! [`shade`](crate::shade) for how. A game may draw a place brighter or
-//! darker cell by cell with a [`CellBrightness`], high ground brighter
-//! than low, say, which scales a tile's colours before light and memory
-//! touch them, so a cell remembered is as bright as it was seen.
+//! Visible tiles are drawn lit, remembered tiles in the colours of memory,
+//! unknown tiles blank. A tile [revealed](atglyph_bevy::Knowledge::reveal)
+//! and not yet seen is drawn in a memory of its own,
+//! [`TileAppearance::revealed`], until it is seen. A remembered tile shows
+//! the still thing last seen on it, an item, a prop or a way through, faded
+//! with it; a creature is never remembered, since where one stood says
+//! nothing of where it is. What a tile looks like is the game's business:
+//! it fills a [`TileAppearance`] table keyed by [`TileId`], with a glyph or
+//! several each cell picks among by its world position, both colours, and
+//! how the tile varies from cell to cell; the standard tiles it leaves out
+//! are drawn in the engine's plain look. With lighting turned on, a visible
+//! tile's glyph and background and whatever stands on it are coloured by
+//! the light that lands there; see [`shade`](crate::shade) for how. A game
+//! may draw a place brighter or darker cell by cell with a
+//! [`CellBrightness`], high ground brighter than low, say, which scales a
+//! tile's colours before light and memory touch them, so a cell remembered
+//! is as bright as it was seen.
+//!
+//! Of a cell's ground and what lies on it, the one of stronger
+//! [`rank`](atglyph_grid::TileProps::rank) is drawn, a tie going to what
+//! lies there ([`TileStack::drawn`](atglyph_grid::TileStack::drawn)): what
+//! lies on a ground that outranks it is not drawn at all, seen, remembered
+//! or warning, though it is still there.
 //!
 //! A tile in sight with a [`warning`](atglyph_grid::TileProps::warning)
 //! look is drawn in it, under light as any tile is, from the turns the
 //! [`TileCycles`] say its cycle warns at that cell through its on phase:
-//! the uppermost tile's, what lies on the surface if anything does. The
+//! the uppermost tile drawn there, what lies on the surface if it shows. The
 //! turn asked about is the next, the one about to be spent, so the screen
 //! before an on phase always warns, and the look is chosen as the cell is
 //! drawn, so it keeps nothing. A remembered tile is drawn in its own look,
@@ -33,8 +41,14 @@
 //! blended in and stirred, rather than the fields as they stand. Only on
 //! tiles in sight; memory holds no smoke.
 //!
+//! An actor [`Sensed`] beyond sight is drawn where it stands, over
+//! whatever its cell draws, its glyph in [`TileAppearance::sensed`]: the
+//! player perceives it there without seeing it, so it is drawn by
+//! [`PlayerSight::senses`] and never by the question of sight.
+//!
 //! Who the map drew this frame is kept in [`DrawnActors`], for whatever is
-//! drawn over it after, a cursor, to leave them showing.
+//! drawn over it after, a cursor, to leave them showing. Someone only
+//! sensed is not kept, since it is not seen.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -116,13 +130,21 @@ fn brighter(cell: Cell, by: f32) -> Cell {
 /// alike; a look [`set`](Self::set) by hand is drawn in its cell's one glyph.
 /// A tile's [`warning`](atglyph_grid::TileProps::warning) look is kept
 /// beside its own, for the turns a cycle it runs on warns or is on.
-#[derive(Resource, Debug, Clone, Default)]
+#[derive(Resource, Debug, Clone)]
 pub struct TileAppearance {
     looks: Vec<Option<Look>>,
     /// Each tile's warning look, by id, beside `looks`.
     warnings: Vec<Option<Look>>,
     /// How a remembered tile is drawn.
     pub memory: Memory,
+    /// How a tile [revealed](atglyph_bevy::Knowledge::reveal) and not yet
+    /// seen is drawn, and the still thing remembered on it:
+    /// [`Memory::REVEALED`] unless the game sets its own.
+    pub revealed: Memory,
+    /// How an actor [sensed](atglyph_bevy::Sensed) beyond sight is drawn:
+    /// its glyph's colour, over whatever its cell draws, recalled by this,
+    /// [`Memory::SENSED`] unless the game sets its own.
+    pub sensed: Memory,
     /// How light, flicker and jitter become colour.
     pub shading: Shading,
 }
@@ -166,10 +188,23 @@ fn missing() -> Look {
     Look::plain(Cell::new('?', Color::srgb(1.0, 0.0, 1.0)), Vary::NONE)
 }
 
+impl Default for TileAppearance {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TileAppearance {
     /// An empty table.
     pub fn new() -> Self {
-        Self { looks: Vec::new(), warnings: Vec::new(), memory: Memory::default(), shading: Shading::default() }
+        Self {
+            looks: Vec::new(),
+            warnings: Vec::new(),
+            memory: Memory::default(),
+            revealed: Memory::REVEALED,
+            sensed: Memory::SENSED,
+            shading: Shading::default(),
+        }
     }
 
     /// Sets the appearance of `id`, the same in every cell.
@@ -237,13 +272,13 @@ impl TileAppearance {
         self.with_look(id, |look| self.jittered(look, p, t))
     }
 
-    /// `id` as remembered at `p`: the glyph and jitter it was seen with,
-    /// then faded.
-    pub(crate) fn remembered(&self, id: TileId, p: Point) -> Cell {
+    /// `id` as remembered at `p`, faded by `memory`: the glyph and jitter
+    /// it was seen with.
+    pub(crate) fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);
             let still = Vary { shimmer: 0.0, ..look.vary };
-            let fade = |c| self.memory.recall(self.shading.vary(c, still, p, 0.0));
+            let fade = |c| memory.recall(self.shading.vary(c, still, p, 0.0));
             Cell { fg: fade(cell.fg), bg: fade(cell.bg), ..cell }
         })
     }
@@ -277,17 +312,18 @@ impl TileAppearance {
         Some(if top.is_some() { Self::laid_on(warning.clear, drawn, self.seen(ground, p, t)) } else { drawn })
     }
 
-    /// `ground` with `top` lying on it, as remembered at `p`.
-    pub(crate) fn remembered_stacked(&self, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
-        let under = self.remembered(ground, p);
-        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.remembered(top, p), under))
+    /// `ground` with `top` lying on it, as remembered at `p` and faded by
+    /// `memory`.
+    pub(crate) fn remembered_stacked_with(&self, memory: Memory, ground: TileId, top: Option<TileId>, p: Point) -> Cell {
+        let under = self.remembered_with(memory, ground, p);
+        top.map_or(under, |top| Self::laid_on(self.with_look(top, |look| look.clear), self.remembered_with(memory, top, p), under))
     }
 
-    /// `ground`, a remembered tile, with `thing` drawn on it in the colours
-    /// of memory, the way the tile's own glyph is.
-    pub(crate) fn recalled(&self, ground: Cell, thing: Recalled) -> Cell {
+    /// `ground`, a remembered tile, with `thing` drawn on it in `memory`,
+    /// the colours its ground was faded by, the way the tile's own glyph is.
+    pub(crate) fn recalled_with(&self, memory: Memory, ground: Cell, thing: Recalled) -> Cell {
         let Rgb { r, g, b } = thing.color;
-        Cell { glyph: thing.glyph, fg: self.memory.recall(Color::srgb_u8(r, g, b)), bg: ground.bg }
+        Cell { glyph: thing.glyph, fg: memory.recall(Color::srgb_u8(r, g, b)), bg: ground.bg }
     }
 
     /// `cell` under `light` at `p` at time `t`: both colours coloured by it.
@@ -696,9 +732,10 @@ pub struct LightOverlay(pub bool);
 /// enough to read as motion, slow enough that a still frame costs nothing.
 const ANIMATION_RATE: f32 = 12.0;
 
-/// What a thing on the map is drawn by: where, as what, on which map, and
-/// whether it is [`Concealed`] in the dark.
-type Drawn = (Entity, &'static Position, &'static Glyph, Option<&'static OnMap>, Has<Concealed>, Has<Actor>);
+/// What a thing on the map is drawn by: where, as what, on which map,
+/// whether it is [`Concealed`] in the dark, and whether it is [`Sensed`]
+/// beyond sight.
+type Drawn = (Entity, &'static Position, &'static Glyph, Option<&'static OnMap>, Has<Concealed>, Has<Actor>, Has<Sensed>);
 
 /// Where an actor shoved or pulled is drawn while it is seen on its way, in
 /// place of the cell it stands on: refilled every frame by the particles,
@@ -714,7 +751,8 @@ impl Sliding {
 }
 
 /// The tiles the map drew someone on this frame: every actor the player
-/// sees, the player among them, refilled by `draw_map`.
+/// sees, the player among them, and none it only senses, refilled by
+/// `draw_map`.
 ///
 /// What a mark drawn over the map after it asks so as not to cover
 /// anyone, a cursor's ticks above all: a tick standing on the player's
@@ -774,8 +812,9 @@ pub struct Scene<'w, 's> {
     /// unseen is the whole of what `Hidden` means, and it is one filter
     /// here rather than a second drawing path.
     glyphs: Query<'w, 's, Drawn, Without<Hidden>>,
-    /// Which of them the player sees: the question the list of what is in
-    /// sight asks too, so the map never draws a thing no panel names.
+    /// Which of them the player sees, the question the list of what is in
+    /// sight asks too, so the map never draws as seen a thing no panel
+    /// names; and which it only senses, drawn in a look of their own.
     sight: PlayerSight<'w, 's>,
     fields: Res<'w, FieldAppearance>,
     shown: Res<'w, ShownFields>,
@@ -797,8 +836,11 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     let cloud = shown.clouds_in_sight(view.tiles(), now, sees, |p| knowledge.is_explored(p));
     for p in view.tiles() {
         let bright = brightness.as_deref().map_or(1.0, |b| b.at(map.current(), p));
-        let lying = map.surface(p);
-        let mut cell = match (map.tile(p), viewshed.is_some_and(|v| v.can_see(p))) {
+        // What is drawn of the cell's two tiles, decided once for every look
+        // below: what lies on the ground is left out under a stronger ground.
+        let stack = map.stack(p).map(|s| s.drawn(map.tables()));
+        let lying = stack.and_then(|s| s.surface);
+        let mut cell = match (stack.map(|s| s.ground), viewshed.is_some_and(|v| v.can_see(p))) {
             (Some(id), true) => {
                 let warning = look.seen_warning_stacked(id, lying, p, t).filter(|_| rhythm.warns(map.current(), p, lying.unwrap_or(id)));
                 let seen = brighter(warning.unwrap_or_else(|| look.seen_stacked(id, lying, p, t)), bright);
@@ -808,9 +850,10 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
                 }
             }
             (Some(id), false) if knowledge.is_explored(p) => {
-                let ground = brighter(look.remembered_stacked(id, lying, p), bright);
+                let memory = if knowledge.is_revealed(p) { look.revealed } else { look.memory };
+                let ground = brighter(look.remembered_stacked_with(memory, id, lying, p), bright);
                 match knowledge.recalled(p) {
-                    Some(thing) => look.recalled(ground, thing),
+                    Some(thing) => look.recalled_with(memory, ground, thing),
                     None => ground,
                 }
             }
@@ -844,16 +887,19 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     }
     let mut drawn: Vec<(Point, i32)> = Vec::new();
     actors.0.clear();
-    for (entity, pos, glyph, on, concealed, actor) in glyphs {
+    for (entity, pos, glyph, on, concealed, actor, sensed) in glyphs {
         // A shoved actor is drawn where it is seen on its way.
         let at = sliding.as_deref().and_then(|s| s.at(entity)).unwrap_or(pos.0);
-        if !sight.shows(at, on, concealed) {
+        let seen = sight.shows(at, on, concealed);
+        if !seen && !sight.senses(at, on, concealed, sensed) {
             continue;
         }
         if view.to_screen(at).is_none() {
             continue;
         }
-        if actor {
+        // Only someone seen is kept as drawn: a cursor's ticks leave what
+        // is seen showing, and no cursor stops on what is only sensed.
+        if actor && seen {
             actors.0.push(at);
         }
         if let Some(existing) = drawn.iter_mut().find(|(q, _)| *q == at) {
@@ -864,9 +910,15 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
         } else {
             drawn.push((at, glyph.layer));
         }
-        let fg = match lighting {
-            Some(l) => look.shading.light(glyph.fg, l.at(at), at, t),
-            None => glyph.fg,
+        // Lit only when seen: light is what sight sees by, so what is
+        // only sensed is drawn in its own look whatever lies on it.
+        let fg = if !seen {
+            look.sensed.recall(glyph.fg)
+        } else {
+            match lighting {
+                Some(l) => look.shading.light(glyph.fg, l.at(at), at, t),
+                None => glyph.fg,
+            }
         };
         view.put(&mut terminal, at, glyph.ch, fg);
     }
@@ -1120,6 +1172,49 @@ mod tests {
         assert!(!drawn.at(lying), "nor a thing lying about");
     }
 
+    /// An actor [`Sensed`] out of sight is drawn where it stands, its
+    /// glyph in the sensed look over whatever the cell draws, and is not
+    /// kept as someone the map drew, since a cursor's ticks are for what
+    /// is seen.
+    #[test]
+    fn a_sensed_actor_out_of_sight_is_drawn_in_the_sensed_look() {
+        let (mut app, start, _) = open_ground();
+        let far = start.offset(12, 0);
+        let bright = Color::srgb(0.9, 0.3, 0.2);
+        let under = drawn_at(&app, far);
+        app.world_mut().spawn((Actor, Sensed, Position(far), Glyph::new('r', bright).on_layer(5)));
+        app.update();
+        assert!(!sees(&mut app, far), "the player does not see it");
+        let sensed = app.world().resource::<TileAppearance>().sensed;
+        let drawn = drawn_at(&app, far);
+        assert_eq!((drawn.glyph, drawn.fg, drawn.bg), ('r', sensed.recall(bright), under.bg), "drawn in the sensed look, on the cell's own ground");
+        assert!(!app.world().resource::<DrawnActors>().at(far), "and not kept as someone seen");
+    }
+
+    /// Out of sight and not sensed, an actor is not drawn at all.
+    #[test]
+    fn an_actor_out_of_sight_and_not_sensed_is_not_drawn() {
+        let (mut app, start, _) = open_ground();
+        let far = start.offset(12, 0);
+        let under = drawn_at(&app, far);
+        app.world_mut().spawn((Actor, Position(far), Glyph::new('r', Color::WHITE).on_layer(5)));
+        app.update();
+        assert_eq!(drawn_at(&app, far), under, "the cell as it was, and nobody on it");
+    }
+
+    /// In sight, a [`Sensed`] actor is drawn as anyone seen is, in its own
+    /// colour, and kept as drawn.
+    #[test]
+    fn a_sensed_actor_in_sight_is_drawn_as_seen() {
+        let (mut app, start, _) = open_ground();
+        let near = start.offset(3, 0);
+        let bright = Color::srgb(0.9, 0.3, 0.2);
+        app.world_mut().spawn((Actor, Sensed, Position(near), Glyph::new('r', bright).on_layer(5)));
+        app.update();
+        assert_eq!((drawn_at(&app, near).glyph, drawn_at(&app, near).fg), ('r', bright), "drawn as seen");
+        assert!(app.world().resource::<DrawnActors>().at(near), "and kept as drawn");
+    }
+
     /// Memory is what was seen, not what is true: a thing taken away
     /// behind the player's back is drawn until its tile is seen again, and
     /// forgotten from then on; a thing put down out of sight on ground the
@@ -1189,6 +1284,34 @@ mod tests {
         assert!(!sees(&mut app, far));
         assert_eq!(drawn_at(&app, far).glyph, '>', "known by heart, and drawn from memory");
         assert!(!app.world().resource::<Knowledge>().is_explored(beside), "and nothing more than was learned");
+    }
+
+    /// A tile revealed is known before it is seen, and drawn in a memory of
+    /// its own, the still thing the game put on it too, so the player tells
+    /// it from a tile once seen; the first sight of it makes it one.
+    #[test]
+    fn a_revealed_tile_out_of_sight_is_drawn_in_the_revealed_memory_and_a_seen_one_in_the_ordinary() {
+        let (mut app, start, player) = open_ground();
+        let (far, bare, seen) = (start.offset(15, 0), start.offset(15, 1), start.offset(3, 0));
+        let grey = Color::srgb(0.5, 0.5, 0.5);
+        let mut knowledge = app.world_mut().resource_mut::<Knowledge>();
+        knowledge.reveal(far);
+        knowledge.reveal(bare);
+        knowledge.see_still(|p| p == far, [(far, Recalled { glyph: '>', color: Rgb::new(242, 217, 77) })]);
+        stand_at(&mut app, player, start.offset(-12, 0));
+        assert!(!sees(&mut app, far) && !sees(&mut app, bare) && !sees(&mut app, seen));
+        let look = app.world().resource::<TileAppearance>().clone();
+        assert_ne!(look.revealed, look.memory, "the two memories are told apart by default");
+        let (drawn_far, drawn_bare, drawn_seen) = (drawn_at(&app, far), drawn_at(&app, bare), drawn_at(&app, seen));
+        assert_eq!((drawn_bare.glyph, drawn_bare.fg), ('.', look.revealed.recall(grey)), "a revealed tile in the revealed memory");
+        assert_eq!((drawn_far.glyph, drawn_far.fg), ('>', look.revealed.recall(Color::srgb_u8(242, 217, 77))), "the thing on it in the revealed memory");
+        assert_eq!(drawn_seen.fg, look.memory.recall(grey), "a tile once seen in the ordinary memory");
+
+        stand_at(&mut app, player, far.offset(-2, 0));
+        assert!(sees(&mut app, far));
+        stand_at(&mut app, player, start.offset(-12, 0));
+        let drawn = drawn_at(&app, far);
+        assert_eq!((drawn.glyph, drawn.fg), ('.', look.memory.recall(grey)), "once seen, it is remembered as any tile is");
     }
 
     #[test]
@@ -1317,22 +1440,40 @@ mod tests {
         assert!(brightness(shrouded.fg) < brightness(plain.fg) / 2.0, "its haze: {:?} against {:?}", shrouded.fg, plain.fg);
     }
 
-    /// A player on open ground with a vent lying two cells east, drawn
-    /// `^` and warning `o`, whose gas runs on a cycle on for one turn, off
-    /// for four and warning for the last two of them: the app, the player,
-    /// the vent's cell and its tile.
+    /// A vent, drawn `^` and warning `o`, a cell's own tile until it is
+    /// laid on the surface.
+    fn vent_tile() -> atglyph_grid::TileProps {
+        use atglyph_grid::{TileLook, TileProps};
+        TileProps::floor("vent").look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(TileLook::new('o', (1.0, 1.0, 1.0)))
+    }
+
+    /// A player on open ground with a vent lying two cells east, whose gas
+    /// runs on a cycle on for one turn, off for four and warning for the
+    /// last two of them: the app, the player, the vent's cell and its tile.
     fn venting() -> (App, Entity, Point, TileId) {
+        venting_at(vec![vent_tile().on_surface()], "floor", Some("vent"))
+    }
+
+    /// [`venting`]'s scene with `extra` tiles registered, the vent among
+    /// them, and the cell two east of the player holding the tile named
+    /// `ground` with the one named `lying` on it.
+    fn venting_at(extra: Vec<atglyph_grid::TileProps>, ground: &str, lying: Option<&str>) -> (App, Entity, Point, TileId) {
+        venting_by(extra, ground, lying, &["vent"])
+    }
+
+    /// [`venting_at`] with a gas of its own vented by each tile named in
+    /// `vented`, every one on the vent's cycle, each cell and tile keeping
+    /// its own rhythm.
+    fn venting_by(extra: Vec<atglyph_grid::TileProps>, ground: &str, lying: Option<&str>, vented: &[&str]) -> (App, Entity, Point, TileId) {
         use atglyph_bevy::components::RevealsMap;
         use atglyph_bevy::gas::GasPlugin;
         use atglyph_bevy::registries::Registries;
         use atglyph_core::DiceRoll;
-        use atglyph_grid::{TileLook, TileProps};
         use atglyph_rules::cycle::Cycle;
         use atglyph_rules::gas::{GasDef, GasVent};
         let mut tiles = atglyph_grid::TileRegistry::standard();
-        let vent = tiles
-            .register(TileProps::floor("vent").on_surface().look(TileLook::new('^', (0.6, 0.6, 0.6))).warning(TileLook::new('o', (1.0, 1.0, 1.0))))
-            .unwrap();
+        tiles.register_all(extra).unwrap();
+        let (vent, ground, lying) = (tiles.expect("vent"), tiles.expect(ground), lying.map(|l| tiles.expect(l)));
         let mut app = atglyph_bevy::testing::headless_app();
         app.add_plugins((FovPlugin, GasPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
         app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
@@ -1340,10 +1481,14 @@ mod tests {
         app.insert_resource(TileAppearance::from_tiles(&tiles).unwrap());
         let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
         let cycle = Cycle { on: DiceRoll::flat(1), off: DiceRoll::flat(4), warns: 2 };
-        let steam = GasDef { vent: Some(GasVent { tile: "vent".into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new("steam") };
-        app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(vec![steam]).unwrap(), ..Default::default() });
+        let gases = vented
+            .iter()
+            .map(|tile| GasDef { vent: Some(GasVent { tile: (*tile).into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new(format!("{tile} gas")) });
+        app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(gases.collect()).unwrap(), ..Default::default() });
         let at = start.offset(2, 0);
-        app.world_mut().resource_mut::<WorldMap>().set_surface(at, Some(vent));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        map.set_tile(at, ground);
+        map.set_surface(at, lying);
         let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
         app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
         app.update();
@@ -1403,6 +1548,159 @@ mod tests {
         assert!(phases.contains(&CycleState::Warning), "the vent warned while remembered: {phases:?}");
     }
 
+    /// Hidden under a ground that outranks it, a vent's warning is not
+    /// drawn either: the cell is the ground's, whatever the vent's phase.
+    #[test]
+    fn a_surface_tile_s_warning_look_is_not_drawn_over_a_ground_that_outranks_it() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let grate = TileProps::floor("grate").rank(10).look(TileLook::new('+', (0.5, 0.5, 0.5)));
+        let (mut app, player, at, vent) = venting_at(vec![vent_tile().on_surface(), grate], "grate", Some("vent"));
+        assert!(sees(&mut app, at));
+        let mut phases = Vec::new();
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            assert_eq!(drawn_at(&app, at).glyph, '+', "turn {turn}, {state:?}");
+            phases.push(state);
+        }
+        assert!(phases.contains(&CycleState::Warning), "the vent warned under the grate: {phases:?}");
+    }
+
+    /// A ground that outranks what lies on it is drawn in its own look,
+    /// its warning look included, as if nothing lay there.
+    #[test]
+    fn a_ground_that_outranks_what_lies_on_it_warns_in_its_own_warning_look() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let spill = TileProps::floor("spill").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1)));
+        let (mut app, player, at, vent) = venting_at(vec![vent_tile().rank(10), spill], "vent", Some("spill"));
+        assert!(sees(&mut app, at));
+        let mut warned = 0;
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            assert_eq!(drawn_at(&app, at).glyph, if state == CycleState::Off { '^' } else { 'o' }, "turn {turn}, {state:?}");
+            warned += usize::from(state != CycleState::Off);
+        }
+        assert_eq!(warned, 9, "three turns in every five warn or burst");
+    }
+
+    /// Both tiles warn, each on a cycle of its own, and the ground
+    /// outranks what lies on it: the cell is drawn in the ground's warning
+    /// look on the ground's rhythm, and never in the surface's.
+    #[test]
+    fn a_ground_that_outranks_a_warning_surface_warns_in_its_own_look_and_never_in_the_surface_s() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let hiss = TileProps::floor("hiss").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1))).warning(TileLook::new('O', (1.0, 1.0, 1.0)));
+        let (mut app, player, at, vent) = venting_by(vec![vent_tile().rank(10), hiss], "vent", Some("hiss"), &["vent", "hiss"]);
+        let hiss = app.world().resource::<WorldMap>().tables().names.iter().position(|n| n == "hiss").map(|i| TileId(i as u16)).expect("hiss");
+        assert!(sees(&mut app, at));
+        let mut surface_warned = 0;
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            let w = app.world();
+            let next = u64::from(w.resource::<Turns>().turn_number()) + 1;
+            let lying = w.resource::<TileCycles>().state_at(w.resource::<Seed>(), MapId::ZERO, at, hiss, next).expect("hiss runs on a cycle");
+            assert_eq!(drawn_at(&app, at).glyph, if state == CycleState::Off { '^' } else { 'o' }, "turn {turn}: the ground {state:?}, the surface {lying:?}");
+            surface_warned += usize::from(lying != CycleState::Off);
+        }
+        assert!(surface_warned > 0, "the surface's own cycle warned beneath the ground");
+    }
+
+    /// A player on open ground whose cells east hold `plate`, a ground of
+    /// rank 50 drawn `_`, under a tile of each rank against it: `seal` (30)
+    /// one east, `film` (50) two east and `spill` (the default, 100) three
+    /// east; and four east `spill` on the plain floor, where no rank is set
+    /// on either. The app, the player and those cells.
+    fn ranked() -> (App, Entity, [Point; 4]) {
+        use atglyph_bevy::components::RevealsMap;
+        use atglyph_grid::{TileLook, TileProps};
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        tiles
+            .register_all([
+                TileProps::floor("plate").rank(50).look(TileLook::new('_', (0.5, 0.5, 0.5))),
+                TileProps::floor("seal").on_surface().rank(30).look(TileLook::new('=', (0.6, 0.6, 0.2))),
+                TileProps::floor("film").on_surface().rank(50).look(TileLook::new('-', (0.2, 0.6, 0.6))),
+                TileProps::floor("spill").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1))),
+            ])
+            .unwrap();
+        let mut app = atglyph_bevy::testing::headless_app();
+        app.add_plugins((FovPlugin, MapViewPlugin::new(GridRect::new(0, 0, 60, 30))));
+        app.insert_resource(Terminal::new(60, 30, Vec2::ONE));
+        app.insert_resource(TileAppearance::from_tiles(&tiles).unwrap());
+        let (plate, floor) = (tiles.expect("plate"), tiles.expect("floor"));
+        let cells = [("seal", plate), ("film", plate), ("spill", plate), ("spill", floor)].map(|(lying, ground)| (tiles.expect(lying), ground));
+        let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
+        let at = [1, 2, 3, 4].map(|dx| start.offset(dx, 0));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        for (p, (lying, ground)) in at.iter().zip(cells) {
+            map.set_tile(*p, ground);
+            map.set_surface(*p, Some(lying));
+        }
+        let player = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(6), RevealsMap)).id();
+        app.world_mut().resource_mut::<NextState<atglyph_bevy::state::EngineState>>().set(atglyph_bevy::state::EngineState::Playing);
+        app.update();
+        app.update();
+        (app, player, at)
+    }
+
+    /// Of a cell's ground and what lies on it, the stronger rank is drawn,
+    /// a tie going to what lies there, in sight and remembered alike.
+    #[test]
+    fn a_surface_tile_of_equal_or_stronger_rank_is_drawn_over_the_ground_and_one_of_weaker_rank_is_not_seen_and_remembered() {
+        let (mut app, player, at) = ranked();
+        assert!(at.iter().all(|p| sees(&mut app, *p)));
+        let glyphs = |app: &App| at.map(|p| drawn_at(app, p).glyph);
+        assert_eq!(glyphs(&app)[..3], ['=', '-', '_'], "seen: the stronger, the equal, and the plate over the weaker");
+        stand_at(&mut app, player, at[0].offset(-20, 0));
+        assert!(at.iter().all(|p| !sees(&mut app, *p)));
+        assert_eq!(glyphs(&app)[..3], ['=', '-', '_'], "remembered the same");
+    }
+
+    /// A revealed tile is drawn by rank as a seen one is, in the revealed
+    /// memory: the stronger of its ground and what lies on it, and the
+    /// still thing the game put on it over whichever that is.
+    #[test]
+    fn a_revealed_tile_draws_the_stronger_of_its_ground_and_surface_and_the_thing_on_it_in_the_revealed_memory() {
+        let (mut app, player, at) = ranked();
+        stand_at(&mut app, player, at[0].offset(-20, 0));
+        // Unseen cells a row below, holding the seal over the plate, and
+        // the spill under it twice, once with a still thing on it.
+        let below = [(at[0], 10), (at[2], 10), (at[2], 11)].map(|(p, dy)| (p, p.offset(0, dy)));
+        let mut map = app.world_mut().resource_mut::<WorldMap>();
+        for (from, to) in below {
+            let (ground, lying) = (map.tile(from).expect("a ground"), map.surface(from));
+            map.set_tile(to, ground);
+            map.set_surface(to, lying);
+        }
+        let [(_, sealed), (_, bare), (_, holding)] = below;
+        let gold = Rgb::new(242, 217, 77);
+        let mut knowledge = app.world_mut().resource_mut::<Knowledge>();
+        for p in [sealed, bare, holding] {
+            knowledge.reveal(p);
+        }
+        knowledge.see_still(|p| p == holding, [(holding, Recalled { glyph: '>', color: gold })]);
+        app.update();
+        assert!([sealed, bare, holding].iter().all(|p| !sees(&mut app, *p)), "none of them seen");
+        let revealed = app.world().resource::<TileAppearance>().revealed;
+        let (s, b, h) = (drawn_at(&app, sealed), drawn_at(&app, bare), drawn_at(&app, holding));
+        assert_eq!((s.glyph, s.fg), ('=', revealed.recall(Color::srgb(0.6, 0.6, 0.2))), "the seal over the weaker plate");
+        assert_eq!((b.glyph, b.fg), ('_', revealed.recall(Color::srgb(0.5, 0.5, 0.5))), "the plate over the weaker spill");
+        assert_eq!((h.glyph, h.fg, h.bg), ('>', revealed.recall(Color::srgb_u8(242, 217, 77)), b.bg), "the thing on the plate, on the plate's ground");
+    }
+
+    /// Tiles that set no rank all have the default, so whatever lies on the
+    /// ground is drawn over it, as it was before ranks were drawn by.
+    #[test]
+    fn with_no_ranks_set_anywhere_every_surface_is_drawn_over_its_ground_as_before() {
+        let (mut app, player, at) = ranked();
+        assert!(sees(&mut app, at[3]));
+        assert_eq!(drawn_at(&app, at[3]).glyph, '~', "seen");
+        stand_at(&mut app, player, at[3].offset(-20, 0));
+        assert!(!sees(&mut app, at[3]));
+        assert_eq!(drawn_at(&app, at[3]).glyph, '~', "remembered");
+    }
+
     #[test]
     fn appearance_table_grows_varies_and_remembers() {
         let mut look = TileAppearance::new();
@@ -1410,7 +1708,7 @@ mod tests {
         look.set_varied(TileId(4), Cell::new('#', Color::WHITE).on(Color::srgb(0.3, 0.3, 0.3)), Vary::new(0.2, 0.0));
         assert_eq!(look.lit(TileId(3)).glyph, '.');
         assert_eq!(look.lit(TileId(1)).glyph, '?');
-        assert!(look.remembered(TileId(3), Point::ZERO).fg.to_linear().red < 0.5);
+        assert!(look.remembered_with(look.memory, TileId(3), Point::ZERO).fg.to_linear().red < 0.5);
         let a = look.seen(TileId(4), Point::new(1, 1), 0.0);
         let b = look.seen(TileId(4), Point::new(2, 1), 0.0);
         assert_ne!(a.bg, b.bg, "each cell its own shade");
@@ -1470,8 +1768,8 @@ mod view_tests {
         let own = look.seen_stacked(flags, Some(rug), p, 0.0);
         assert_eq!((own.glyph, own.bg), ('~', look.seen(rug, p, 0.0).bg));
         assert_eq!(look.seen_stacked(flags, None, p, 0.0), ground);
-        let recalled = look.remembered_stacked(flags, Some(ferns), p);
-        assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered(flags, p).bg));
+        let recalled = look.remembered_stacked_with(look.memory, flags, Some(ferns), p);
+        assert_eq!((recalled.glyph, recalled.bg), ('"', look.remembered_with(look.memory, flags, p).bg));
     }
 
     /// A warning look lying on the surface is laid as the tile's own look

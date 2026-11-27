@@ -2147,6 +2147,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         };
         for at in &traps {
             let mut trap = app.world_mut().spawn((crate::props::Prop, Position(*at), crate::effects::Triggers(vec![trigger.clone()])));
@@ -2224,6 +2225,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         };
         let trap = start.offset(1, 0);
         app.world_mut().spawn((crate::props::Prop, Position(trap), crate::effects::Triggers(vec![trigger])));

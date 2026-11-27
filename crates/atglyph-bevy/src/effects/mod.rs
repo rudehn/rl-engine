@@ -665,6 +665,7 @@ impl Plugin for EffectsPlugin {
             .init_resource::<TriggerKinds>()
             .add_message::<Fired>()
             .add_message::<FiredOn>()
+            .add_message::<FiredStruck>()
             .add_stream::<EffectRng>("EffectsPlugin")
             // `Bystanders::reflect` is called from `land_aimed_uses` below,
             // not only from `AbilitiesPlugin`'s resolver, so a game with

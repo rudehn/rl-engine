@@ -148,7 +148,7 @@ pub mod world {
     pub use atglyph_bevy::fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
     pub use atglyph_bevy::fov::FovPlugin;
     pub use atglyph_bevy::gas::{Breathed, GasPlugin, Gases, Release, Vents};
-    pub use atglyph_bevy::lighting::{Concealed, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, OwnDarkSight, PlayerSight, WornDarkSight};
+    pub use atglyph_bevy::lighting::{Concealed, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, OwnDarkSight, PlayerSight, Sensed, WornDarkSight};
     pub use atglyph_bevy::places::{
         Arrive, Climb, Destination, GoThrough, Ladder, LadderEnd, Lock, MapChanged, OnMap, PlaceRulesRes, Spot, Stair, StairLook, Transition, Travelled,
         WarpRequest,

@@ -112,12 +112,21 @@ pub struct TileProps {
     /// only what lies on the ground can burn away to nothing, there being a
     /// ground left under it, and it cannot open or close.
     pub surface: bool,
-    /// How strongly it holds the surface against what is laid over it,
-    /// lower being stronger, [`DEFAULT_RANK`] when it does not say.
+    /// How strongly it holds its cell, lower being stronger, [`DEFAULT_RANK`]
+    /// when it does not say.
     ///
-    /// Only a tile [`on_surface`](Self::on_surface) is laid by rank, and
-    /// only by a rule that lays by it: a tile laid over one of equal or
-    /// weaker rank replaces it, over a stronger one does not.
+    /// A tile [`on_surface`](Self::on_surface) holds the surface against
+    /// what is laid over it, and only by a rule that lays by rank: a tile
+    /// laid over one of equal or weaker rank replaces it, over a stronger
+    /// one does not. A cell is drawn as the stronger of its own tile and what
+    /// lies on it, a tie going to what lies there
+    /// ([`TileStack::drawn`](crate::TileStack::drawn)), so a cell's own tile
+    /// shows through what lies on it only when its rank is the stronger.
+    /// Tiles that set no rank tie, and what lies on the ground is drawn;
+    /// but a tile laid on the ground with a rank above [`DEFAULT_RANK`],
+    /// weaker than the default, is never drawn on a ground that sets none.
+    /// Laying never asks the ground: anything may be laid on any ground,
+    /// and what a stronger ground hides is still there.
     pub rank: u8,
     /// What a body finds underfoot: ground, unless it is one of the liquids.
     pub footing: Footing,
@@ -338,7 +347,7 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 ///
 /// The full option space: `tile` always; `walkable`, `opaque`,
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
-/// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
+/// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it and, on a cell's own tile, showing through what lies on it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
 /// `trample`, a tile's name, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
@@ -685,7 +694,8 @@ impl TileProps {
         self
     }
 
-    /// Builder: how strongly it holds the surface, lower being stronger.
+    /// Builder: how strongly it holds its cell, lower being stronger: see
+    /// [`rank`](Self::rank).
     pub fn rank(mut self, rank: u8) -> Self {
         self.rank = rank;
         self
@@ -972,7 +982,7 @@ pub struct TileTables {
     pub cover: Vec<bool>,
     /// Lies on the ground, in a [`SurfaceLayer`](crate::SurfaceLayer).
     pub surface: Vec<bool>,
-    /// How strongly each holds the surface, lower being stronger.
+    /// How strongly each holds its cell, lower being stronger.
     pub rank: Vec<u8>,
     /// What a body finds underfoot.
     pub footing: Vec<Footing>,

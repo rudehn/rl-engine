@@ -294,4 +294,17 @@ mod tests {
         stage.tick();
         assert!(listed(&mut stage).contains(&hiding), "beside the player it is seen");
     }
+
+    /// Sensing draws an actor beyond sight but never puts it in sight, so
+    /// the list every panel, Tab and aim reads leaves it out.
+    #[test]
+    fn a_sensed_actor_is_never_in_the_list_of_what_is_in_sight() {
+        let mut stage = Stage::new(crate::NearbyViewPlugin);
+        let near = stage.actor("near one", 'n', 2, 0);
+        let far = stage.actor("far one", 'f', 15, 0);
+        stage.app.world_mut().entity_mut(far).insert(Sensed);
+        stage.tick();
+        let listed = stage.app.world_mut().run_system_once(|sight: InSight| sight.list()).expect("the list ran").iter().map(|s| s.entity).collect::<Vec<_>>();
+        assert_eq!(listed, vec![near], "the sensed one out of sight is not listed");
+    }
 }

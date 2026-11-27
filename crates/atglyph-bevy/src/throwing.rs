@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use crate::combat::{CombatRng, DamageEvent, Dead, Health};
 use crate::components::{MyTurn, Position};
 use crate::cue::{AddAirborne, Airborne, Anchor, Cue, CueWait, Cued, LookOf};
-use crate::effects::{Fired, TriggerKinds};
+use crate::effects::{Fired, FiredStruck, TriggerKinds};
 use crate::items::{Equipped, Inventory, Item, ItemEvent, Stack, Tagged};
 use crate::places::{MapId, OnMap};
 use crate::turn::{Action, Intent, Occupancy, Resolution};
@@ -36,7 +36,10 @@ use atglyph_rules::{Equipment, StatId, TagId};
 ///
 /// Items without one cannot be thrown. A flask that should only shatter
 /// where it lands has no strike, and the game answers
-/// [`ItemEvent::Thrown`] to spill whatever was in it. How far one actually
+/// [`ItemEvent::Thrown`] to spill whatever was in it; it is never rolled
+/// to hit nor met by a shield, unless its landing acts on whoever it struck
+/// ([`Trigger::struck`](crate::effects::Trigger::struck)), when it is
+/// aimed as a throw that strikes is and lands no damage of its own. How far one actually
 /// flies from a given thrower is [`Throws::of`]'s to say, since a thing
 /// with no range of its own goes as far as its thrower reaches.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,6 +163,12 @@ pub struct ThrowAs {
     pub effective: i32,
     /// The kind of damage and the roll it deals whoever it strikes, if any.
     pub strike: Option<(DamageKindId, DiceRoll)>,
+    /// Whether it is an attack on whoever it meets: rolled to hit and met
+    /// by a shield. A throw with a strike is, and so is one whose landing
+    /// acts on whoever it struck, since what either does depends on
+    /// striking; any other, a flask that only breaks where it lands, is
+    /// never rolled and cannot miss.
+    pub aimed: bool,
     /// The worn [`Launcher`] that launches it, when one does, whose shot
     /// the range, effective range and strike are.
     pub launched: Option<Entity>,
@@ -177,7 +186,9 @@ pub struct ThrowAs {
 /// Launched, it flies and strikes as the launcher's shot, and its own
 /// range, effective range and strike and the reach are not read. Thrown by
 /// hand, its own range, or the reach for a thing with none; its effective
-/// range its own, or a third of how far it flies; and its own strike.
+/// range its own, or a third of how far it flies; and its own strike,
+/// aimed when it has one. Only what `own` says is read, so a landing that
+/// makes a strikeless throw aimed is [`Throws::of`]'s to add.
 /// `None` for a thing with no range thrown by hand by someone with no
 /// reach, which nobody can throw.
 pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &Launcher)>) -> Option<ThrowAs> {
@@ -186,6 +197,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
             range: l.range,
             effective: l.effective,
             strike: Some(l.strike),
+            aimed: true,
             launched: Some(e),
             penetration: l.penetration,
             scales_with: l.scales_with,
@@ -196,6 +208,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
         range,
         effective: own.effective.unwrap_or(range / 3),
         strike: own.strike,
+        aimed: own.strike.is_some(),
         launched: None,
         penetration: own.penetration,
         scales_with: own.scales_with,
@@ -211,6 +224,9 @@ pub struct ThrowRules<'w, 's> {
     registries: Option<Res<'w, crate::registries::Registries>>,
     stats: Query<'w, 's, &'static crate::status::StatBlock>,
     missiles: Query<'w, 's, &'static Throwable>,
+    /// What a thing does where it comes down, which makes a throw with no
+    /// strike aimed when it acts on whoever it struck.
+    landings: Query<'w, 's, &'static crate::effects::Triggers>,
     launchers: Query<'w, 's, &'static Launcher>,
     tagged: Query<'w, 's, &'static Tagged>,
 }
@@ -248,11 +264,14 @@ impl ThrowRules<'_, '_> {
     }
 
     /// How `item` flies when `thrower`, wearing `worn`, throws it: launched
-    /// by the first worn launcher, in slot order, for one of its tags.
+    /// by the first worn launcher, in slot order, for one of its tags, and
+    /// aimed when it strikes or its landing acts on whoever it struck.
     pub fn by(&self, thrower: Entity, item: Entity, worn: Option<&Equipment<Entity>>) -> Option<ThrowAs> {
         let tags = self.tagged.get(item).map(|t| t.0.as_slice()).unwrap_or_default();
         let launcher = worn.and_then(|w| w.worn().find_map(|(_, e)| self.launchers.get(e).ok().filter(|l| tags.contains(&l.ammo)).map(|l| (e, l))));
-        resolve(self.missiles.get(item).ok()?, self.reach(thrower), launcher)
+        let thrown = resolve(self.missiles.get(item).ok()?, self.reach(thrower), launcher)?;
+        let lands_on_struck = self.landings.get(item).is_ok_and(crate::effects::Triggers::lands_on_struck);
+        Some(ThrowAs { aimed: thrown.aimed || lands_on_struck, ..thrown })
     }
 }
 
@@ -379,6 +398,8 @@ pub(crate) struct ThrowLanding {
     rests: Point,
     struck: Option<Entity>,
     strike: Option<(DamageKindId, DiceRoll)>,
+    /// Whether it is an attack on whoever it meets, as [`ThrowAs::aimed`].
+    aimed: bool,
     /// What launched it, when something did: its shot is `strike`.
     launched: Option<Entity>,
     /// The odds against whoever it struck, read as it left the hand and
@@ -457,7 +478,7 @@ pub(crate) fn resolve_throws(
             );
             atglyph_core::turn::scaled_cost(BASE_ACTION_COST, pace)
         };
-        let ThrowAs { range, strike, launched, penetration, scales_with, .. } = thrown_as;
+        let ThrowAs { range, strike, aimed, launched, penetration, scales_with, .. } = thrown_as;
         let spares = |who: Entity| crate::combat::spared(throws.combat.as_deref(), &sides, actor, who);
         let Flight { struck, rests, .. } = flight(&map, &occupancy, pos.0, at, range, spares);
 
@@ -485,7 +506,7 @@ pub(crate) fn resolve_throws(
         // On the roll's bonus, as a blow's is, so it is floored where it is rolled.
         let bonus = throws.attack_bonus(actor);
         let strike = strike.map(|(kind, dice)| (kind, DiceRoll { bonus: dice.bonus + bonus, ..dice }));
-        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, launched, odds, penetration, scale };
+        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, aimed, launched, odds, penetration, scale };
         resolution.done_as(actor, cost, crate::turn::Pace::Attack);
         // The turn is spent on the throw. With something watching, the
         // knife is in the air until its flight has been seen, and lies
@@ -497,12 +518,14 @@ pub(crate) fn resolve_throws(
 }
 
 /// What a throw reports: the blow it strikes, the item's own event, and
-/// the `land` moment for whatever its triggers do where it comes down.
+/// the `land` moment, with whom it struck beside it, for whatever its
+/// triggers do where it comes down.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ThrowReports<'w> {
     damage: MessageWriter<'w, DamageEvent>,
     events: MessageWriter<'w, ItemEvent>,
     fired: MessageWriter<'w, Fired>,
+    fired_struck: MessageWriter<'w, FiredStruck>,
     missed: MessageWriter<'w, crate::accuracy::Missed>,
     blocked: MessageWriter<'w, crate::shields::AttackBlocked>,
     launched: MessageWriter<'w, Launched>,
@@ -543,7 +566,7 @@ impl Defenders<'_, '_, '_> {
 /// by that moment and gone before anyone could pick it up; anything else
 /// lies where it came to rest.
 fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut CombatRng, on: &mut Defenders, reports: &mut ThrowReports) {
-    let ThrowLanding { actor, item, rests, struck, strike, launched, odds, penetration, scale } = landing;
+    let ThrowLanding { actor, item, rests, struck, strike, aimed, launched, odds, penetration, scale } = landing;
     commands.entity(item).insert((Position(rests), OnMap(map)));
     let target = struck.filter(|who| on.alive.contains(*who));
     // Rolled where the damage is rolled, as it lands, so a watched throw
@@ -551,9 +574,10 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
     // from the blocks its bearer has then. The shield first, so a throw
     // turned aside is never rolled to land. A block or a miss reports whom
     // it was at and then lands as a throw that struck nobody, at their feet.
-    // A throw with no strike is no blow to raise a shield to.
+    // A throw that is not aimed, no strike and a landing that does not ask
+    // whom it struck, is no blow to raise a shield to.
     let thrown = crate::combat::DamageRoute::Thrown;
-    let shielded = target.filter(|_| strike.is_some());
+    let shielded = target.filter(|_| aimed);
     let (blocked, missed) = if on.dodge_first {
         let missed = target.is_some() && odds.is_some_and(|o| !o.roll(&mut **rng));
         (if missed { None } else { shielded.and_then(|target| Some((target, on.block(target, actor, rng)?))) }, missed)
@@ -581,6 +605,7 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
         reports.launched.write(Launched { actor, item, launcher });
     }
     reports.fired.write(Fired { on: item, moment: TriggerKinds::LAND, by: Some(actor), at: rests });
+    reports.fired_struck.write(FiredStruck { carrier: item, struck });
 }
 
 /// Throwing: [`Throw`], resolved beside every other action, down combat's
@@ -600,6 +625,7 @@ impl Plugin for ThrowingPlugin {
             // What a landing reports, for the triggers it sets off. A game may
             // throw and have no effects, and then the queue simply stays empty.
             .add_message::<Fired>()
+            .add_message::<FiredStruck>()
             .add_message::<Launched>()
             .add_action::<Throw>()
             .add_systems(Turn, (land_throws.in_set(crate::plugin::LandSet::Throw), resolve_throws.in_set(ResolveSet::Act)).chain());
@@ -824,11 +850,20 @@ mod tests {
         let kind = atglyph_rules::damage::DamageKindId::from_raw(0);
         let strike = Some((kind, DiceRoll::flat(1)));
         let rangeless = Throwable::new(None, strike);
-        assert_eq!(resolve(&rangeless, Some(6), None), Some(ThrowAs { range: 6, effective: 2, strike, launched: None, penetration: 0, scales_with: None }));
+        assert_eq!(
+            resolve(&rangeless, Some(6), None),
+            Some(ThrowAs { range: 6, effective: 2, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+        );
         assert_eq!(resolve(&rangeless, None, None), None, "no range and no reach: it cannot be thrown");
         let ranged = Throwable::new(Some(9), strike).effective_to(4);
-        assert_eq!(resolve(&ranged, Some(6), None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
-        assert_eq!(resolve(&ranged, None, None), Some(ThrowAs { range: 9, effective: 4, strike, launched: None, penetration: 0, scales_with: None }));
+        assert_eq!(
+            resolve(&ranged, Some(6), None),
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+        );
+        assert_eq!(
+            resolve(&ranged, None, None),
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+        );
     }
 
     /// A stone thrown at a mark three cells off by a thrower whose stats `a`
@@ -914,11 +949,19 @@ mod tests {
         let bow = Entity::from_bits(7);
         assert_eq!(
             resolve(&arrow, None, Some((bow, &launcher))),
-            Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 6))), launched: Some(bow), penetration: 0, scales_with: None })
+            Some(ThrowAs {
+                range: 10,
+                effective: 4,
+                strike: Some((kind, DiceRoll::new(1, 6))),
+                aimed: true,
+                launched: Some(bow),
+                penetration: 0,
+                scales_with: None
+            })
         );
         assert_eq!(
             resolve(&arrow, None, None),
-            Some(ThrowAs { range: 6, effective: 2, strike: Some((kind, DiceRoll::new(1, 2))), launched: None, penetration: 0, scales_with: None })
+            Some(ThrowAs { range: 6, effective: 2, strike: Some((kind, DiceRoll::new(1, 2))), aimed: true, launched: None, penetration: 0, scales_with: None })
         );
     }
 
@@ -938,7 +981,15 @@ mod tests {
             scales_with: None,
         };
         let e = Entity::from_bits(7);
-        let shot = Some(ThrowAs { range: 10, effective: 4, strike: Some((kind, DiceRoll::new(1, 4))), launched: Some(e), penetration: 0, scales_with: None });
+        let shot = Some(ThrowAs {
+            range: 10,
+            effective: 4,
+            strike: Some((kind, DiceRoll::new(1, 4))),
+            aimed: true,
+            launched: Some(e),
+            penetration: 0,
+            scales_with: None,
+        });
         let rangeless = Throwable::new(None, Some((kind, DiceRoll::flat(2))));
         assert_eq!(resolve(&rangeless, Some(5), Some((e, &launcher))), shot, "not the reach added to");
         assert_eq!(resolve(&rangeless, None, Some((e, &launcher))), shot, "nor wanting one");
@@ -1303,5 +1354,131 @@ mod tests {
         rig.app.update();
         assert_eq!(rig.app.world().get::<Position>(purse).map(|p| p.0), Some(rig.start.offset(2, 0)), "it lies where its carrier fell");
         assert_eq!(rig.app.world().get::<OnMap>(purse).map(|m| m.0), Some(rig.app.world().resource::<WorldMap>().current()));
+    }
+
+    /// Every cell gas was released on, heard by a reader, since a headless
+    /// app may swap its message buffers before a test can peek at them.
+    #[derive(Resource, Default)]
+    struct Released(Vec<Point>);
+
+    fn hear_releases(mut releases: MessageReader<crate::gas::Release>, mut heard: ResMut<Released>) {
+        heard.0.extend(releases.read().map(|r| r.at));
+    }
+
+    /// A flask in the player's bag whose landing, over a burst of one, puts
+    /// `marked` on whoever the throw struck when `struck` and on everyone
+    /// under it when not, and gives off mist where it came to rest; struck
+    /// for 1 when `strike` and for nothing when not; with both registered
+    /// and every release heard.
+    fn flask_of(rig: &mut Rig, strike: bool, struck: bool) -> (Entity, atglyph_rules::StatusId) {
+        // Once, however many flasks the test makes.
+        if !rig.app.world().contains_resource::<Released>() {
+            let mut registries = rig.app.world_mut().resource_mut::<crate::registries::Registries>();
+            registries.statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("marked")]).unwrap();
+            registries.gases = atglyph_rules::Registry::from_defs(vec![atglyph_rules::GasDef::new("mist")]).unwrap();
+            rig.app
+                .add_effect::<crate::effects::Emit>()
+                .add_message::<crate::gas::Release>()
+                .init_resource::<Released>()
+                .add_systems(PostUpdate, hear_releases);
+        }
+        let lands = format!(
+            r#"[(on: "land", area: Burst(radius: 1), struck: {struck}, effects: [
+            (kind: "Inflict", args: (status: "marked", turns: 10)),
+            (kind: "Emit", args: (gas: "mist", amount: 100)),
+        ])]"#
+        );
+        let triggers = {
+            let specs: Vec<atglyph_rules::TriggerSpec> = atglyph_rules::Names::new().load_list(&lands).expect("the trigger parses");
+            let world = rig.app.world();
+            let registries = world.resource::<crate::registries::Registries>();
+            let (moments, kinds) = (world.resource::<crate::effects::TriggerKinds>(), world.resource::<crate::effects::EffectKinds>());
+            crate::effects::Triggers::build(&specs, &[], moments, kinds, &registries.names()).expect("the trigger builds")
+        };
+        let marked = rig.app.world().resource::<crate::registries::Registries>().statuses.expect("marked");
+        let strike = strike.then_some((rig.sides.kind, DiceRoll::flat(1)));
+        let flask = rig.app.world_mut().spawn((Item, Throwable::new(Some(6), strike), triggers, Name::new("flask"))).id();
+        rig.app.world_mut().get_mut::<Inventory>(rig.player).unwrap().items.push(flask);
+        (flask, marked)
+    }
+
+    /// A flask struck for 1 whose landing acts on whoever the throw struck.
+    fn flask(rig: &mut Rig) -> (Entity, atglyph_rules::StatusId) {
+        flask_of(rig, true, true)
+    }
+
+    fn holds(rig: &Rig, who: Entity, status: atglyph_rules::StatusId) -> bool {
+        rig.app.world().get::<crate::status::ActiveStatuses>(who).is_some_and(|a| a.has(status))
+    }
+
+    /// A landing that answers to whom the throw struck lands on the one it
+    /// struck and on nobody else its burst covers, while what it gives off
+    /// still goes over every cell of the burst.
+    #[test]
+    fn a_struck_land_trigger_lands_on_the_one_struck() {
+        let mut rig = Rig::new();
+        let (flask, marked) = flask(&mut rig);
+        let target = rig.mark(3);
+        let beside = rig.mark(4);
+        rig.throw(flask, 3);
+        rig.app.update();
+        assert!(holds(&rig, target, marked), "the one it struck is marked");
+        assert!(!holds(&rig, beside, marked) && !holds(&rig, rig.player, marked), "and nobody else is, though the burst covers them");
+        let released = &rig.app.world().resource::<Released>().0;
+        assert!(released.contains(&rig.start.offset(3, 0)) && released.contains(&rig.start.offset(4, 0)), "the mist goes over the burst: {released:?}");
+    }
+
+    /// A throw that missed struck nobody, so a landing that answers to whom
+    /// it struck lands on nobody, though it came to rest at the feet of the
+    /// one it was thrown at; what it gives off still goes where it rests.
+    #[test]
+    fn a_struck_land_trigger_that_missed_lands_on_nobody() {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(crate::accuracy::HitRules(Box::new(Never)));
+        let (flask, marked) = flask(&mut rig);
+        let target = rig.mark(3);
+        let events = rig.throw(flask, 3);
+        rig.app.update();
+        assert!(events.iter().any(|e| matches!(e, ItemEvent::Thrown { struck: None, .. })), "it missed: {events:?}");
+        assert!(!holds(&rig, target, marked) && !holds(&rig, rig.player, marked), "so nobody is marked");
+        let released = &rig.app.world().resource::<Released>().0;
+        assert!(released.contains(&rig.start.offset(3, 0)), "and the mist still goes where it came to rest: {released:?}");
+    }
+
+    /// A flask that strikes for nothing but acts on whoever it struck is
+    /// aimed at them as a throw that strikes is: rolled to hit, it may
+    /// miss, and then lands on nobody; when it hits it lands on the one it
+    /// struck and deals them nothing.
+    #[test]
+    fn a_strikeless_throw_with_a_struck_land_trigger_rolls_to_hit_and_can_miss() {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(crate::accuracy::HitRules(Box::new(OnlyAt(2))));
+        let (flask, marked) = flask_of(&mut rig, false, true);
+        let missed = rig.mark(3);
+        let events = rig.throw(flask, 3);
+        rig.app.update();
+        assert!(matches!(events.as_slice(), [ItemEvent::Thrown { struck: None, .. }]), "rolled at three cells, where it never hits: {events:?}");
+        assert!(!holds(&rig, missed, marked), "so the one it was thrown at is not marked");
+        let (flask, _) = flask_of(&mut rig, false, true);
+        let hit = rig.mark(2);
+        let events = rig.throw(flask, 2);
+        rig.app.update();
+        assert!(matches!(events.as_slice(), [ItemEvent::Thrown { struck: Some(who), .. }] if *who == hit), "rolled at two, where it always hits: {events:?}");
+        assert!(holds(&rig, hit, marked), "and the one it struck is marked");
+        assert_eq!(rig.hp(hit), 20, "dealt nothing, having no strike");
+    }
+
+    /// A flask that strikes for nothing and lands on everyone where it
+    /// comes down is no attack on anyone: never rolled, it cannot miss.
+    #[test]
+    fn a_strikeless_throw_without_one_is_never_rolled_as_before() {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(crate::accuracy::HitRules(Box::new(Never)));
+        let (flask, marked) = flask_of(&mut rig, false, false);
+        let target = rig.mark(3);
+        let events = rig.throw(flask, 3);
+        rig.app.update();
+        assert!(matches!(events.as_slice(), [ItemEvent::Thrown { struck: Some(who), .. }] if *who == target), "never rolled, so never missed: {events:?}");
+        assert!(holds(&rig, target, marked), "and it landed on whoever stood there");
     }
 }

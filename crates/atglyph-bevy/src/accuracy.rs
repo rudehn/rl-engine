@@ -85,8 +85,8 @@ pub struct Marksmanship<'w, 's> {
 impl Marksmanship<'_, '_> {
     /// The odds of `attacker` landing `attempt` on `target` where the two
     /// stand now, or `None` when the model does not roll it or either is
-    /// nowhere. A throw that strikes with nothing is never rolled, since
-    /// nothing it does depends on striking.
+    /// nowhere. A throw that is not [`aimed`](ThrowAs::aimed) is never
+    /// rolled, since nothing it does depends on striking.
     ///
     /// `shift` is added to the attacker's accuracy, and is `0` for the
     /// attack as it truly is, which is what every resolver asks. A panel
@@ -101,7 +101,9 @@ impl Marksmanship<'_, '_> {
             Attempt::Blow => (Delivery::Melee, 0, 1),
             Attempt::Shot(gun) => (Delivery::Shot, gun.effective_range(), gun.range),
             Attempt::Throw(thrown) => {
-                thrown.strike?;
+                if !thrown.aimed {
+                    return None;
+                }
                 (Delivery::Thrown, thrown.effective, thrown.range)
             }
         };

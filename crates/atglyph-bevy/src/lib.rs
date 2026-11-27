@@ -124,9 +124,9 @@ pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
 pub use cycles::TileCycles;
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
-    Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FromArgs, Harm, Ignite, Inflict, Landing,
-    LandsAsItself, Mend, Noise, PredictCtx, Pull, Remnant, RemnantKeeps, Shove, Source, Steadfast, Trigger, TriggerKind, TriggerKindId, TriggerKinds, Triggers,
-    area_cells,
+    Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FiredStruck, FromArgs, Harm, Ignite,
+    Inflict, Landing, LandsAsItself, Mend, Noise, PredictCtx, Pull, Remnant, RemnantKeeps, Shove, Source, Steadfast, Trigger, TriggerKind, TriggerKindId,
+    TriggerKinds, Triggers, area_cells,
 };
 pub use events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
 pub use falling::{Balked, Fell, Flounder, Leap, Plunged, Unburnable};
@@ -142,7 +142,8 @@ pub use items::{
 };
 pub use knowledge::{Knowledge, KnowledgeSave, Recalled};
 pub use lighting::{
-    Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, WornDarkSight,
+    Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, Sensed,
+    WornDarkSight,
 };
 pub use loot::{Drops, Found, ItemMaker, LootArea, LootPlugin, LootRng, LootSet, Provenance};
 pub use minds::{
@@ -227,7 +228,7 @@ pub mod prelude {
 
     pub use crate::knowledge::Knowledge;
     pub use crate::lighting::{
-        Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight,
+        Concealed, DarkSight, DarkSightSuppressed, Fuel, KeepsShadow, LightEvent, LightSource, Lighting, LightingPlugin, OwnDarkSight, PlayerSight, Sensed,
         WornDarkSight,
     };
 

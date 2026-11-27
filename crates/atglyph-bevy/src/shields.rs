@@ -432,6 +432,41 @@ mod tests {
         }
     }
 
+    /// A thing thrown that strikes no blow but whose landing acts on
+    /// whoever it struck is aimed at them, so a shield turns it aside as it
+    /// would a knife, whichever is asked first: a block is spent and said,
+    /// and it lands on nobody.
+    #[test]
+    fn a_strikeless_throw_with_a_struck_land_trigger_can_be_blocked_by_a_shield() {
+        for dodge_first in [false, true] {
+            let mut rig = Rig::new(|_| {});
+            rig.app.world_mut().resource_mut::<crate::combat::CombatRules>().dodge_first = dodge_first;
+            let bearer = rig.foe(3, false);
+            let shield = rig.shield("kite shield", 100, 1);
+            rig.wear(bearer, &[shield]);
+            let triggers = {
+                let specs: Vec<atglyph_rules::TriggerSpec> = atglyph_rules::Names::new()
+                    .load_list(r#"[(on: "land", struck: true, effects: [(kind: "Harm", args: (kind: "kinetic", roll: "4"))])]"#)
+                    .expect("the trigger parses");
+                let world = rig.app.world();
+                let registries = world.resource::<crate::registries::Registries>();
+                let (moments, kinds) = (world.resource::<TriggerKinds>(), world.resource::<crate::effects::EffectKinds>());
+                crate::effects::Triggers::build(&specs, &[], moments, kinds, &registries.names()).expect("the trigger builds")
+            };
+            let flask = rig.app.world_mut().spawn((Item, Throwable::new(Some(5), None), triggers, Name::new("flask"))).id();
+            let player = rig.player;
+            rig.app.world_mut().get_mut::<Inventory>(player).unwrap().items.push(flask);
+            rig.heard();
+            rig.throw(flask, bearer);
+            rig.app.update();
+            let heard = rig.heard();
+            let blocked = AttackBlocked { attacker: player, target: bearer, shield, with: Some(flask), reach: DamageRoute::Thrown };
+            assert_eq!(heard.blocked, vec![blocked], "turned aside with dodge first {dodge_first}");
+            assert_eq!(rig.spent(bearer), 1, "spending a block");
+            assert_eq!(rig.hp(bearer), 1000, "and its landing struck nobody");
+        }
+    }
+
     /// Damage that came as an effect is never a blow to raise a shield to:
     /// it lands whole, and the stream draws what a world with no shield
     /// draws.
