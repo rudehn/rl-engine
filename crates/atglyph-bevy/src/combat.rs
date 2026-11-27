@@ -1781,9 +1781,12 @@ fn meet(
 /// First in the pass, so a strike asked for in the last pass's
 /// [`TurnSet::React`](crate::plugin::TurnSet::React) lands before anyone
 /// moves; a target that died or stepped away since is out of reach, and
-/// the strike does nothing.
+/// the strike does nothing. What is asked for is kept until a pass runs to
+/// answer it, however many frames the cues of the pass that asked hold the
+/// turns for, since its messages are never cleared by the frame: they are
+/// drained here, each answered once.
 pub(crate) fn resolve_free_strikes(
-    mut asked: MessageReader<FreeStrike>,
+    mut asked: ResMut<Messages<FreeStrike>>,
     mut damage: MessageWriter<DamageEvent>,
     mut rng: ResMut<CombatRng>,
     mut arena: Arena,
@@ -1794,7 +1797,7 @@ pub(crate) fn resolve_free_strikes(
     let Shown { mut cues, .. } = shown;
     let house = rules.as_deref().and_then(|r| r.unaware);
     let dodge_first = rules.as_deref().is_some_and(|r| r.dodge_first);
-    for &FreeStrike { attacker, target, with, attack_stat } in asked.read() {
+    for FreeStrike { attacker, target, with, attack_stat } in asked.drain() {
         let (Ok(from), Ok(to)) = (targets.get(attacker), targets.get(target)) else { continue };
         let (from, to) = (from.0, to.0);
         if !alive.contains(target) || !geometry::is_adjacent(from, to) || sides.spares(attacker, target) || !loadout.charged(with) {
@@ -2244,7 +2247,10 @@ impl Plugin for CombatPlugin {
             // then the queue simply stays empty.
             .add_message::<crate::effects::Fired>()
             .add_message::<Struck>()
-            .add_message::<FreeStrike>()
+            // Not cleared by the frame, as an added message is: a strike
+            // asked for waits for the pass that answers it, which the cues
+            // may hold off for many frames, and is drained there.
+            .init_resource::<Messages<FreeStrike>>()
             .add_message::<crate::accuracy::Missed>()
             // Written by the resolvers whether or not the game added
             // shields, which then never turn anything aside.
@@ -4654,5 +4660,45 @@ mod tests {
                 Struck { attacker: player, target: beside, with: Some(five), ranged: false, free: false },
             ]
         );
+    }
+
+    /// The thing a test's rule strikes again with.
+    #[derive(Resource)]
+    struct Second(Entity);
+
+    /// A game's rule, as Delve's off-hand is: every blow its striker spent
+    /// a turn on asks for a free strike with [`Second`] at the same target.
+    fn strike_again(mut struck: MessageReader<Struck>, mut asked: MessageWriter<FreeStrike>, second: Res<Second>) {
+        for s in struck.read().filter(|s| !s.free) {
+            asked.write(FreeStrike { attacker: s.attacker, target: s.target, with: second.0, attack_stat: false });
+        }
+    }
+
+    /// A free strike asked for in a pass that raised a cue still lands once
+    /// the cue has played, however many frames that takes: a game that
+    /// draws its cues holds the turns while they play, and what was asked
+    /// for is kept until a pass runs again.
+    #[test]
+    fn a_free_strike_asked_for_while_a_cue_plays_lands_once_it_is_done() {
+        let (mut app, player, [five, two, _], [beside, _]) = free_striker(|_| {});
+        app.world_mut().get_mut::<MeleeAttack>(five).unwrap().look = Some(LOOK);
+        app.insert_resource(Second(two)).add_systems(crate::plugin::Turn, strike_again.in_set(crate::plugin::TurnSet::React));
+        app.world_mut().resource_mut::<CueWait>().watch();
+        // A clock of a sixtieth of a second a frame, as a window keeps, so
+        // the frames the burst plays for are frames of time.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(16)));
+        attack(&mut app, player, beside);
+        assert!(app.world().resource::<CueWait>().is_waiting(), "the blow's burst holds the turns");
+        assert_eq!(1000 - hp(&app, beside), 5, "the blow landed, and the strike waits");
+        for _ in 0..30 {
+            app.update();
+        }
+        assert!(app.world().resource::<CueWait>().is_waiting(), "still held, thirty frames on");
+        assert_eq!(1000 - hp(&app, beside), 5, "and the strike still waits");
+        app.world_mut().resource_mut::<CueWait>().release();
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(1000 - hp(&app, beside), 5 + 2, "the strike lands once the burst is done");
     }
 }
