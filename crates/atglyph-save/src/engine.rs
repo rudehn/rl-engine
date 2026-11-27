@@ -555,6 +555,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         };
         Triggers(vec![one(Some(3)), one(None)])
     }

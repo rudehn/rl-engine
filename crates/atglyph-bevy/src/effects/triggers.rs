@@ -4,7 +4,8 @@
 //! A subsystem that owns a moment, the items resolver for a use, throwing
 //! for a landing, combat for a shot made, a shot that struck and the one it
 //! struck, props for a cell stepped on and a prop broken, and this module
-//! for an actor's death, writes [`Fired`] and nothing else.
+//! for an actor's death, writes [`Fired`], with a [`FiredOn`] beside it for
+//! a use made on a thing and a [`FiredStruck`] for a throw come to rest.
 //! `land_triggers` is the one system that answers: it finds the carrier's
 //! [`Triggers`] for that moment, works out the cells its [`EffectArea`] covers
 //! around where the moment happened, and lands the effects on everyone
@@ -135,6 +136,11 @@ pub struct Trigger {
     /// lands where its user stands, with the thing chosen as the landing's
     /// [`on`](Landing::on).
     pub asks: Option<Asks>,
+    /// Whether a `land` lands only on whoever the throw struck, as its
+    /// [`FiredStruck`] names them, and on nobody when it struck nobody.
+    /// True on a `land` trigger alone; its cells are where the thing came
+    /// to rest whatever it is, so what it gives off still goes there.
+    pub struck: bool,
 }
 
 /// Written by hand, since the effects themselves are boxed trait objects:
@@ -150,6 +156,7 @@ impl std::fmt::Debug for Trigger {
             .field("every", &self.every)
             .field("targeting", &self.targeting)
             .field("asks", &self.asks)
+            .field("struck", &self.struck)
             .finish_non_exhaustive()
     }
 }
@@ -171,8 +178,8 @@ impl Triggers {
     /// an unregistered effect by [`Effects::build`]'s own message, a
     /// trigger with neither a list nor a shared one as the typo it is, a
     /// targeting anywhere but on a thing's one `use` trigger, or aimed at
-    /// nobody but its user, and an `asks` anywhere but there or beside a
-    /// targeting.
+    /// nobody but its user, an `asks` anywhere but there or beside a
+    /// targeting, and a `struck` anywhere but on a landing.
     pub fn build(specs: &[TriggerSpec], shared: &[EffectSpec], moments: &TriggerKinds, kinds: &EffectKinds, names: &Names<'_>) -> Result<Self, Vec<String>> {
         let mut errors = Vec::new();
         // A use is pointed or made on a thing once, so an aimed or asking
@@ -223,6 +230,9 @@ impl Triggers {
             if spec.asks.is_some() && spec.targeting.is_some() {
                 errors.push("a use is aimed at somewhere or asks for a thing, not both".to_string());
             }
+            if spec.struck && on != TriggerKinds::LAND {
+                errors.push(format!("the trigger on {:?} carries a `struck`; only a \"land\" comes of a throw that may have struck someone", spec.on));
+            }
             let effects = match (&spec.effects, &shared) {
                 (Some(own), _) => match Effects::build(own, kinds, names) {
                     Ok(e) => Arc::new(e),
@@ -246,6 +256,7 @@ impl Triggers {
                 every: spec.every,
                 targeting: spec.targeting,
                 asks: spec.asks.clone(),
+                struck: spec.struck,
             });
         }
         if errors.is_empty() { Ok(Self(built)) } else { Err(errors) }
@@ -318,6 +329,26 @@ pub struct FiredOn {
     pub moment: TriggerKindId,
     /// What it was used on.
     pub on: Entity,
+}
+
+/// Whom a throw struck as it came down: `None` for one that missed, one a
+/// shield turned aside, and one that came down on nobody.
+///
+/// Written beside the carrier's `land` [`Fired`], in the same pass, by
+/// whatever reports a throw come to rest, which is
+/// [`ThrowingPlugin`](crate::throwing::ThrowingPlugin). Its own message
+/// rather than a field of `Fired`, as [`FiredOn`] is, since every other
+/// moment would otherwise carry a field it never fills. `land_triggers`
+/// pairs it with the `land` of the same carrier and lands a
+/// [`struck`](Trigger::struck) trigger on the one it names alone; such a
+/// trigger with no report beside its `land`, one a game wrote by hand,
+/// struck nobody, and lands on nobody.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FiredStruck {
+    /// The carrier, as its `Fired` names it: the thing thrown.
+    pub carrier: Entity,
+    /// Whom it struck, if anyone.
+    pub struck: Option<Entity>,
 }
 
 /// The cells `area` covers around `at`: the one cell, or the burst of that
@@ -584,6 +615,15 @@ pub(crate) fn land_aimed_uses(
     }
 }
 
+/// What a pass reported, for `land_triggers`: each moment, and beside some
+/// of them what a use was made on and whom a throw struck.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Reported<'w, 's> {
+    fired: MessageReader<'w, 's, Fired>,
+    made_on: MessageReader<'w, 's, FiredOn>,
+    struck: MessageReader<'w, 's, FiredStruck>,
+}
+
 /// Lands every carrier's triggers for each moment reported this pass.
 ///
 /// In [`ResolveSet::Triggers`](crate::plugin::ResolveSet::Triggers), after
@@ -611,24 +651,34 @@ pub(crate) fn land_aimed_uses(
 /// with the thing its [`FiredOn`] names as the landing's
 /// [`on`](Landing::on), for the game's own effect that reads it.
 ///
+/// A [`struck`](Trigger::struck) landing covers its cells as any does, and
+/// has as its one target whoever its [`FiredStruck`] names, when they still
+/// stand and are not spared: nobody else under it, and nobody at all for a
+/// throw that struck nobody.
+///
 /// A use of a thing with nothing left to spend lands nothing, and nothing
 /// is seen to fly. Only a thing not yet known is used empty, since a known
 /// one is refused before its turn is spent; one not yet known is used,
 /// because refusing it would say it was empty, and comes to nothing.
 pub(crate) fn land_triggers(
     mut commands: Commands,
-    mut fired: MessageReader<Fired>,
-    mut fired_on: MessageReader<FiredOn>,
+    mut reported: Reported,
     mut carriers: Query<Carrier>,
     alive: Query<(), (With<crate::combat::Health>, Without<crate::combat::Dead>)>,
     mut uses: AimedUses,
     mut world: EffectWorld,
 ) {
-    let mut made_on: Vec<FiredOn> = fired_on.read().copied().collect();
-    for f in fired.read() {
+    let mut made_on: Vec<FiredOn> = reported.made_on.read().copied().collect();
+    let mut thrown: Vec<FiredStruck> = reported.struck.read().copied().collect();
+    for f in reported.fired.read() {
         // Taken once, so a second use of the same carrier in the pass is
-        // not made on the first one's thing.
+        // not made on the first one's thing, nor a second landing struck
+        // by the first one's throw.
         let on = made_on.iter().position(|m| m.carrier == f.on && m.moment == f.moment).map(|i| made_on.remove(i).on);
+        let struck = match f.moment == TriggerKinds::LAND {
+            true => thrown.iter().position(|s| s.carrier == f.on).and_then(|i| thrown.remove(i).struck),
+            false => None,
+        };
         let Ok((mut triggers, remnant, (itself, actor), bonus, held)) = carriers.get_mut(f.on) else { continue };
         let user = atglyph_rules::effects::landing_user(itself, actor, f.on, f.by);
         let bonus = bonus.copied().unwrap_or_default();
@@ -649,16 +699,20 @@ pub(crate) fn land_triggers(
                 }
                 None => {
                     let cells = area_cells(trigger.area, f.at, world.map());
+                    // Whoever stands under it, or for a landing that answers
+                    // to whom its throw struck, that one alone.
+                    let under: Vec<Entity> = match trigger.struck {
+                        true => struck.into_iter().collect(),
+                        false => cells.iter().flat_map(|cell| world.occupancy().at(*cell).iter().copied()).collect(),
+                    };
                     let mut targets: Vec<Entity> = Vec::new();
-                    for cell in &cells {
-                        for who in world.occupancy().at(*cell) {
-                            // An actor's own answer spares it: an aura
-                            // burns whoever stands round its bearer. And
-                            // whoever its user's side spares is passed over.
-                            let spared = (actor && *who == f.on) || uses.bystanders.spares(user, *who);
-                            if alive.contains(*who) && !targets.contains(who) && !spared {
-                                targets.push(*who);
-                            }
+                    for who in under {
+                        // An actor's own answer spares it: an aura burns
+                        // whoever stands round its bearer. And whoever its
+                        // user's side spares is passed over.
+                        let spared = (actor && who == f.on) || uses.bystanders.spares(user, who);
+                        if alive.contains(who) && !targets.contains(&who) && !spared {
+                            targets.push(who);
                         }
                     }
                     let landing = Landing {
@@ -1008,6 +1062,18 @@ mod tests {
         let (app, _) = floor();
         let errs = build(&app, r#"[(on: "land", targeting: (mode: Bolt(range: 5)))]"#, &harm("1")).expect_err("a landing is not pointed");
         assert!(errs.iter().any(|e| e.contains("only a \"use\"")), "{errs:?}");
+    }
+
+    /// Only a landing comes of a throw that may have struck someone: a
+    /// `struck` on a use has no throw to ask, and fails the build, while
+    /// the same on a landing builds.
+    #[test]
+    fn a_struck_spec_on_a_use_trigger_is_refused() {
+        let (app, _) = floor();
+        let errs = build(&app, r#"[(on: "use", struck: true)]"#, &harm("1")).expect_err("a use strikes nobody");
+        assert!(errs.iter().any(|e| e.contains("only a \"land\"")), "{errs:?}");
+        let landing = build(&app, r#"[(on: "land", struck: true)]"#, &harm("1")).expect("a landing may answer to whom it struck");
+        assert!(landing.0[0].struck);
     }
 
     /// A use aimed at its user is a use with no targeting, and saying both

@@ -888,6 +888,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         };
         let plate = stage.app.world_mut().spawn((Item, Name::new("plate"), Wearable(EquipShape::in_slot(torso)), atglyph_bevy::Triggers(vec![on_use]))).id();
         stage.app.world_mut().entity_mut(player).insert((Inventory { items: vec![plate] }, Equipped(Equipment::with_slot_count(1))));
@@ -937,6 +938,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         };
         let plate = stage.app.world_mut().spawn((Item, Name::new("cloak plate"), Triggers(vec![trigger]), EffectBonus { turns: 4, amount: 0 })).id();
         stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![plate] });
@@ -956,6 +958,7 @@ mod tests {
             every: None,
             targeting: None,
             asks: None,
+            struck: false,
         }
     }
 
@@ -1115,6 +1118,7 @@ mod tests {
             every: None,
             targeting: None,
             asks,
+            struck: false,
         }
     }
 

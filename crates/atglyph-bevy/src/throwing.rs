@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use crate::combat::{CombatRng, DamageEvent, Dead, Health};
 use crate::components::{MyTurn, Position};
 use crate::cue::{AddAirborne, Airborne, Anchor, Cue, CueWait, Cued, LookOf};
-use crate::effects::{Fired, TriggerKinds};
+use crate::effects::{Fired, FiredStruck, TriggerKinds};
 use crate::items::{Equipped, Inventory, Item, ItemEvent, Stack, Tagged};
 use crate::places::{MapId, OnMap};
 use crate::turn::{Action, Intent, Occupancy, Resolution};
@@ -497,12 +497,14 @@ pub(crate) fn resolve_throws(
 }
 
 /// What a throw reports: the blow it strikes, the item's own event, and
-/// the `land` moment for whatever its triggers do where it comes down.
+/// the `land` moment, with whom it struck beside it, for whatever its
+/// triggers do where it comes down.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct ThrowReports<'w> {
     damage: MessageWriter<'w, DamageEvent>,
     events: MessageWriter<'w, ItemEvent>,
     fired: MessageWriter<'w, Fired>,
+    fired_struck: MessageWriter<'w, FiredStruck>,
     missed: MessageWriter<'w, crate::accuracy::Missed>,
     blocked: MessageWriter<'w, crate::shields::AttackBlocked>,
     launched: MessageWriter<'w, Launched>,
@@ -581,6 +583,7 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
         reports.launched.write(Launched { actor, item, launcher });
     }
     reports.fired.write(Fired { on: item, moment: TriggerKinds::LAND, by: Some(actor), at: rests });
+    reports.fired_struck.write(FiredStruck { carrier: item, struck });
 }
 
 /// Throwing: [`Throw`], resolved beside every other action, down combat's
@@ -600,6 +603,7 @@ impl Plugin for ThrowingPlugin {
             // What a landing reports, for the triggers it sets off. A game may
             // throw and have no effects, and then the queue simply stays empty.
             .add_message::<Fired>()
+            .add_message::<FiredStruck>()
             .add_message::<Launched>()
             .add_action::<Throw>()
             .add_systems(Turn, (land_throws.in_set(crate::plugin::LandSet::Throw), resolve_throws.in_set(ResolveSet::Act)).chain());
@@ -1303,5 +1307,81 @@ mod tests {
         rig.app.update();
         assert_eq!(rig.app.world().get::<Position>(purse).map(|p| p.0), Some(rig.start.offset(2, 0)), "it lies where its carrier fell");
         assert_eq!(rig.app.world().get::<OnMap>(purse).map(|m| m.0), Some(rig.app.world().resource::<WorldMap>().current()));
+    }
+
+    /// Every cell gas was released on, heard by a reader, since a headless
+    /// app may swap its message buffers before a test can peek at them.
+    #[derive(Resource, Default)]
+    struct Released(Vec<Point>);
+
+    fn hear_releases(mut releases: MessageReader<crate::gas::Release>, mut heard: ResMut<Released>) {
+        heard.0.extend(releases.read().map(|r| r.at));
+    }
+
+    /// A flask in the player's bag whose landing, over a burst of one, puts
+    /// `marked` only on whoever the throw struck and gives off mist where it
+    /// came to rest; with both registered and every release heard. Struck
+    /// for 1, since a throw with no strike is never rolled to hit and so
+    /// never misses.
+    fn flask(rig: &mut Rig) -> (Entity, atglyph_rules::StatusId) {
+        {
+            let mut registries = rig.app.world_mut().resource_mut::<crate::registries::Registries>();
+            registries.statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("marked")]).unwrap();
+            registries.gases = atglyph_rules::Registry::from_defs(vec![atglyph_rules::GasDef::new("mist")]).unwrap();
+        }
+        rig.app.add_effect::<crate::effects::Emit>().add_message::<crate::gas::Release>().init_resource::<Released>().add_systems(PostUpdate, hear_releases);
+        let lands = r#"[(on: "land", area: Burst(radius: 1), struck: true, effects: [
+            (kind: "Inflict", args: (status: "marked", turns: 10)),
+            (kind: "Emit", args: (gas: "mist", amount: 100)),
+        ])]"#;
+        let triggers = {
+            let specs: Vec<atglyph_rules::TriggerSpec> = atglyph_rules::Names::new().load_list(lands).expect("the trigger parses");
+            let world = rig.app.world();
+            let registries = world.resource::<crate::registries::Registries>();
+            let (moments, kinds) = (world.resource::<crate::effects::TriggerKinds>(), world.resource::<crate::effects::EffectKinds>());
+            crate::effects::Triggers::build(&specs, &[], moments, kinds, &registries.names()).expect("the trigger builds")
+        };
+        let marked = rig.app.world().resource::<crate::registries::Registries>().statuses.expect("marked");
+        let flask = rig.app.world_mut().spawn((Item, Throwable::new(Some(6), Some((rig.sides.kind, DiceRoll::flat(1)))), triggers, Name::new("flask"))).id();
+        rig.app.world_mut().get_mut::<Inventory>(rig.player).unwrap().items.push(flask);
+        (flask, marked)
+    }
+
+    fn holds(rig: &Rig, who: Entity, status: atglyph_rules::StatusId) -> bool {
+        rig.app.world().get::<crate::status::ActiveStatuses>(who).is_some_and(|a| a.has(status))
+    }
+
+    /// A landing that answers to whom the throw struck lands on the one it
+    /// struck and on nobody else its burst covers, while what it gives off
+    /// still goes over every cell of the burst.
+    #[test]
+    fn a_struck_land_trigger_lands_on_the_one_struck() {
+        let mut rig = Rig::new();
+        let (flask, marked) = flask(&mut rig);
+        let target = rig.mark(3);
+        let beside = rig.mark(4);
+        rig.throw(flask, 3);
+        rig.app.update();
+        assert!(holds(&rig, target, marked), "the one it struck is marked");
+        assert!(!holds(&rig, beside, marked) && !holds(&rig, rig.player, marked), "and nobody else is, though the burst covers them");
+        let released = &rig.app.world().resource::<Released>().0;
+        assert!(released.contains(&rig.start.offset(3, 0)) && released.contains(&rig.start.offset(4, 0)), "the mist goes over the burst: {released:?}");
+    }
+
+    /// A throw that missed struck nobody, so a landing that answers to whom
+    /// it struck lands on nobody, though it came to rest at the feet of the
+    /// one it was thrown at; what it gives off still goes where it rests.
+    #[test]
+    fn a_struck_land_trigger_that_missed_lands_on_nobody() {
+        let mut rig = Rig::new();
+        rig.app.insert_resource(crate::accuracy::HitRules(Box::new(Never)));
+        let (flask, marked) = flask(&mut rig);
+        let target = rig.mark(3);
+        let events = rig.throw(flask, 3);
+        rig.app.update();
+        assert!(events.iter().any(|e| matches!(e, ItemEvent::Thrown { struck: None, .. })), "it missed: {events:?}");
+        assert!(!holds(&rig, target, marked) && !holds(&rig, rig.player, marked), "so nobody is marked");
+        let released = &rig.app.world().resource::<Released>().0;
+        assert!(released.contains(&rig.start.offset(3, 0)), "and the mist still goes where it came to rest: {released:?}");
     }
 }

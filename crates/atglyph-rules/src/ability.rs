@@ -348,6 +348,15 @@ pub struct TriggerSpec {
     /// one, since a use is made at a cell or at a thing and not both.
     #[serde(default)]
     pub asks: Option<Asks>,
+    /// For a `land` trigger, that it lands only on whoever the throw
+    /// struck, and on nobody when it struck nobody, whatever stands where
+    /// it came to rest: a flask that acts on the one it broke over, and on
+    /// nobody it missed or a shield turned aside from, though it lies at
+    /// their feet. Its cells are where it came to rest as ever, so what it
+    /// gives off still goes there. Refused on any other moment, as a
+    /// targeting is, since only a throw strikes someone as it comes down.
+    #[serde(default)]
+    pub struck: bool,
 }
 
 /// An ability, as the engine reads it.
@@ -755,6 +764,7 @@ mod tests {
         assert_eq!((full.area, full.fires, full.every), (EffectArea::Burst { radius: 2 }, Some(3), Some(1000)));
         assert_eq!(full.effects.as_ref().map(|e| e[0].kind.as_str()), Some("Harm"));
         assert!(bare.targeting.is_none() && full.targeting.is_none(), "a trigger with no targeting lands where its moment happened");
+        assert!(!bare.struck && !full.struck, "and on everyone there, not only on whoever a throw struck");
     }
 
     /// A use is pointed in the words an ability is: a shape with its range,
