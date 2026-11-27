@@ -23,6 +23,11 @@
 //! app.add_systems(Update, bag_keys.run_if(modal_is(bag)));
 //! app.add_systems(Update, walk.run_if(no_modal));
 //! ```
+//!
+//! A modal declared held, [`Modals::declare_held`] or
+//! [`UiApp::add_held_modal`](crate::app::UiApp::add_held_modal), is one the
+//! close key does not put away: a choice that must be made once it is up,
+//! which the game closes itself when it is made.
 
 use atglyph_core::{Id, Interner};
 use bevy::prelude::*;
@@ -43,6 +48,9 @@ pub type ModalId = Id<Modal>;
 pub struct Modals {
     names: Interner<Modal>,
     stack: Vec<ModalId>,
+    /// The modals the close key leaves open. A `Vec`, not a set: a game
+    /// declares a handful, and the order they were declared in is kept.
+    held: Vec<ModalId>,
     /// Whether a screen closed this frame. The key that closed it is still
     /// down, and the world must not read it as its own.
     closing: bool,
@@ -58,6 +66,25 @@ impl Modals {
     /// before there is a world to look it up in.
     pub fn declare(&mut self, name: &str) -> ModalId {
         self.names.intern(name)
+    }
+
+    /// The id for `name`, as [`declare`](Self::declare) gives it, and the
+    /// modal held: the close key does not close it, so the game closes it
+    /// itself, once what it is up for is done.
+    ///
+    /// Declaring a name held that was declared plainly holds it, and
+    /// declaring it plainly after leaves it held: held is never undone.
+    pub fn declare_held(&mut self, name: &str) -> ModalId {
+        let modal = self.declare(name);
+        if !self.held.contains(&modal) {
+            self.held.push(modal);
+        }
+        modal
+    }
+
+    /// Whether `modal` was declared held, so the close key leaves it open.
+    pub fn is_held(&self, modal: ModalId) -> bool {
+        self.held.contains(&modal)
     }
 
     /// The id for `name`, if it has been declared.
@@ -170,6 +197,12 @@ pub(crate) fn add_modal<'a>(app: &'a mut App, name: &str) -> &'a mut App {
     app
 }
 
+/// The body of [`UiApp::add_held_modal`](crate::app::UiApp::add_held_modal).
+pub(crate) fn add_held_modal<'a>(app: &'a mut App, name: &str) -> &'a mut App {
+    app.init_resource::<Modals>().world_mut().resource_mut::<Modals>().declare_held(name);
+    app
+}
+
 /// A run condition: true while `modal` is the screen on top.
 ///
 /// On top rather than merely open, so a screen that opened a child stops
@@ -190,9 +223,11 @@ pub fn modal_open(modal: ModalId) -> impl Fn(Res<Modals>) -> bool + Clone {
 /// Every screen the engine ships closes on that key itself; this is the
 /// promise for the ones a game writes and forgets to: the key always
 /// puts a screen away. A screen that closed this frame has answered, so
-/// the same press never closes the one under it as well.
+/// the same press never closes the one under it as well. A held screen on
+/// top is passed over and stays, and so does whatever is under it.
 pub(crate) fn close_on_escape(input: Res<ButtonInput<KeyCode>>, keys: Res<crate::cursor::CursorKeys>, mut modals: ResMut<Modals>) {
-    if input.just_pressed(keys.close) && !modals.closing() && !modals.just_opened() && modals.top().is_some() {
+    let closable = modals.top().is_some_and(|top| !modals.is_held(top));
+    if input.just_pressed(keys.close) && !modals.closing() && !modals.just_opened() && closable {
         modals.close();
     }
 }
@@ -294,6 +329,60 @@ mod tests {
         assert!(!modals.is_open(detail) && modals.is_open(bag), "the top one, and only it");
         stage.press(KeyCode::Escape);
         assert!(!stage.app.world().resource::<Modals>().any_open());
+    }
+
+    /// A held screen stays up through the close key, frame after frame,
+    /// and the screen under it with it, until the game closes it.
+    #[test]
+    fn escape_does_not_close_a_held_modal() {
+        use crate::harness::Stage;
+        let mut stage = Stage::new(());
+        let (bag, choice) = {
+            let mut modals = stage.app.world_mut().resource_mut::<Modals>();
+            (modals.declare("bag"), modals.declare_held("choice"))
+        };
+        {
+            let mut modals = stage.app.world_mut().resource_mut::<Modals>();
+            modals.open(bag);
+            modals.open(choice);
+        }
+        for _ in 0..3 {
+            stage.press(KeyCode::Escape);
+            let modals = stage.app.world().resource::<Modals>();
+            assert!(modals.is_top(choice) && modals.is_open(bag), "the held screen, and the one under it, stay");
+        }
+        stage.app.world_mut().resource_mut::<Modals>().close_one(choice);
+        stage.app.update();
+        stage.press(KeyCode::Escape);
+        assert!(!stage.app.world().resource::<Modals>().any_open(), "once the game closes it, the close key reaches the one under it");
+    }
+
+    /// Holding one screen holds no other: an ordinary screen still closes
+    /// on the close key, beside a held one declared.
+    #[test]
+    fn escape_still_closes_an_ordinary_modal() {
+        use crate::harness::Stage;
+        let mut stage = Stage::new(());
+        let (bag, choice) = {
+            let mut modals = stage.app.world_mut().resource_mut::<Modals>();
+            (modals.declare("bag"), modals.declare_held("choice"))
+        };
+        assert!(stage.app.world().resource::<Modals>().is_held(choice) && !stage.app.world().resource::<Modals>().is_held(bag));
+        stage.app.world_mut().resource_mut::<Modals>().open(bag);
+        stage.app.update();
+        stage.press(KeyCode::Escape);
+        assert!(!stage.app.world().resource::<Modals>().any_open(), "the ordinary screen closed");
+    }
+
+    /// A name declared plainly and then held is held, and stays held if
+    /// it is declared plainly again, as a plugin listed twice declares it.
+    #[test]
+    fn a_modal_declared_held_stays_held_whatever_declares_it_after() {
+        let mut app = App::new();
+        app.add_modal("choice").add_held_modal("choice").add_modal("choice");
+        let modals = app.world().resource::<Modals>();
+        let choice = modals.get("choice").expect("declared");
+        assert!(modals.is_held(choice));
     }
 
     /// The key that closes a screen is still down when the world's input

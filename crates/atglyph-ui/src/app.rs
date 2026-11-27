@@ -24,6 +24,10 @@ pub trait UiApp {
     /// Declares the modal `name`, so a key handler or a run condition can
     /// look its id up by that name.
     fn add_modal(&mut self, name: &str) -> &mut Self;
+
+    /// Declares the modal `name` held: the close key does not put it away,
+    /// so the game closes it itself. See `Modals::declare_held`.
+    fn add_held_modal(&mut self, name: &str) -> &mut Self;
 }
 
 impl UiApp for App {
@@ -37,5 +41,9 @@ impl UiApp for App {
 
     fn add_modal(&mut self, name: &str) -> &mut Self {
         crate::modal::add_modal(self, name)
+    }
+
+    fn add_held_modal(&mut self, name: &str) -> &mut Self {
+        crate::modal::add_held_modal(self, name)
     }
 }
