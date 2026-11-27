@@ -1344,6 +1344,13 @@ mod tests {
     /// them, and the cell two east of the player holding the tile named
     /// `ground` with the one named `lying` on it.
     fn venting_at(extra: Vec<atglyph_grid::TileProps>, ground: &str, lying: Option<&str>) -> (App, Entity, Point, TileId) {
+        venting_by(extra, ground, lying, &["vent"])
+    }
+
+    /// [`venting_at`] with a gas of its own vented by each tile named in
+    /// `vented`, every one on the vent's cycle, each cell and tile keeping
+    /// its own rhythm.
+    fn venting_by(extra: Vec<atglyph_grid::TileProps>, ground: &str, lying: Option<&str>, vented: &[&str]) -> (App, Entity, Point, TileId) {
         use atglyph_bevy::components::RevealsMap;
         use atglyph_bevy::gas::GasPlugin;
         use atglyph_bevy::registries::Registries;
@@ -1360,8 +1367,10 @@ mod tests {
         app.insert_resource(TileAppearance::from_tiles(&tiles).unwrap());
         let start = atglyph_bevy::testing::ground_with(&mut app, tiles);
         let cycle = Cycle { on: DiceRoll::flat(1), off: DiceRoll::flat(4), warns: 2 };
-        let steam = GasDef { vent: Some(GasVent { tile: "vent".into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new("steam") };
-        app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(vec![steam]).unwrap(), ..Default::default() });
+        let gases = vented
+            .iter()
+            .map(|tile| GasDef { vent: Some(GasVent { tile: (*tile).into(), amount: 1, cycle: Some(cycle) }), ..GasDef::new(format!("{tile} gas")) });
+        app.insert_resource(Registries { gases: atglyph_rules::Registry::from_defs(gases.collect()).unwrap(), ..Default::default() });
         let at = start.offset(2, 0);
         let mut map = app.world_mut().resource_mut::<WorldMap>();
         map.set_tile(at, ground);
@@ -1459,6 +1468,29 @@ mod tests {
             warned += usize::from(state != CycleState::Off);
         }
         assert_eq!(warned, 9, "three turns in every five warn or burst");
+    }
+
+    /// Both tiles warn, each on a cycle of its own, and the ground
+    /// outranks what lies on it: the cell is drawn in the ground's warning
+    /// look on the ground's rhythm, and never in the surface's.
+    #[test]
+    fn a_ground_that_outranks_a_warning_surface_warns_in_its_own_look_and_never_in_the_surface_s() {
+        use atglyph_grid::{TileLook, TileProps};
+        use atglyph_rules::cycle::CycleState;
+        let hiss = TileProps::floor("hiss").on_surface().look(TileLook::new('~', (0.7, 0.1, 0.1))).warning(TileLook::new('O', (1.0, 1.0, 1.0)));
+        let (mut app, player, at, vent) = venting_by(vec![vent_tile().rank(10), hiss], "vent", Some("hiss"), &["vent", "hiss"]);
+        let hiss = app.world().resource::<WorldMap>().tables().names.iter().position(|n| n == "hiss").map(|i| TileId(i as u16)).expect("hiss");
+        assert!(sees(&mut app, at));
+        let mut surface_warned = 0;
+        for turn in 0..15 {
+            let state = wait_a_turn(&mut app, player, at, vent);
+            let w = app.world();
+            let next = u64::from(w.resource::<Turns>().turn_number()) + 1;
+            let lying = w.resource::<TileCycles>().state_at(w.resource::<Seed>(), MapId::ZERO, at, hiss, next).expect("hiss runs on a cycle");
+            assert_eq!(drawn_at(&app, at).glyph, if state == CycleState::Off { '^' } else { 'o' }, "turn {turn}: the ground {state:?}, the surface {lying:?}");
+            surface_warned += usize::from(lying != CycleState::Off);
+        }
+        assert!(surface_warned > 0, "the surface's own cycle warned beneath the ground");
     }
 
     /// A player on open ground whose cells east hold `plate`, a ground of

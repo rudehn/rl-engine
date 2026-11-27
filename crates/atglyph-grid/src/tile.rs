@@ -118,12 +118,15 @@ pub struct TileProps {
     /// A tile [`on_surface`](Self::on_surface) holds the surface against
     /// what is laid over it, and only by a rule that lays by rank: a tile
     /// laid over one of equal or weaker rank replaces it, over a stronger
-    /// one does not. A cell's own tile shows through what lies on it: the
-    /// cell is drawn as the stronger of its two tiles, a tie going to what
-    /// lies there ([`TileStack::drawn`](crate::TileStack::drawn)), so tiles
-    /// that set no rank draw what lies on the ground over it. Laying never
-    /// asks the ground: anything may be laid on any ground, and what a
-    /// stronger ground hides is still there.
+    /// one does not. A cell is drawn as the stronger of its own tile and what
+    /// lies on it, a tie going to what lies there
+    /// ([`TileStack::drawn`](crate::TileStack::drawn)), so a cell's own tile
+    /// shows through what lies on it only when its rank is the stronger.
+    /// Tiles that set no rank tie, and what lies on the ground is drawn;
+    /// but a tile laid on the ground with a rank above [`DEFAULT_RANK`],
+    /// weaker than the default, is never drawn on a ground that sets none.
+    /// Laying never asks the ground: anything may be laid on any ground,
+    /// and what a stronger ground hides is still there.
     pub rank: u8,
     /// What a body finds underfoot: ground, unless it is one of the liquids.
     pub footing: Footing,
