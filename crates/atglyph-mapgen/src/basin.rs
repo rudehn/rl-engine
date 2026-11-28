@@ -264,8 +264,8 @@ impl Pass for Basin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accrete::Reserve;
     use crate::accrete::tests::{accrete, rig};
+    use crate::accrete::{GrowthBudget, Reserve};
     use crate::chain::Chain;
     use crate::testing::{par_seeds, seeds};
     use atglyph_core::RunSeed;
@@ -289,7 +289,7 @@ mod tests {
         let base = rig();
         let mut grow = accrete(&base, 3);
         grow.reserve = Some(Reserve { w: (36, 44), h: (22, 28) });
-        grow.open_pct = 22;
+        grow.budget = GrowthBudget::Open { open_pct: 22, patience: 300 };
         grow.late_pct = 10;
         let chain = Chain::new().then(grow).then(Basin { name: "basin", liquid: r.lava, shore: r.floor, spit });
         chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 24).unwrap_or_else(|e| panic!("seed {seed}: {e}"))
@@ -320,7 +320,7 @@ mod tests {
             let base = rig();
             let mut grow = accrete(&base, 3);
             grow.reserve = Some(Reserve { w: (36, 44), h: (22, 28) });
-            grow.open_pct = 22;
+            grow.budget = GrowthBudget::Open { open_pct: 22, patience: 300 };
             grow.late_pct = 10;
             let ctx = Chain::new().then(grow).run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 24).unwrap();
             let block = ctx.outputs().first::<Reserved>().expect("rock was reserved").bounds;

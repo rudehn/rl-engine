@@ -553,7 +553,7 @@ pub(crate) mod tests {
     /// The grown locker laid by growth among plain rooms, and the place
     /// built the way a game's builder does.
     fn grown(app: &App, seed: RunSeed) -> PlaceBuild {
-        use atglyph_mapgen::accrete::{Accrete, District, Join, Rectangle};
+        use atglyph_mapgen::accrete::{Accrete, District, GrowthBudget, Join, OpeningAt, Rectangle};
         let tiles = TileRegistry::standard();
         let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
         let piece = app.world().resource::<Prefabs<Beast>>().grown("grown locker", Join::Door).unwrap();
@@ -564,15 +564,15 @@ pub(crate) mod tests {
             districts: vec![District { name: "all".into(), shapes: vec![(0, 1)] }],
             mix: vec![(0, 1)],
             districts_per_10k: 5,
-            open_pct: 30,
-            patience: 300,
+            budget: GrowthBudget::Open { open_pct: 30, patience: 300 },
             barriers: Vec::new(),
             locked: floor,
             sealed: floor,
             pieces: vec![Box::new(piece)],
             late_pct: 10,
             first: None,
-            opening: None,
+            opening: Vec::new(),
+            opening_at: OpeningAt::Anywhere,
             reserve: None,
         };
         let chain = Chain::new().then(grow).then(atglyph_mapgen::dungeon::RandomStart);

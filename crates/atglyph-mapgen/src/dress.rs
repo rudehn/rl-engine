@@ -911,7 +911,7 @@ impl Spreads {
 mod tests {
     use super::*;
     use crate::accrete::tests::{Rig, rig};
-    use crate::accrete::{Accrete, Cross, District, Join, Passage, Rectangle, Shape};
+    use crate::accrete::{Accrete, Cross, District, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
     use crate::cave::Cave;
     use crate::chain::Chain;
     use crate::context::BaseContext;
@@ -1582,15 +1582,15 @@ mod tests {
             districts,
             mix: vec![(0, 1), (1, 1)],
             districts_per_10k: 7,
-            open_pct: 35,
-            patience: 300,
+            budget: GrowthBudget::Open { open_pct: 35, patience: 300 },
             barriers: Vec::new(),
             locked: r.door,
             sealed: r.door,
             pieces: Vec::new(),
             late_pct: 0,
             first: None,
-            opening: None,
+            opening: Vec::new(),
+            opening_at: OpeningAt::Anywhere,
             reserve: None,
         }
     }

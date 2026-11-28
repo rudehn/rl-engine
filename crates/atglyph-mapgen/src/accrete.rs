@@ -782,19 +782,21 @@ impl Landmark {
 ///
 /// How much is grown and how many districts there are is a share and a
 /// density, never a count of cells of map, so one pass grows a small place
-/// and a large one. A passage left with
-/// one way in is turned back to what it was carved from, since nothing
-/// is ever put in a passage and a dead end should be somewhere. It fails
-/// if the open share is not reached before `patience` attempts in a row
-/// are spent.
+/// and a large one. How long it grows is its [`GrowthBudget`]: until a share
+/// of the map is open, or for a number of attempts. Grown to a share, a
+/// passage left with one way in is turned back to what it was carved
+/// from, since nothing is ever put in a passage and a dead end should be
+/// somewhere, and the place fails if the share is not reached before its
+/// patience is spent.
 ///
 /// The [`pieces`](Self::pieces) a place must hold are laid once the open
 /// share passes [`late_pct`](Self::late_pct), each attached to a site of
 /// what stands then rather than to the first piece, so a piece meant to
 /// be found lies out along the frontier; growth goes on past the open
-/// share until each is down, and a place that ends growth with one not
-/// laid fails, for [`Chain::run_retrying`](crate::Chain::run_retrying) to
-/// grow it again. A piece painted from a prefab, as a [`PrefabShape`
+/// share until each is down, or within its attempts, and a place that
+/// ends growth with one not laid fails, for
+/// [`Chain::run_retrying`](crate::Chain::run_retrying) to grow it again.
+/// A piece painted from a prefab, as a [`PrefabShape`
 /// ](crate::prefab::PrefabShape) draws, is entered only at its entries and
 /// by its own join, whichever piece is attached to which, is never taken
 /// back for having one way in, and is published as a
@@ -804,8 +806,9 @@ impl Landmark {
 /// With a [`first`](Self::first) piece, that is the first piece, laid at
 /// its placement and published as a [`Landmark`] besides its area and its
 /// [`Stamped`]; a place grown again from a failed attempt draws its
-/// placement afresh, and one where it fits nowhere in `patience` attempts
-/// fails by its name. Without one, nothing draws from the stream for it,
+/// placement afresh, and one where it fits nowhere in as many tries as its
+/// budget allows a first piece fails by its name. Without one, nothing
+/// draws from the stream for it,
 /// so every place grown without one is the place it always was.
 ///
 /// A [`Barrier`] present on this build is drawn before anything else and
@@ -826,10 +829,9 @@ pub struct Accrete {
     pub mix: Vec<(usize, u32)>,
     /// District seeds per ten thousand cells of map, rounded, at least one.
     pub districts_per_10k: u32,
-    /// The share of the map, in a hundred, to open before stopping.
-    pub open_pct: u32,
-    /// How many attempts in a row may fail before growth gives up.
-    pub patience: u32,
+    /// How long growth goes on, and how many times a first piece is drawn
+    /// before the place fails for want of one.
+    pub budget: GrowthBudget,
     /// Rock growth goes round, each laid at its own chance; none for a
     /// place grown wherever it can.
     pub barriers: Vec<Barrier>,
@@ -842,19 +844,79 @@ pub struct Accrete {
     /// own [`Shape::join`]; none for a place of the districts alone.
     pub pieces: Vec<Box<dyn Shape>>,
     /// The share of the map, in a hundred, open before the pieces are laid;
-    /// no more than `open_pct`.
+    /// no more than the share [`GrowthBudget::Open`] grows to.
     pub late_pct: u32,
     /// The piece laid first, at a placement, for the place to grow round;
     /// `None` for a first piece drawn by a district at a random point.
     pub first: Option<FirstPiece>,
-    /// The shape, by its place in [`shapes`](Self::shapes), the first piece
-    /// is drawn from, wherever on the map it fits, when no
+    /// The shapes, each by its place in [`shapes`](Self::shapes) and the
+    /// weight it is drawn at, the first piece is drawn from when no
     /// [`first`](Self::first) piece is given: a shape too large to be found
     /// room for once growth is under way, which no district need draw.
-    pub opening: Option<usize>,
+    /// Empty for a first piece drawn by a district at a random point. One
+    /// shape alone is taken without a draw.
+    pub opening: Vec<(usize, u32)>,
+    /// Where on the map the opening piece is laid.
+    pub opening_at: OpeningAt,
     /// Rock held out of growth at the middle of the map, published as
     /// [`Reserved`]; `None` for a place grown wherever it can.
     pub reserve: Option<Reserve>,
+}
+
+/// How long [`Accrete`] grows.
+///
+/// A share is the engine's own rule, so a small map and a large one are
+/// grown as full. Attempts are Brogue's: a fixed number of rooms tried,
+/// each laid wherever it first fits or thrown away, so how full a place
+/// grows is left to how the pieces happen to pack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrowthBudget {
+    /// Until `open_pct` of the map, in a hundred, is open and every owed
+    /// piece is laid, each attempt drawing a frontier site and a piece for
+    /// it; growth gives up once `patience` attempts in a row lay nothing,
+    /// and the place fails if it fell short of the share. A first piece
+    /// is drawn up to `patience` times.
+    Open {
+        /// The share of the map, in a hundred, to open before stopping.
+        open_pct: u32,
+        /// How many attempts in a row may fail before growth gives up.
+        patience: u32,
+    },
+    /// `attempts` attempts, or until `most` pieces stand, the first piece
+    /// among them. Each attempt draws one piece and tries it against every
+    /// frontier site, in an order shuffled afresh for each attempt, with
+    /// every one of its own sites that faces back, and lays it at the first
+    /// fit; an attempt where nothing fits is spent and the piece thrown
+    /// away. Nothing is taken back for leading nowhere and no share is
+    /// asked for, so a place fails only for an owed piece not laid. A first
+    /// piece is drawn up to `attempts` times. Brogue's recipe is 35 and 35.
+    Attempts {
+        /// How many pieces are drawn, whether or not each is laid.
+        attempts: u32,
+        /// The most pieces the place holds, the first one included.
+        most: u32,
+    },
+}
+
+impl GrowthBudget {
+    /// How many times a first piece is drawn before the place fails.
+    fn tries(self) -> u32 {
+        match self {
+            GrowthBudget::Open { patience, .. } => patience,
+            GrowthBudget::Attempts { attempts, .. } => attempts,
+        }
+    }
+}
+
+/// Where [`Accrete::opening`]'s piece is laid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OpeningAt {
+    /// Wherever on the map it fits, drawn where its own size allows.
+    #[default]
+    Anywhere,
+    /// With its bounds centred on the map, as Brogue draws its first room;
+    /// a piece that does not fit there is drawn again.
+    Centred,
 }
 
 /// What one piece is laid as.
@@ -884,6 +946,13 @@ impl<'a> Laying<'a> {
 
 fn solid(terrain: &Terrain, walkable: &[bool], p: Point) -> bool {
     terrain.get(p).is_some_and(|t| !walkable[t.index()])
+}
+
+/// Whether the frontier site at `site`, facing out, still leads anywhere:
+/// one another piece has since grown over or against does not.
+fn leads_on(terrain: &Terrain, walkable: &[bool], ground: &Ground, site: Point, facing: Direction) -> bool {
+    let beyond = site + facing.offset();
+    solid(terrain, walkable, site) && ground.holds(beyond) && solid(terrain, walkable, beyond)
 }
 
 /// Where growth may stand: the map inside its border, less every cell a
@@ -962,14 +1031,14 @@ impl Accrete {
         if self.shapes.is_empty() || self.districts.is_empty() {
             return Err(Self::err("it has no shapes or no districts to draw from"));
         }
-        if self.opening.is_some_and(|shape| shape >= self.shapes.len()) {
-            return Err(Self::err("it opens with a shape it does not have"));
-        }
         // In range, and adding up to more than nought without overflowing:
         // exactly what `draw_weighted` needs to hand back a row.
         let weighs = |rows: &[(usize, u32)], len: usize| {
             rows.iter().all(|(i, _)| *i < len) && rows.iter().try_fold(0u32, |sum, (_, w)| sum.checked_add(*w)).is_some_and(|total| total > 0)
         };
+        if !self.opening.is_empty() && !weighs(&self.opening, self.shapes.len()) {
+            return Err(Self::err("its opening names a shape it does not have or none with a weight, or the weights overflow a u32"));
+        }
         if !weighs(&self.mix, self.districts.len()) {
             return Err(Self::err("its mix names no district with a weight, or the weights overflow a u32"));
         }
@@ -989,8 +1058,12 @@ impl Accrete {
         if self.reserve.is_some_and(|r| !r.fits(w, h)) {
             return Err(Self::err(format!("its reserve leaves no way round on a {w}x{h} map")));
         }
-        if self.late_pct > self.open_pct {
-            return Err(Self::err(format!("its pieces wait for {}% open, past the {}% growth stops at", self.late_pct, self.open_pct)));
+        let stops_at = match self.budget {
+            GrowthBudget::Open { open_pct, .. } => open_pct,
+            GrowthBudget::Attempts { .. } => 100,
+        };
+        if self.late_pct > stops_at {
+            return Err(Self::err(format!("its pieces wait for {}% open, past the {stops_at}% growth stops at", self.late_pct)));
         }
         Ok(())
     }
@@ -1063,6 +1136,159 @@ impl Accrete {
             entries,
         });
         index
+    }
+
+    /// Grows until `want`, a hundred times the open cells asked for, is
+    /// open and nothing is owed, or until `patience` attempts in a row lay
+    /// nothing, taking back what leads nowhere and growing again from what
+    /// is left, for up to [`ROUNDS`] rounds.
+    fn grow_to_share(
+        &self,
+        ctx: &mut BaseContext,
+        grown: &mut Grown,
+        pending: &mut Vec<usize>,
+        district_at: &impl Fn(Point) -> usize,
+        want: u32,
+        patience: u32,
+    ) {
+        let total = (ctx.terrain().bounds().width * ctx.terrain().bounds().height) as u32;
+        for round in 1..=ROUNDS {
+            let mut spent = 0;
+            while (grown.open * 100 < want || !pending.is_empty()) && spent < patience && !grown.frontier.is_empty() {
+                let i = ctx.rng().random_range(0..grown.frontier.len());
+                let (site, facing, _) = grown.frontier[i];
+                if !leads_on(ctx.terrain(), &grown.walkable, &grown.ground, site, facing) {
+                    grown.frontier.swap_remove(i);
+                    continue;
+                }
+                let district = district_at(site);
+                // Past the late share every attempt is one of the pieces
+                // still owed, so none waits on the districts' luck.
+                let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
+                let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
+                let piece = shape.draw(ctx.rng());
+                let mut meets: Vec<Point> = piece.sites.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
+                meets.shuffle(ctx.rng());
+                let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)) else {
+                    spent += 1;
+                    continue;
+                };
+                spent = 0;
+                if let Some(k) = owed {
+                    pending.remove(k);
+                }
+                self.attach(ctx, grown, (i, by), shape, &piece, Laying::of(shape, &piece, district, owed.is_some()));
+            }
+            // What was grown to fill the share may itself lead nowhere, so
+            // the last round's trim always stands.
+            if self.trim(ctx, grown) == 0 || round == ROUNDS {
+                break;
+            }
+        }
+    }
+
+    /// Grows for `attempts` attempts or until `most` pieces stand, each
+    /// attempt one piece tried against every frontier site in a fresh
+    /// order and laid at the first that takes it, or thrown away.
+    fn grow_by_attempts(
+        &self,
+        ctx: &mut BaseContext,
+        grown: &mut Grown,
+        pending: &mut Vec<usize>,
+        district_at: &impl Fn(Point) -> usize,
+        attempts: u32,
+        most: u32,
+    ) {
+        let total = (ctx.terrain().bounds().width * ctx.terrain().bounds().height) as u32;
+        for _ in 0..attempts {
+            if grown.areas.len() >= most as usize {
+                break;
+            }
+            // Skipping what leads nowhere costs the attempt nothing.
+            let (terrain, walkable, ground) = (ctx.terrain(), &grown.walkable, &grown.ground);
+            grown.frontier.retain(|(site, facing, _)| leads_on(terrain, walkable, ground, *site, *facing));
+            if grown.frontier.is_empty() {
+                break;
+            }
+            grown.frontier.shuffle(ctx.rng());
+            // The piece is drawn before any site is chosen, so it is drawn
+            // in the district of the first site the attempt will try.
+            let district = district_at(grown.frontier[0].0);
+            let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
+            let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
+            let piece = shape.draw(ctx.rng());
+            let mut own = piece.sites.clone();
+            own.shuffle(ctx.rng());
+            let found = grown.frontier.iter().enumerate().find_map(|(i, (site, facing, _))| {
+                let back = own.iter().filter(|(_, d)| *d == facing.opposite());
+                back.map(|(q, _)| *site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)).map(|by| (i, by))
+            });
+            // Nowhere took it: the attempt is spent and the piece thrown away.
+            let Some((i, by)) = found else { continue };
+            if let Some(k) = owed {
+                pending.remove(k);
+            }
+            self.attach(ctx, grown, (i, by), shape, &piece, Laying::of(shape, &piece, district, owed.is_some()));
+        }
+    }
+
+    /// The shape an attempt draws from: the owed piece `owed` names, or
+    /// one of `district`'s shapes by weight.
+    fn shape_for(&self, owed: Option<usize>, district: usize, rng: &mut dyn RngCore) -> &dyn Shape {
+        match owed {
+            Some(k) => self.pieces[k].as_ref(),
+            None => self.shapes[draw_weighted(&self.districts[district].shapes, rng).expect("checked")].as_ref(),
+        }
+    }
+
+    /// Lays `piece`, drawn by `shape`, where `at` says: moved by its
+    /// offset to meet the frontier site at its index. Opens the wall
+    /// between it and the area the site belongs to by the join one of the
+    /// two calls for.
+    fn attach(&self, ctx: &mut BaseContext, grown: &mut Grown, at: (usize, Point), shape: &dyn Shape, piece: &Piece, laying: Laying<'_>) {
+        let (i, by) = at;
+        let (site, facing, from) = grown.frontier.swap_remove(i);
+        let to = self.lay(ctx, grown, piece, by, laying, Some(site));
+
+        // A painted piece is entered by its own join, whichever of
+        // the two was attached to the other.
+        let join = grown.joins[to].or(grown.joins[from]).unwrap_or(shape.join());
+        // Only an entry of a painted piece is ever opened into it.
+        let entry = |q: Point| [from, to].iter().all(|a| grown.areas[*a].entries.as_ref().is_none_or(|e| e.contains(&q)));
+        let mut cells = vec![site];
+        let mut under = vec![ctx.terrain().get(site).expect("a site is on the map")];
+        ctx.terrain_mut().set(site, self.tile_of(join));
+        if let Join::Mouth(width) = join {
+            // Widen along the wall while the same two areas face each
+            // other across it, a cell to one side and then the other,
+            // so the mouth is centred on the join where both allow.
+            let sides = facing.perpendicular();
+            let mut next = [site + sides[0].offset(), site + sides[1].offset()];
+            let mut shut = [false, false];
+            let mut turn = 0;
+            while cells.len() < width as usize && !(shut[0] && shut[1]) {
+                let k = turn % 2;
+                turn += 1;
+                if shut[k] {
+                    continue;
+                }
+                let q = next[k];
+                let across = solid(ctx.terrain(), &grown.walkable, q)
+                    && entry(q)
+                    && grown.owner.get(q - facing.offset()).copied() == Some(from as u32 + 1)
+                    && grown.owner.get(q + facing.offset()).copied() == Some(to as u32 + 1);
+                if !across {
+                    shut[k] = true;
+                    continue;
+                }
+                under.push(ctx.terrain().get(q).expect("solid, so on the map"));
+                ctx.terrain_mut().set(q, self.floor);
+                cells.push(q);
+                next[k] = q + sides[k].offset();
+            }
+        }
+        grown.open += cells.len() as u32;
+        grown.openings.push((Opening { cells, facing, areas: (from, to), join }, under));
     }
 
     /// Turns every passage that leads nowhere back into what it was carved
@@ -1216,11 +1442,12 @@ impl Pass for Accrete {
             stamps: Vec::new(),
         };
 
+        let tries = self.budget.tries();
         let mut landmark = None;
         if let Some(first) = &self.first {
             // The landmark, at one of its placements, drawn afresh each try.
             let sizes: Vec<(Facing, (i32, i32))> = first.facings.iter().map(|(f, size, _)| (*f, *size)).collect();
-            for _ in 0..self.patience {
+            for _ in 0..tries {
                 let at = first.at[ctx.rng().random_range(0..first.at.len())];
                 let Some((i, origin, sides)) = on_map(at, &sizes, bounds, ctx.rng()) else { continue };
                 let (_, (w, h), piece) = &first.facings[i];
@@ -1234,22 +1461,32 @@ impl Pass for Accrete {
             }
             if landmark.is_none() {
                 let (name, at) = (&first.name, &first.at);
-                return Err(Self::err(format!(
-                    "the first piece {name} fit none of {at:?} on a {}x{} map in {} attempts",
-                    bounds.width, bounds.height, self.patience
-                )));
+                return Err(Self::err(format!("the first piece {name} fit none of {at:?} on a {}x{} map in {tries} attempts", bounds.width, bounds.height)));
             }
-        } else if let Some(shape) = self.opening {
-            // The shape the place opens with, put where its own size allows,
-            // since a corner drawn blind leaves a large one mostly off the map.
-            for _ in 0..self.patience {
+        } else if !self.opening.is_empty() {
+            for _ in 0..tries {
+                // One shape alone is taken without a draw, so a place that
+                // opens with one grows as it did before it could name more.
+                let shape = match self.opening.as_slice() {
+                    [(only, _)] => *only,
+                    rows => draw_weighted(rows, ctx.rng()).expect("checked"),
+                };
                 let piece = self.shapes[shape].draw(ctx.rng());
                 let extent = bounds_of(&piece.cells);
-                let (spare_w, spare_h) = (inner.width - extent.width, inner.height - extent.height);
-                if spare_w < 0 || spare_h < 0 {
-                    continue;
-                }
-                let at = Point::new(inner.x - extent.x + ctx.rng().random_range(0..=spare_w), inner.y - extent.y + ctx.rng().random_range(0..=spare_h));
+                let at = match self.opening_at {
+                    // Put where its own size allows, since a corner drawn
+                    // blind leaves a large one mostly off the map.
+                    OpeningAt::Anywhere => {
+                        let (spare_w, spare_h) = (inner.width - extent.width, inner.height - extent.height);
+                        if spare_w < 0 || spare_h < 0 {
+                            continue;
+                        }
+                        Point::new(inner.x - extent.x + ctx.rng().random_range(0..=spare_w), inner.y - extent.y + ctx.rng().random_range(0..=spare_h))
+                    }
+                    OpeningAt::Centred => {
+                        Point::new(bounds.x + (bounds.width - extent.width) / 2 - extent.x, bounds.y + (bounds.height - extent.height) / 2 - extent.y)
+                    }
+                };
                 if fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, at) {
                     let district = district_at(at + extent.center() - extent.origin());
                     self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), None);
@@ -1258,7 +1495,7 @@ impl Pass for Accrete {
             }
         } else {
             // The first piece, anywhere it fits.
-            for _ in 0..self.patience {
+            for _ in 0..tries {
                 let at = point_inside(ctx.rng());
                 let district = district_at(at);
                 let shape = draw_weighted(&self.districts[district].shapes, ctx.rng()).expect("checked");
@@ -1270,101 +1507,32 @@ impl Pass for Accrete {
             }
         }
         if grown.areas.is_empty() {
-            return Err(Self::err(format!("no first piece fit a {}x{} map in {} attempts", bounds.width, bounds.height, self.patience)));
+            return Err(Self::err(format!("no first piece fit a {}x{} map in {tries} attempts", bounds.width, bounds.height)));
         }
 
         // The pieces not laid yet, by their place in `pieces`.
         let mut pending: Vec<usize> = (0..self.pieces.len()).collect();
-        for round in 1..=ROUNDS {
-            let mut spent = 0;
-            while (grown.open * 100 < self.open_pct * total || !pending.is_empty()) && spent < self.patience && !grown.frontier.is_empty() {
-                let i = ctx.rng().random_range(0..grown.frontier.len());
-                let (site, facing, from) = grown.frontier[i];
-                let beyond = site + facing.offset();
-                // A site another piece has since grown over or against leads nowhere.
-                if !solid(ctx.terrain(), &grown.walkable, site) || !grown.ground.holds(beyond) || !solid(ctx.terrain(), &grown.walkable, beyond) {
-                    grown.frontier.swap_remove(i);
-                    continue;
+        match self.budget {
+            GrowthBudget::Open { open_pct, patience } => {
+                self.grow_to_share(ctx, &mut grown, &mut pending, &district_at, open_pct * total, patience);
+                if !pending.is_empty() {
+                    let owed: Vec<&str> = pending.iter().map(|k| self.pieces[*k].name()).collect();
+                    return Err(Self::err(format!("grew without laying {}: no site took it in {patience} attempts in a row", owed.join(", "))));
                 }
-                let district = district_at(site);
-                // Past the late share every attempt is one of the pieces
-                // still owed, so none waits on the districts' luck.
-                let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
-                let shape: &dyn Shape = match owed {
-                    Some(k) => self.pieces[pending[k]].as_ref(),
-                    None => self.shapes[draw_weighted(&self.districts[district].shapes, ctx.rng()).expect("checked")].as_ref(),
-                };
-                let piece = shape.draw(ctx.rng());
-                let mut meets: Vec<Point> = piece.sites.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
-                meets.shuffle(ctx.rng());
-                let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)) else {
-                    spent += 1;
-                    continue;
-                };
-                spent = 0;
-                grown.frontier.swap_remove(i);
-                if let Some(k) = owed {
-                    pending.remove(k);
+                if grown.open * 100 < open_pct * total {
+                    return Err(Self::err(format!(
+                        "grew to {}% open of the {open_pct}% asked for, once every passage with one way in was taken back",
+                        grown.open * 100 / total,
+                    )));
                 }
-                let to = self.lay(ctx, &mut grown, &piece, by, Laying::of(shape, &piece, district, owed.is_some()), Some(site));
-
-                // A painted piece is entered by its own join, whichever of
-                // the two was attached to the other.
-                let join = grown.joins[to].or(grown.joins[from]).unwrap_or(shape.join());
-                // Only an entry of a painted piece is ever opened into it.
-                let entry = |q: Point| [from, to].iter().all(|a| grown.areas[*a].entries.as_ref().is_none_or(|e| e.contains(&q)));
-                let mut cells = vec![site];
-                let mut under = vec![ctx.terrain().get(site).expect("a site is on the map")];
-                ctx.terrain_mut().set(site, self.tile_of(join));
-                if let Join::Mouth(width) = join {
-                    // Widen along the wall while the same two areas face each
-                    // other across it, a cell to one side and then the other,
-                    // so the mouth is centred on the join where both allow.
-                    let sides = facing.perpendicular();
-                    let mut next = [site + sides[0].offset(), site + sides[1].offset()];
-                    let mut shut = [false, false];
-                    let mut turn = 0;
-                    while cells.len() < width as usize && !(shut[0] && shut[1]) {
-                        let k = turn % 2;
-                        turn += 1;
-                        if shut[k] {
-                            continue;
-                        }
-                        let q = next[k];
-                        let across = solid(ctx.terrain(), &grown.walkable, q)
-                            && entry(q)
-                            && grown.owner.get(q - facing.offset()).copied() == Some(from as u32 + 1)
-                            && grown.owner.get(q + facing.offset()).copied() == Some(to as u32 + 1);
-                        if !across {
-                            shut[k] = true;
-                            continue;
-                        }
-                        under.push(ctx.terrain().get(q).expect("solid, so on the map"));
-                        ctx.terrain_mut().set(q, self.floor);
-                        cells.push(q);
-                        next[k] = q + sides[k].offset();
-                    }
-                }
-                grown.open += cells.len() as u32;
-                grown.openings.push((Opening { cells, facing, areas: (from, to), join }, under));
             }
-            // What was grown to fill the share may itself lead nowhere, so
-            // the last round's trim always stands.
-            if self.trim(ctx, &mut grown) == 0 || round == ROUNDS {
-                break;
+            GrowthBudget::Attempts { attempts, most } => {
+                self.grow_by_attempts(ctx, &mut grown, &mut pending, &district_at, attempts, most);
+                if !pending.is_empty() {
+                    let owed: Vec<&str> = pending.iter().map(|k| self.pieces[*k].name()).collect();
+                    return Err(Self::err(format!("grew without laying {}: no site took it in {attempts} attempts", owed.join(", "))));
+                }
             }
-        }
-
-        if !pending.is_empty() {
-            let owed: Vec<&str> = pending.iter().map(|k| self.pieces[*k].name()).collect();
-            return Err(Self::err(format!("grew without laying {}: no site took it in {} attempts in a row", owed.join(", "), self.patience)));
-        }
-        if grown.open * 100 < self.open_pct * total {
-            return Err(Self::err(format!(
-                "grew to {}% open of the {}% asked for, once every passage with one way in was taken back",
-                grown.open * 100 / total,
-                self.open_pct
-            )));
         }
         for (area, room) in grown.areas.into_iter().zip(grown.rooms) {
             if room {
@@ -1606,15 +1774,15 @@ pub(crate) mod tests {
             districts,
             mix,
             districts_per_10k: 7,
-            open_pct: 38,
-            patience: 300,
+            budget: GrowthBudget::Open { open_pct: 38, patience: 300 },
             barriers: Vec::new(),
             locked: rig.door,
             sealed: rig.door,
             pieces: Vec::new(),
             late_pct: 0,
             first: None,
-            opening: None,
+            opening: Vec::new(),
+            opening_at: OpeningAt::Anywhere,
             reserve: None,
         }
     }
@@ -1705,7 +1873,7 @@ pub(crate) mod tests {
         par_seeds(seeds(0..40), |s| {
             for target in [38, 95] {
                 let mut pass = accrete(&rig, 3);
-                pass.open_pct = target;
+                pass.budget = GrowthBudget::Open { open_pct: target, patience: 300 };
                 // One attempt: a share out of reach fails every one of them the same way.
                 match Chain::new().then(pass).run_retrying(|| BaseContext::blank(84, 48, rig.tiles.clone(), rig.wall), RunSeed(s), 1) {
                     Ok(ctx) => {
@@ -1718,7 +1886,7 @@ pub(crate) mod tests {
         });
         // A share no place can reach fails, and does not hang.
         let mut pass = accrete(&rig, 3);
-        pass.open_pct = 95;
+        pass.budget = GrowthBudget::Open { open_pct: 95, patience: 300 };
         assert!(Chain::new().then(pass).run_retrying(|| BaseContext::blank(84, 48, rig.tiles.clone(), rig.wall), RunSeed(1), 1).is_err());
     }
 
@@ -1778,6 +1946,12 @@ pub(crate) mod tests {
         let mut empty_district = accrete(&rig, 1);
         empty_district.districts[0].shapes.clear();
         assert_eq!(build(empty_district, &rig, 84, 48, 1).unwrap_err().pass, "accrete");
+        let mut weightless_opening = accrete(&rig, 3);
+        weightless_opening.opening = vec![(1, 0)];
+        assert!(build(weightless_opening, &rig, 84, 48, 1).unwrap_err().reason.contains("opening"));
+        let mut missing_opening = accrete(&rig, 3);
+        missing_opening.opening = vec![(9, 1)];
+        assert!(build(missing_opening, &rig, 84, 48, 1).unwrap_err().reason.contains("opening"));
     }
 
     /// A passage holds nothing, so one that leads nowhere is taken back
@@ -2075,7 +2249,7 @@ pub(crate) mod tests {
             let mut pass = accrete(&rig, 3);
             pass.pieces = vec![walled(&rig, "great hall", 24, 16, Join::Door)];
             pass.late_pct = 34;
-            pass.patience = 40;
+            pass.budget = GrowthBudget::Open { open_pct: 38, patience: 40 };
             pass
         };
         let run =
@@ -2348,5 +2522,108 @@ pub(crate) mod tests {
         let rig = rig();
         let e = build(seeded(&rig, &bar(&rig), vec![Placement::Anywhere, Placement::Center]), &rig, 14, 14, 1).expect_err("no map that small holds it");
         assert!(e.pass == "accrete" && e.reason.contains("landmark"), "{e}");
+    }
+
+    /// Folds one value into a running FNV-1a hash.
+    fn fold(hash: &mut u64, value: i64) {
+        for byte in value.to_le_bytes() {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    /// A fingerprint tripwire, not a property: the number is what growth
+    /// by an open share came to before growth could be held to a number of
+    /// attempts, over the plain districts, a place owing a piece and one
+    /// opening with a shape, and the test fails when any change moves it,
+    /// so the budget the engine has always grown by is proven unchanged.
+    /// A change that means to move it re-baselines the number and says so.
+    #[test]
+    fn growth_by_open_share_grows_the_same_places_as_before() {
+        let rig = rig();
+        let opening = || {
+            let mut pass = accrete(&rig, 3);
+            pass.opening = vec![(1, 1)];
+            pass
+        };
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for s in 0..4 {
+            for pass in [accrete(&rig, 3), owing(&rig, Join::Door), opening()] {
+                let ctx = build(pass, &rig, 84, 48, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+                for p in ctx.terrain().bounds().cells() {
+                    fold(&mut hash, i64::from(ctx.terrain().get(p).expect("on the map").index() as u32));
+                }
+                for a in ctx.outputs().iter::<Area>() {
+                    for v in [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height, a.cells.len() as i32] {
+                        fold(&mut hash, i64::from(v));
+                    }
+                }
+                fold(&mut hash, ctx.outputs().iter::<Opening>().count() as i64);
+            }
+        }
+        assert_eq!(hash, 10_799_882_027_674_166_343, "growth by an open share moved");
+    }
+
+    /// Brogue's map, grown from one district of small rooms joined by
+    /// doors, held to `budget`.
+    fn small_rooms(rig: &Rig, budget: GrowthBudget) -> Accrete {
+        let mut pass = accrete(rig, 1);
+        pass.shapes = vec![Box::new(Rectangle { name: "room".into(), w: (3, 6), h: (2, 4), join: Join::Door })];
+        pass.districts = vec![District { name: "rooms".into(), shapes: vec![(0, 1)] }];
+        pass.budget = budget;
+        pass
+    }
+
+    #[test]
+    fn growth_by_attempts_lays_no_more_pieces_than_its_most() {
+        let rig = rig();
+        par_seeds(seeds(0..40), |s| {
+            let ctx = build(small_rooms(&rig, GrowthBudget::Attempts { attempts: 200, most: 5 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            assert_eq!(ctx.outputs().iter::<Area>().count(), 5, "seed {s}");
+        });
+    }
+
+    #[test]
+    fn growth_by_attempts_stops_after_its_attempts_however_little_is_open() {
+        let rig = rig();
+        par_seeds(seeds(0..40), |s| {
+            let ctx = build(small_rooms(&rig, GrowthBudget::Attempts { attempts: 3, most: 99 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            let areas = ctx.outputs().iter::<Area>().count();
+            assert!((1..=4).contains(&areas), "seed {s}: {areas} areas from the opening and three attempts");
+        });
+    }
+
+    #[test]
+    fn a_centred_opening_piece_is_centred_on_the_map() {
+        let rig = rig();
+        for budget in [GrowthBudget::Open { open_pct: 20, patience: 300 }, GrowthBudget::Attempts { attempts: 35, most: 35 }] {
+            par_seeds(seeds(0..40), |s| {
+                let mut pass = small_rooms(&rig, budget);
+                pass.shapes.push(Box::new(Rectangle { name: "hall".into(), w: (8, 15), h: (5, 9), join: Join::Door }));
+                pass.opening = vec![(1, 1)];
+                pass.opening_at = OpeningAt::Centred;
+                let ctx = build(pass, &rig, 79, 29, s).unwrap_or_else(|e| panic!("{budget:?} seed {s}: {e}"));
+                let first = ctx.outputs().iter::<Area>().find(|a| a.shape == "hall").expect("the opening piece is laid");
+                let b = first.bounds;
+                // Twice the centre, so an even width is measured exactly.
+                let (cx, cy) = (2 * b.x + b.width - 1, 2 * b.y + b.height - 1);
+                assert!((cx - 78).abs() <= 2 && (cy - 28).abs() <= 2, "{budget:?} seed {s}: {b:?} is off the middle of 79x29");
+            });
+        }
+    }
+
+    #[test]
+    fn the_opening_piece_is_drawn_from_its_weighted_shapes() {
+        let rig = rig();
+        par_seeds(seeds(0..40), |s| {
+            let mut pass = small_rooms(&rig, GrowthBudget::Attempts { attempts: 35, most: 35 });
+            pass.shapes.push(Box::new(Rectangle { name: "never".into(), w: (8, 8), h: (5, 5), join: Join::Door }));
+            pass.shapes.push(Box::new(Rectangle { name: "always".into(), w: (8, 8), h: (5, 5), join: Join::Door }));
+            pass.opening = vec![(1, 0), (2, 1)];
+            let ctx = build(pass, &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            let areas: Vec<&Area> = ctx.outputs().iter::<Area>().collect();
+            assert_eq!(areas[0].shape, "always", "seed {s}");
+            assert!(!areas.iter().any(|a| a.shape == "never"), "seed {s}");
+        });
     }
 }
