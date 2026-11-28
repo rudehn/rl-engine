@@ -20,7 +20,6 @@ use atglyph_core::{Direction, Grid, Grid2D, GridRect, Point};
 use atglyph_grid::{BitGrid, Terrain, TileId};
 use rand::seq::SliceRandom;
 use rand::{Rng, RngCore};
-use std::borrow::Cow;
 
 use crate::blob::{BlobRule, grow_blob};
 use crate::cave::facing_out;
@@ -963,9 +962,11 @@ impl DoorSites {
     /// leads out of the piece through it: every one under
     /// [`Any`](Self::Any), drawing nothing, and under
     /// [`OnePerSide`](Self::OnePerSide) at most one a direction, in the
-    /// order of [`Direction::CARDINALS`].
-    pub(crate) fn joining<'a>(self, piece: &'a Piece, rng: &mut dyn RngCore) -> Cow<'a, [(Point, Direction)]> {
-        let DoorSites::OnePerSide { ray } = self else { return Cow::Borrowed(&piece.sites) };
+    /// order of [`Direction::CARDINALS`]. Each call under `OnePerSide`
+    /// draws afresh, so a piece's sites are chosen once, by
+    /// [`Candidate::draw`], and read from there.
+    pub(crate) fn joining(self, piece: &Piece, rng: &mut dyn RngCore) -> Vec<(Point, Direction)> {
+        let DoorSites::OnePerSide { ray } = self else { return piece.sites.clone() };
         // The piece and every site kept so far, on a grid a cell larger
         // than its body each way, which holds every site; a ray past it
         // meets neither.
@@ -989,7 +990,32 @@ impl DoorSites {
                 joining.push((facing[rng.random_range(0..facing.len())], d));
             }
         }
-        Cow::Owned(joining)
+        joining
+    }
+}
+
+/// A piece drawn for one attempt and the sites it may be joined at, chosen
+/// once, as Brogue chooses a room's doors as it designs the room.
+///
+/// Both growth loops make one with [`draw`](Self::draw) and then try only
+/// this value against the frontier, so the sites it is met at are the ones
+/// chosen, never a second draw. Between the two steps is the place for
+/// anything that reshapes a drawn piece before it is tried: it takes a
+/// candidate and gives back one whose joining sites are its own.
+pub(crate) struct Candidate {
+    /// The piece as it will be laid.
+    pub(crate) piece: Piece,
+    /// The sites, piece-local, that may meet a frontier site, each with
+    /// the direction that leads out of the piece through it.
+    pub(crate) joining: Vec<(Point, Direction)>,
+}
+
+impl Candidate {
+    /// One piece from `shape`, its joining sites chosen as `doors` says.
+    fn draw(shape: &dyn Shape, doors: DoorSites, rng: &mut dyn RngCore) -> Self {
+        let piece = shape.draw(rng);
+        let joining = doors.joining(&piece, rng);
+        Candidate { piece, joining }
     }
 }
 
@@ -1240,11 +1266,13 @@ impl Accrete {
                 // still owed, so none waits on the districts' luck.
                 let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
                 let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
-                let piece = shape.draw(ctx.rng());
-                let joining = self.doors.joining(&piece, ctx.rng());
-                let mut meets: Vec<Point> = joining.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
+                // Its joining sites are chosen here, once; anything that
+                // reshapes the piece before it is tried does so next.
+                let drawn = Candidate::draw(shape, self.doors, ctx.rng());
+                let mut meets: Vec<Point> = drawn.joining.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
                 meets.shuffle(ctx.rng());
-                let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)) else {
+                let piece = &drawn.piece;
+                let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, piece, *by)) else {
                     spent += 1;
                     continue;
                 };
@@ -1252,7 +1280,7 @@ impl Accrete {
                 if let Some(k) = owed {
                     pending.remove(k);
                 }
-                self.attach(ctx, grown, (i, by), shape, &piece, Laying::of(shape, &piece, district, owed.is_some()));
+                self.attach(ctx, grown, (i, by), shape, piece, Laying::of(shape, piece, district, owed.is_some()));
             }
             // What was grown to fill the share may itself lead nowhere, so
             // the last round's trim always stands.
@@ -1291,19 +1319,21 @@ impl Accrete {
             let district = district_at(grown.frontier[0].0);
             let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
             let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
-            let piece = shape.draw(ctx.rng());
-            let mut own = self.doors.joining(&piece, ctx.rng()).into_owned();
-            own.shuffle(ctx.rng());
+            // Its joining sites are chosen here, once; anything that
+            // reshapes the piece before it is tried does so next.
+            let mut drawn = Candidate::draw(shape, self.doors, ctx.rng());
+            drawn.joining.shuffle(ctx.rng());
+            let piece = &drawn.piece;
             let found = grown.frontier.iter().enumerate().find_map(|(i, (site, facing, _))| {
-                let back = own.iter().filter(|(_, d)| *d == facing.opposite());
-                back.map(|(q, _)| *site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)).map(|by| (i, by))
+                let back = drawn.joining.iter().filter(|(_, d)| *d == facing.opposite());
+                back.map(|(q, _)| *site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, piece, *by)).map(|by| (i, by))
             });
             // Nowhere took it: the attempt is spent and the piece thrown away.
             let Some((i, by)) = found else { continue };
             if let Some(k) = owed {
                 pending.remove(k);
             }
-            self.attach(ctx, grown, (i, by), shape, &piece, Laying::of(shape, &piece, district, owed.is_some()));
+            self.attach(ctx, grown, (i, by), shape, piece, Laying::of(shape, piece, district, owed.is_some()));
         }
     }
 
@@ -2734,7 +2764,7 @@ pub(crate) mod tests {
         north.sort_unstable();
         north.dedup();
         assert_eq!(north, (0..6).collect::<Vec<_>>(), "every site along the top is drawn");
-        assert_eq!(*DoorSites::Any.joining(&rect, &mut stream(0)), rect.sites[..], "under Any every site joins");
+        assert_eq!(DoorSites::Any.joining(&rect, &mut stream(0)), rect.sites, "under Any every site joins");
     }
 
     #[test]
