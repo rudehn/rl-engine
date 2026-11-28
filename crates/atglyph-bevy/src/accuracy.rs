@@ -97,6 +97,12 @@ impl Marksmanship<'_, '_> {
     /// to move, and a model told "no accuracy" is not told a number.
     pub fn odds(&self, attacker: Entity, target: Entity, attempt: Attempt, shift: i32) -> Option<Odds> {
         let (from, to) = (self.positions.get(attacker).ok()?.0, self.positions.get(target).ok()?.0);
+        // A throw carries what its thing, or its launcher, adds; a blow's and
+        // a shot's thing is the caller's, which adds it to `shift`.
+        let own = match attempt {
+            Attempt::Throw(thrown) => thrown.accuracy,
+            Attempt::Blow | Attempt::Shot(_) => 0,
+        };
         let (delivery, effective, range) = match attempt {
             Attempt::Blow => (Delivery::Melee, 0, 1),
             Attempt::Shot(gun) => (Delivery::Shot, gun.effective_range(), gun.range),
@@ -113,7 +119,7 @@ impl Marksmanship<'_, '_> {
             effective,
             range,
             light: band_at(self.lighting.as_deref(), to),
-            accuracy: self.stat(attacker, |r| r.accuracy_for(delivery)).map(|a| a + shift),
+            accuracy: self.stat(attacker, |r| r.accuracy_for(delivery)).map(|a| a + shift + own),
             // A target that has not noticed its attacker cannot dodge it,
             // when the game says so: its evasion does it no good, and what
             // has taken its evasion below nothing still counts against it.
@@ -132,13 +138,14 @@ impl Marksmanship<'_, '_> {
     pub fn at_distance(&self, loadout: &Loadout, attacker: Entity, target: Entity, launched: Option<&ThrowAs>, shift: i32) -> Option<Odds> {
         let (from, to) = (self.positions.get(attacker).ok()?.0, self.positions.get(target).ok()?.0);
         let distance = geometry::chebyshev(from, to);
-        let (melee, gun) = (loadout.melee(attacker), loadout.ranged(attacker));
-        let range = gun.map(|g| g.range).or(launched.map(|t| t.range));
+        let (melee, gun) = (loadout.melee_with(attacker), loadout.ranged_with(attacker));
+        let range = gun.map(|(_, g)| g.range).or(launched.map(|t| t.range));
         let in_range = range.is_some_and(|r| distance <= r);
+        let own = |from: Option<Entity>| from.map_or(0, |item| loadout.accuracy(item));
         match atglyph_rules::arms::choose_reach(distance <= 1, in_range, melee.is_some(), range.is_some())? {
-            atglyph_rules::arms::Reach::Melee => self.odds(attacker, target, Attempt::Blow, shift),
+            atglyph_rules::arms::Reach::Melee => self.odds(attacker, target, Attempt::Blow, shift + own(melee.and_then(|(from, _)| from))),
             atglyph_rules::arms::Reach::Ranged => match gun {
-                Some(gun) => self.odds(attacker, target, Attempt::Shot(&gun), shift),
+                Some((from, gun)) => self.odds(attacker, target, Attempt::Shot(&gun), shift + own(from)),
                 None => self.odds(attacker, target, Attempt::Throw(launched?), shift),
             },
         }
@@ -147,15 +154,18 @@ impl Marksmanship<'_, '_> {
     /// The odds of `user` firing `gun` at `target` with the aim on `cursor`,
     /// as the targeting cursor previews a shot: struck as a blow when the
     /// aim is on a cell beside the user, point blank, and as the shot
-    /// further off. `shift` is as [`Marksmanship::odds`] takes it.
+    /// further off, each with what the thing it is made with adds, as
+    /// `loadout` reads `user`'s blow and shot. `shift` is as
+    /// [`Marksmanship::odds`] takes it.
     ///
     /// One call for the preview, so a game that shows the chance another
     /// way asks the rule the box asks.
-    pub fn fire_odds(&self, user: Entity, target: Entity, cursor: Point, gun: &RangedAttack, shift: i32) -> Option<Odds> {
+    pub fn fire_odds(&self, loadout: &Loadout, user: Entity, target: Entity, cursor: Point, gun: &RangedAttack, shift: i32) -> Option<Odds> {
+        let own = |from: Option<Entity>| from.map_or(0, |item| loadout.accuracy(item));
         if geometry::is_adjacent(self.positions.get(user).ok()?.0, cursor) {
-            return self.odds(user, target, Attempt::Blow, shift);
+            return self.odds(user, target, Attempt::Blow, shift + own(loadout.melee_with(user).and_then(|(from, _)| from)));
         }
-        self.odds(user, target, Attempt::Shot(gun), shift)
+        self.odds(user, target, Attempt::Shot(gun), shift + own(loadout.ranged_with(user).and_then(|(from, _)| from)))
     }
 
     /// Whether the game rules a target that has not noticed `attacker` unable to dodge it.
@@ -254,6 +264,31 @@ mod tests {
         };
         assert_eq!((hits(Some(80), 0), hits(Some(80), -15), hits(Some(80), 10)), (80, 65, 90), "the named stat, shifted");
         assert_eq!((hits(None, 0), hits(None, -15)), (100, 100), "no stat named, nothing to shift");
+    }
+
+    /// The odds a panel reads of what an attacker would strike with count
+    /// the striking thing's own [`Accuracy`]: a sword of twenty worn by one
+    /// of sixty beside its target, at reach and at point blank alike.
+    #[test]
+    fn the_reach_odds_count_the_striking_things_accuracy() {
+        use crate::combat::{Accuracy, Loadout};
+        let mut app = asked(1, Some(HitRules(Box::new(Percent::new(5, 16, 30)))), None, Some(60), 0);
+        let Pair(shooter, target, _) = *app.world().resource::<Pair>();
+        let kind = app.world().get::<MeleeAttack>(shooter).expect("a blow").kind;
+        let sword = app.world_mut().spawn((crate::items::Item, MeleeAttack::new(kind, DiceRoll::flat(2)), Accuracy(20))).id();
+        let hand = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
+        let mut worn = atglyph_rules::Equipment::with_slot_count(1);
+        worn.equip(sword, &hand).expect("an empty hand");
+        app.world_mut().entity_mut(shooter).insert(crate::items::Equipped(worn));
+        let to = app.world().get::<Position>(target).expect("placed").0;
+        let (reach, point_blank) = app
+            .world_mut()
+            .run_system_once(move |marks: Marksmanship, loadout: Loadout, guns: Query<&RangedAttack>| {
+                let gun = *guns.get(shooter).expect("the shooter's own gun");
+                (marks.at_distance(&loadout, shooter, target, None, 0).map(|o| o.hits), marks.fire_odds(&loadout, shooter, target, to, &gun, 0).map(|o| o.hits))
+            })
+            .unwrap();
+        assert_eq!((reach, point_blank), (Some(80), Some(80)));
     }
 
     #[test]

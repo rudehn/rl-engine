@@ -326,6 +326,11 @@ pub struct Level {
     /// its thrown strike alike.
     #[serde(default)]
     pub damage: Option<i32>,
+    /// Added a level to the accuracy of every attack made with it: its
+    /// blow, its shot, its throw by hand and what it launches, and no
+    /// other attack its wearer makes.
+    #[serde(default)]
+    pub accuracy: Option<i32>,
     /// Added a level to what its effects land, every harm and mend roll and
     /// whatever a game's own effects read it as.
     #[serde(default)]
@@ -367,6 +372,7 @@ impl Level {
             max: self.max.or(under.max),
             armor: self.armor.or(under.armor),
             damage: self.damage.or(under.damage),
+            accuracy: self.accuracy.or(under.accuracy),
             amount: self.amount.or(under.amount),
             turns: self.turns.or(under.turns),
             pulse: self.pulse.or(under.pulse),

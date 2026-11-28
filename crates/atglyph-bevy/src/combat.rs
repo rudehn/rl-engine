@@ -807,6 +807,18 @@ pub struct FreeStrike {
     pub attack_stat: bool,
 }
 
+/// What attacks made with a thing add to their accuracy: a blow struck
+/// with it, a shot fired from it, it thrown by hand, or what it launches.
+///
+/// On an item, and nowhere else: an attack its wearer makes with anything
+/// else is rolled without it. Written by [`insert_parts`](crate::parts::insert_parts)
+/// and [`level_up`](crate::parts::level_up) from a level's
+/// [`accuracy`](atglyph_rules::parts::Level::accuracy), or by a game by
+/// hand; added to the attacker's accuracy stat where the game names one,
+/// as a panel's `shift` is.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Accuracy(pub i32);
+
 /// How damage reached whoever took it, for whoever says what happened.
 ///
 /// Closed, like the narrator's own `Phrase` and for the same reason: it
@@ -1095,6 +1107,7 @@ pub struct Loadout<'w, 's> {
     resists: Query<'w, 's, &'static Resists>,
     attack_speeds: Query<'w, 's, &'static AttackSpeed>,
     shields: Query<'w, 's, &'static crate::shields::Shield>,
+    accuracies: Query<'w, 's, &'static Accuracy>,
     held: Query<'w, 's, &'static crate::status::StatusResists>,
     spent: Query<'w, 's, &'static crate::consumable::Consumable>,
     dry: Query<'w, 's, (), With<crate::ammo::Dry>>,
@@ -1166,6 +1179,12 @@ impl Loadout<'_, '_> {
             blow.dice.bonus += self.attack_bonus(attacker, Delivery::Melee);
         }
         Some(blow)
+    }
+
+    /// What attacks made with `item` add to their accuracy: its
+    /// [`Accuracy`], nought for a thing with none.
+    pub fn accuracy(&self, item: Entity) -> i32 {
+        self.accuracies.get(item).map_or(0, |a| a.0)
     }
 
     /// The percent a hit by `who` is scaled by for `stat`: its value of the
@@ -1641,6 +1660,7 @@ pub(crate) fn resolve_attacks(
         let swing = Swing {
             actor,
             from,
+            accuracy: from.map_or(0, |item| loadout.accuracy(item)),
             attempt,
             reach: if ranged { DamageRoute::Shot } else { DamageRoute::Melee },
             kind,
@@ -1692,6 +1712,8 @@ struct Swing<'a> {
     actor: Entity,
     /// The worn thing it was made with, `None` for the attacker's own.
     from: Option<Entity>,
+    /// What that thing adds to the attack's accuracy.
+    accuracy: i32,
     attempt: crate::accuracy::Attempt<'a>,
     reach: DamageRoute,
     kind: DamageKindId,
@@ -1746,11 +1768,11 @@ fn meet(
     // the hit is drawn first and the shield is asked only of a blow that
     // would have hit.
     let (blocked, wide) = if dodge_first {
-        let wide = marks.odds(actor, foe, swing.attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = marks.odds(actor, foe, swing.attempt, swing.accuracy).is_some_and(|odds| !odds.roll(&mut **rng));
         (if wide { None } else { guarding.block(foe, actor, swing.reach, rng) }, wide)
     } else {
         let blocked = guarding.block(foe, actor, swing.reach, rng);
-        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, 0).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, swing.accuracy).is_some_and(|odds| !odds.roll(&mut **rng));
         (blocked, wide)
     };
     // Read as the blow is rolled. The blow is what wakes the one it lands
@@ -1907,6 +1929,7 @@ pub(crate) fn resolve_free_strikes(
         let swing = Swing {
             actor: attacker,
             from: Some(with),
+            accuracy: loadout.accuracy(with),
             attempt: crate::accuracy::Attempt::Blow,
             reach: DamageRoute::Melee,
             kind: blow.kind,
@@ -4664,6 +4687,41 @@ mod tests {
     fn free_strike(app: &mut App, attacker: Entity, target: Entity, with: Entity, attack_stat: bool) {
         app.world_mut().write_message(FreeStrike { attacker, target, with, attack_stat });
         app.update();
+    }
+
+    /// A hit model that lands every attack and keeps the accuracy each one
+    /// was rolled with, in the order they were.
+    #[derive(Clone, Default)]
+    struct Asked(std::sync::Arc<std::sync::Mutex<Vec<Option<i32>>>>);
+
+    impl atglyph_rules::accuracy::HitModel for Asked {
+        fn odds(&self, shot: &atglyph_rules::accuracy::Shot) -> Option<atglyph_rules::accuracy::Odds> {
+            self.0.lock().unwrap().push(shot.accuracy);
+            None
+        }
+    }
+
+    /// A thing's own [`Accuracy`] counts for the attacks made with it and
+    /// for no other: the first thing's blow is rolled at the stat and its
+    /// twenty, a free strike with the second at the stat alone, and at the
+    /// stat less five once the second has an accuracy of its own below
+    /// nought.
+    #[test]
+    fn a_things_own_accuracy_counts_for_attacks_made_with_it_and_no_other() {
+        use atglyph_rules::StatDef;
+        let (mut app, player, [five, two, _], [beside, _]) = free_striker(|_| {});
+        let stats = Registry::from_defs(vec![StatDef::new("aim", 60)]).unwrap();
+        let aim = stats.expect("aim");
+        app.world_mut().resource_mut::<Registries>().stats = stats;
+        app.world_mut().resource_mut::<CombatRules>().accuracy = Some(aim);
+        let asked = Asked::default();
+        app.insert_resource(crate::accuracy::HitRules(Box::new(asked.clone())));
+        app.world_mut().entity_mut(five).insert(Accuracy(20));
+        attack(&mut app, player, beside);
+        free_strike(&mut app, player, beside, two, false);
+        app.world_mut().entity_mut(two).insert(Accuracy(-5));
+        free_strike(&mut app, player, beside, two, false);
+        assert_eq!(*asked.0.lock().unwrap(), vec![Some(80), Some(60), Some(55)]);
     }
 
     /// A free strike strikes with the item it names, not the first worn

@@ -85,7 +85,7 @@ pub mod combat {
     pub use atglyph_bevy::ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
     pub use atglyph_bevy::bump::{Bump, BumpRules, Bumped, OnAlly, Swapped};
     pub use atglyph_bevy::combat::{
-        AddsOwnBlow, Attack, AttackShape, BenchedAttack, BonusDamage, DamageDealt, DamageEvent, DamageRoute, DamageStages, Dead, DeathEvent, Endured,
+        Accuracy, AddsOwnBlow, Attack, AttackShape, BenchedAttack, BonusDamage, DamageDealt, DamageEvent, DamageRoute, DamageStages, Dead, DeathEvent, Endured,
         FreeStrike, FreeStrikes, Heal, Healed, Invulnerable, Loadout, RangedAttack, Resists, Struck, Undying, line_of_fire, shot,
     };
     pub use atglyph_bevy::effects::{

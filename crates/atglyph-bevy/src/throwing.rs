@@ -178,6 +178,11 @@ pub struct ThrowAs {
     /// The stat it grows with: the launcher's for a shot, its own for a
     /// throw by hand.
     pub scales_with: Option<StatId>,
+    /// What it adds to the throw's accuracy: the launcher's
+    /// [`Accuracy`](crate::combat::Accuracy) for a shot, its own for a
+    /// throw by hand. Nought from [`resolve`], which reads no item's;
+    /// [`ThrowRules::by`] fills it in.
+    pub accuracy: i32,
 }
 
 /// How `own` flies from a thrower who reaches `reach`, launched by
@@ -201,6 +206,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
             launched: Some(e),
             penetration: l.penetration,
             scales_with: l.scales_with,
+            accuracy: 0,
         });
     }
     let range = own.range.or(reach)?;
@@ -212,6 +218,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
         launched: None,
         penetration: own.penetration,
         scales_with: own.scales_with,
+        accuracy: 0,
     })
 }
 
@@ -229,6 +236,7 @@ pub struct ThrowRules<'w, 's> {
     landings: Query<'w, 's, &'static crate::effects::Triggers>,
     launchers: Query<'w, 's, &'static Launcher>,
     tagged: Query<'w, 's, &'static Tagged>,
+    accuracies: Query<'w, 's, &'static crate::combat::Accuracy>,
 }
 
 impl ThrowRules<'_, '_> {
@@ -271,7 +279,8 @@ impl ThrowRules<'_, '_> {
         let launcher = worn.and_then(|w| w.worn().find_map(|(_, e)| self.launchers.get(e).ok().filter(|l| tags.contains(&l.ammo)).map(|l| (e, l))));
         let thrown = resolve(self.missiles.get(item).ok()?, self.reach(thrower), launcher)?;
         let lands_on_struck = self.landings.get(item).is_ok_and(crate::effects::Triggers::lands_on_struck);
-        Some(ThrowAs { aimed: thrown.aimed || lands_on_struck, ..thrown })
+        let accuracy = self.accuracies.get(thrown.launched.unwrap_or(item)).map_or(0, |a| a.0);
+        Some(ThrowAs { aimed: thrown.aimed || lands_on_struck, accuracy, ..thrown })
     }
 }
 
@@ -852,17 +861,17 @@ mod tests {
         let rangeless = Throwable::new(None, strike);
         assert_eq!(
             resolve(&rangeless, Some(6), None),
-            Some(ThrowAs { range: 6, effective: 2, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+            Some(ThrowAs { range: 6, effective: 2, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
         );
         assert_eq!(resolve(&rangeless, None, None), None, "no range and no reach: it cannot be thrown");
         let ranged = Throwable::new(Some(9), strike).effective_to(4);
         assert_eq!(
             resolve(&ranged, Some(6), None),
-            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
         );
         assert_eq!(
             resolve(&ranged, None, None),
-            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None })
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
         );
     }
 
@@ -956,12 +965,22 @@ mod tests {
                 aimed: true,
                 launched: Some(bow),
                 penetration: 0,
-                scales_with: None
+                scales_with: None,
+                accuracy: 0
             })
         );
         assert_eq!(
             resolve(&arrow, None, None),
-            Some(ThrowAs { range: 6, effective: 2, strike: Some((kind, DiceRoll::new(1, 2))), aimed: true, launched: None, penetration: 0, scales_with: None })
+            Some(ThrowAs {
+                range: 6,
+                effective: 2,
+                strike: Some((kind, DiceRoll::new(1, 2))),
+                aimed: true,
+                launched: None,
+                penetration: 0,
+                scales_with: None,
+                accuracy: 0
+            })
         );
     }
 
@@ -989,6 +1008,7 @@ mod tests {
             launched: Some(e),
             penetration: 0,
             scales_with: None,
+            accuracy: 0,
         });
         let rangeless = Throwable::new(None, Some((kind, DiceRoll::flat(2))));
         assert_eq!(resolve(&rangeless, Some(5), Some((e, &launcher))), shot, "not the reach added to");
@@ -1008,6 +1028,25 @@ mod tests {
         let missile = rig.missile(0);
         rig.throw(missile, 5);
         assert_eq!(rig.hp(near), 18);
+    }
+
+    /// A thing thrown by hand flies at its own [`Accuracy`], and one
+    /// launched at its launcher's, whatever its own.
+    #[test]
+    fn a_throw_counts_its_own_accuracy_and_a_shot_its_launchers() {
+        let mut rig = Rig::new();
+        rig.reach(5, 0);
+        let stone = rig.stone();
+        rig.app.world_mut().entity_mut(stone).insert(crate::combat::Accuracy(7));
+        let launcher = rig.launcher(0, true);
+        rig.app.world_mut().entity_mut(launcher).insert(crate::combat::Accuracy(4));
+        let missile = rig.missile(0);
+        rig.app.world_mut().entity_mut(missile).insert(crate::combat::Accuracy(9));
+        let player = rig.player;
+        let mut state = bevy::ecs::system::SystemState::<Throws>::new(rig.app.world_mut());
+        let throws = state.get(rig.app.world()).expect("the throws");
+        assert_eq!(throws.of(player, stone).map(|t| t.accuracy), Some(7), "by hand, its own");
+        assert_eq!(throws.of(player, missile).map(|t| t.accuracy), Some(4), "launched, the launcher's");
     }
 
     #[test]

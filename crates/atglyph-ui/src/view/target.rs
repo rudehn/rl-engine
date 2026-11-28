@@ -779,7 +779,7 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // Point blank is struck as a blow, so its odds are the blow's, at
         // the accuracy the user seems to have.
         let shift = -reach.seems.get(user).map_or(0, |s| s.accuracy);
-        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(user, who, view.cursor, &gun, shift));
+        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, shift));
         view.seeming = shift != 0 && view.odds.is_some();
         view.targets.extend(target.filter(|_| legal).and_then(|who| reach.row(user, from, who)));
         view.cells = flies.landing.into_iter().collect();

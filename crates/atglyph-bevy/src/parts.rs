@@ -409,6 +409,12 @@ impl ItemParts {
 
     /// The sight in the dark it lends at `level`, or `None` for a thing that
     /// lends none.
+    /// What attacks made with it add to their accuracy at `level`: its
+    /// level part's accuracy a level, nought for a thing that writes none.
+    pub fn accuracy_at(&self, level: i32) -> i32 {
+        self.per(level, |l| l.accuracy)
+    }
+
     pub(crate) fn dark_sight_at(&self, level: i32) -> Option<i32> {
         self.dark_sight.map(|tiles| tiles + self.per(level, |l| l.dark_sight))
     }
@@ -442,7 +448,8 @@ pub struct ItemLevel(pub i32);
 ///
 /// [`Item`], `MadeOf`, and where the parts say so, [`ItemLevel`],
 /// [`Tagged`], [`Triggers`], [`WornTimer`], [`Consumable`] and [`Attuned`],
-/// [`Wearable`], [`Ammo`], [`Armor`], [`Resists`], the attacks,
+/// [`Wearable`], [`Ammo`], [`Armor`], [`Resists`], the attacks and their
+/// [`Accuracy`](crate::combat::Accuracy),
 /// [`AttackSpeed`], [`Shield`],
 /// [`Bestows`], [`EffectBonus`], [`LightSource`], or [`LitWhenWorn`] for a
 /// light that shines only while worn, [`WornStatuses`], [`WornDarkSight`]
@@ -512,6 +519,10 @@ pub fn insert_parts(e: &mut EntityCommands, parts: &Arc<ItemParts>, level: i32) 
         e.insert(Armor(armor));
     }
     parts.attacks_at(level).insert(e);
+    let accuracy = parts.accuracy_at(level);
+    if accuracy != 0 {
+        e.insert(crate::combat::Accuracy(accuracy));
+    }
     let gives = parts.bestows_at(level);
     if !gives.is_empty() {
         e.insert(Bestows(gives));
@@ -526,7 +537,7 @@ pub fn insert_parts(e: &mut EntityCommands, parts: &Arc<ItemParts>, level: i32) 
 /// Raises `item`'s level by `by`, or lowers it for a `by` below nought,
 /// within its level part's bounds, and fits every component the level
 /// decides to the new level from the parts it was made of: its armor, its
-/// attacks, what it bestows, what its effects land stronger by, its
+/// attacks and their accuracy, what it bestows, what its effects land stronger by, its
 /// pulse's period, what a fresh unit holds and the sight in the dark it
 /// lends. Returns the new level, or
 /// `None` for a thing that takes none, which is left as it was.
@@ -568,6 +579,10 @@ pub fn level_up(world: &mut World, item: Entity, by: i32) -> Option<i32> {
     match parts.armor_at(level) {
         armor if armor == DiceRoll::flat(0) => e.remove::<Armor>(),
         armor => e.insert(Armor(armor)),
+    };
+    match parts.accuracy_at(level) {
+        0 => e.remove::<crate::combat::Accuracy>(),
+        accuracy => e.insert(crate::combat::Accuracy(accuracy)),
     };
     let gives = parts.bestows_at(level);
     if gives.is_empty() {
@@ -1056,6 +1071,24 @@ mod tests {
             world.get::<Consumable>(e).map_or(0, |c| c.max),
             world.get::<Bestows>(e).map(|b| b.0.clone()).unwrap_or_default(),
         )
+    }
+
+    /// A level's accuracy lands on the thing as its [`Accuracy`], a level's
+    /// worth for each level, and follows the level as it changes: ten at
+    /// two, less five once three levels come off, and none at nought.
+    #[test]
+    fn a_level_of_accuracy_lands_on_the_thing_and_follows_its_level() {
+        let mut world = World::new();
+        let parts = Arc::new(ItemParts { level: Some(Level { min: Some(-3), max: Some(5), accuracy: Some(5), ..Level::default() }), ..(*blade()).clone() });
+        let accuracy = |world: &World, e: Entity| world.get::<crate::combat::Accuracy>(e).map(|a| a.0);
+        let (e, _) = spawned(&mut world, &parts, 2);
+        assert_eq!(accuracy(&world, e), Some(10), "two levels' worth");
+        level_up(&mut world, e, -3);
+        assert_eq!(accuracy(&world, e), Some(-5), "three come off");
+        level_up(&mut world, e, 1);
+        assert_eq!(accuracy(&world, e), None, "and none at nought");
+        let (plain, _) = spawned(&mut world, &blade(), 2);
+        assert_eq!(accuracy(&world, plain), None, "a level that writes no accuracy lends none");
     }
 
     #[test]
