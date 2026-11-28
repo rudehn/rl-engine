@@ -1294,14 +1294,17 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
 }
 
 /// Mixes every cell the map drew towards the surface by [`PACK_DIM`],
-/// glyph kept, so the bag drawn over it stands in front. A tile wider than
-/// a cell is dimmed as the one wide cell it is drawn as.
+/// glyph kept, so the bag drawn over it stands in front. Mixed as the eye
+/// sees colour, in sRGB, since a mix in linear light barely darkens a
+/// bright glyph. A tile wider than a cell is dimmed as the one wide cell it
+/// is drawn as.
 fn dim(terminal: &mut Terminal, map: &atglyph_render::MapView, palette: &Palette) {
-    let surface = palette.get(Tones::SURFACE);
+    let surface = palette.get(Tones::SURFACE).to_srgba();
+    let dimmed = |c: Color| Color::from(c.to_srgba().mix(&surface, PACK_DIM));
     for tile in map.tiles() {
         let Some(cell) = map.get(terminal, tile) else { continue };
-        map.put(terminal, tile, cell.glyph, cell.fg.mix(&surface, PACK_DIM));
-        map.wash(terminal, tile, cell.bg.mix(&surface, PACK_DIM));
+        map.put(terminal, tile, cell.glyph, dimmed(cell.fg));
+        map.wash(terminal, tile, dimmed(cell.bg));
     }
 }
 
@@ -2378,8 +2381,10 @@ mod tests {
         let palette = stage.app.world().resource::<Palette>().clone();
         let after = cell(&stage, on_map.0, on_map.1);
         assert_eq!(after.glyph, before.glyph, "the player still shows");
-        assert_eq!(after.fg, before.fg.mix(&palette.get(Tones::SURFACE), PACK_DIM), "its colour dimmed towards the surface");
-        assert_eq!(after.bg, before.bg.mix(&palette.get(Tones::SURFACE), PACK_DIM), "and its ground");
+        let surface = palette.get(Tones::SURFACE).to_srgba();
+        let towards = |c: Color| c.to_srgba().mix(&surface, PACK_DIM);
+        assert_eq!(after.fg.to_srgba(), towards(before.fg), "its colour dimmed towards the surface as the eye sees it");
+        assert_eq!(after.bg.to_srgba(), towards(before.bg), "and its ground");
         assert_eq!(cell(&stage, below.0, below.1), before_below, "a cell under the map is left alone");
         assert_eq!(cell(&stage, 26, 1).bg, palette.get(Tones::SELECT), "the list's highlighted row is not dimmed");
         assert_eq!(cell(&stage, 6, 1).fg, palette.get(Tones::TITLE), "nor the detail box's name");
