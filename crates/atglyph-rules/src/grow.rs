@@ -13,7 +13,7 @@ use crate::layout::{JoinDef, LayoutDef, ShapeKind};
 use crate::pool::{Joined, Laid, Pick, Pool};
 use crate::prefab::PrefabLibrary;
 use atglyph_grid::TileId;
-use atglyph_mapgen::accrete::{Accrete, Cross, District, FirstPiece, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
+use atglyph_mapgen::accrete::{Accrete, Cross, District, DoorSites, FirstPiece, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
 use atglyph_mapgen::dungeon::Stairs;
 use atglyph_mapgen::prefab::Orient;
 use atglyph_mapgen::{BuildError, Cave, DistrictDressings, Dress, Lay, OpenLoops, PoolPick, Require, StampPicks, Winding};
@@ -130,6 +130,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
             first: None,
             opening: r.opening.map(|shape| vec![(shape, 1)]).unwrap_or_default(),
             opening_at: OpeningAt::Anywhere,
+            doors: DoorSites::Any,
             reserve: r.reserve,
         },
         loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max },

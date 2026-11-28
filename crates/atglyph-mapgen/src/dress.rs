@@ -911,7 +911,7 @@ impl Spreads {
 mod tests {
     use super::*;
     use crate::accrete::tests::{Rig, rig};
-    use crate::accrete::{Accrete, Cross, District, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
+    use crate::accrete::{Accrete, Cross, District, DoorSites, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
     use crate::cave::Cave;
     use crate::chain::Chain;
     use crate::context::BaseContext;
@@ -1591,6 +1591,7 @@ mod tests {
             first: None,
             opening: Vec::new(),
             opening_at: OpeningAt::Anywhere,
+            doors: DoorSites::Any,
             reserve: None,
         }
     }

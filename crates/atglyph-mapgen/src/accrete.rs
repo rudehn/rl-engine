@@ -20,6 +20,7 @@ use atglyph_core::{Direction, Grid, Grid2D, GridRect, Point};
 use atglyph_grid::{BitGrid, Terrain, TileId};
 use rand::seq::SliceRandom;
 use rand::{Rng, RngCore};
+use std::borrow::Cow;
 
 use crate::blob::{BlobRule, grow_blob};
 use crate::cave::facing_out;
@@ -811,6 +812,10 @@ impl Landmark {
 /// draws from the stream for it,
 /// so every place grown without one is the place it always was.
 ///
+/// Which of a drawn piece's own sites may meet a frontier site is its
+/// [`DoorSites`]: any, or one a side chosen by a ray, as Brogue chooses a
+/// room's doors; every site of a laid piece goes on the frontier either way.
+///
 /// A [`Barrier`] present on this build is drawn before anything else and
 /// kept clear as the border is, and further: a ring may stand on the
 /// border, but no body or ring may take a barrier's cells, so no join or
@@ -858,6 +863,9 @@ pub struct Accrete {
     pub opening: Vec<(usize, u32)>,
     /// Where on the map the opening piece is laid.
     pub opening_at: OpeningAt,
+    /// Which of a drawn piece's sites may join it; whichever, every site of
+    /// a laid piece goes on the frontier.
+    pub doors: DoorSites,
     /// Rock held out of growth at the middle of the map, published as
     /// [`Reserved`]; `None` for a place grown wherever it can.
     pub reserve: Option<Reserve>,
@@ -885,7 +893,8 @@ pub enum GrowthBudget {
     /// `attempts` attempts, or until `most` pieces stand, the first piece
     /// among them. Each attempt draws one piece and tries it against every
     /// frontier site, in an order shuffled afresh for each attempt, with
-    /// every one of its own sites that faces back, and lays it at the first
+    /// every one of its own sites that faces back and may join it, as
+    /// [`Accrete::doors`] says, and lays it at the first
     /// fit; an attempt where nothing fits is spent and the piece thrown
     /// away. Nothing is taken back for leading nowhere and no share is
     /// asked for, so a place fails only for an owed piece not laid. A first
@@ -918,6 +927,70 @@ pub enum OpeningAt {
     /// With its bounds centred on the map, as Brogue draws its first room;
     /// a piece that does not fit there is drawn again.
     Centred,
+}
+
+/// Which of a drawn piece's sites may join it to what already stands.
+///
+/// It says only where the piece itself is met: once laid, every one of its
+/// sites goes on the frontier whichever this is, so what grows on later may
+/// meet it anywhere along its wall.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DoorSites {
+    /// Every site, the engine's own rule, so a piece is tried at each one
+    /// that faces back.
+    #[default]
+    Any,
+    /// At most one site facing each way, chosen once for the piece before
+    /// it is tried anywhere. Of its sites, in the piece's own order, each is
+    /// kept whose ray of `ray` cells straight out crosses neither the piece
+    /// nor a site already kept; then one kept site facing each way is drawn
+    /// uniformly. A ray is never cut short by an edge, since the piece has
+    /// no place on the map yet, so leaving the map is no failure. So no way
+    /// in opens where the piece wraps round to face its own wall, as across
+    /// a notch, and the piece is met at four places at most. A painted
+    /// piece's entries are its sites, and are chosen among the same way.
+    ///
+    /// From Brogue, which chooses a room's door sites as it designs the
+    /// room, with a ray of ten.
+    OnePerSide {
+        /// How many cells out the ray runs; nought keeps every site.
+        ray: i32,
+    },
+}
+
+impl DoorSites {
+    /// The sites of `piece` that may join it, each with the direction that
+    /// leads out of the piece through it: every one under
+    /// [`Any`](Self::Any), drawing nothing, and under
+    /// [`OnePerSide`](Self::OnePerSide) at most one a direction, in the
+    /// order of [`Direction::CARDINALS`].
+    pub(crate) fn joining<'a>(self, piece: &'a Piece, rng: &mut dyn RngCore) -> Cow<'a, [(Point, Direction)]> {
+        let DoorSites::OnePerSide { ray } = self else { return Cow::Borrowed(&piece.sites) };
+        // The piece and every site kept so far, on a grid a cell larger
+        // than its body each way, which holds every site; a ray past it
+        // meets neither.
+        let room = bounds_of(&piece.cells).inflate(1);
+        let mut taken = BitGrid::new(room.width, room.height);
+        for c in &piece.cells {
+            taken.insert(*c - room.origin());
+        }
+        let mut kept = Vec::new();
+        for &(site, facing) in &piece.sites {
+            let step = facing.offset();
+            if (1..=ray).all(|k| !taken.contains(site.offset(step.x * k, step.y * k) - room.origin())) {
+                taken.insert(site - room.origin());
+                kept.push((site, facing));
+            }
+        }
+        let mut joining = Vec::new();
+        for d in Direction::CARDINALS {
+            let facing: Vec<Point> = kept.iter().filter(|(_, f)| *f == d).map(|(q, _)| *q).collect();
+            if !facing.is_empty() {
+                joining.push((facing[rng.random_range(0..facing.len())], d));
+            }
+        }
+        Cow::Owned(joining)
+    }
 }
 
 /// What one piece is laid as.
@@ -1168,7 +1241,8 @@ impl Accrete {
                 let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
                 let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
                 let piece = shape.draw(ctx.rng());
-                let mut meets: Vec<Point> = piece.sites.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
+                let joining = self.doors.joining(&piece, ctx.rng());
+                let mut meets: Vec<Point> = joining.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
                 meets.shuffle(ctx.rng());
                 let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, *by)) else {
                     spent += 1;
@@ -1218,7 +1292,7 @@ impl Accrete {
             let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
             let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
             let piece = shape.draw(ctx.rng());
-            let mut own = piece.sites.clone();
+            let mut own = self.doors.joining(&piece, ctx.rng()).into_owned();
             own.shuffle(ctx.rng());
             let found = grown.frontier.iter().enumerate().find_map(|(i, (site, facing, _))| {
                 let back = own.iter().filter(|(_, d)| *d == facing.opposite());
@@ -1784,6 +1858,7 @@ pub(crate) mod tests {
             first: None,
             opening: Vec::new(),
             opening_at: OpeningAt::Anywhere,
+            doors: DoorSites::Any,
             reserve: None,
         }
     }
@@ -2626,5 +2701,79 @@ pub(crate) mod tests {
             assert_eq!(areas[0].shape, "always", "seed {s}");
             assert!(!areas.iter().any(|a| a.shape == "never"), "seed {s}");
         });
+    }
+
+    #[test]
+    fn one_per_side_offers_at_most_one_joining_site_in_each_direction() {
+        let doors = DoorSites::OnePerSide { ray: 10 };
+        let shapes: Vec<Box<dyn Shape>> = vec![
+            Box::new(Rectangle { name: "r".into(), w: (3, 9), h: (2, 6), join: Join::Door }),
+            Box::new(Cross { name: "c".into(), long: (9, 13), short: (3, 5), join: Join::Door }),
+            Box::new(round_room()),
+            Box::new(chunky_room()),
+            Box::new(compact_cave()),
+        ];
+        let rect = Piece::from_cells(GridRect::new(0, 0, 6, 4).cells().collect());
+        let mut north = Vec::new();
+        for s in 0..200 {
+            let mut rng = stream(s);
+            for shape in &shapes {
+                let piece = shape.draw(&mut rng);
+                let joining = doors.joining(&piece, &mut rng);
+                for d in Direction::CARDINALS {
+                    assert!(joining.iter().filter(|(_, f)| *f == d).count() <= 1, "seed {s}: {} offers more than one site facing {d:?}", shape.name());
+                }
+                assert!(joining.iter().all(|j| piece.sites.contains(j)), "seed {s}: {} offers a site it does not have", shape.name());
+            }
+            // Straight out of a rectangle is open rock every way, so it
+            // offers one site each way, drawn from all of them.
+            let joining = doors.joining(&rect, &mut rng);
+            assert_eq!(joining.iter().map(|(_, d)| *d).collect::<Vec<_>>(), Direction::CARDINALS, "seed {s}");
+            north.push(joining[0].0.x);
+        }
+        north.sort_unstable();
+        north.dedup();
+        assert_eq!(north, (0..6).collect::<Vec<_>>(), "every site along the top is drawn");
+        assert_eq!(*DoorSites::Any.joining(&rect, &mut stream(0)), rect.sites[..], "under Any every site joins");
+    }
+
+    #[test]
+    fn a_site_whose_ray_crosses_its_own_piece_is_never_a_joining_site() {
+        // A U whose notch is two cells across: each site inside it faces
+        // the arm across from it, a cell beyond.
+        let mut cells: Vec<Point> = GridRect::new(0, 3, 6, 2).cells().collect();
+        cells.extend(GridRect::new(0, 0, 2, 3).cells());
+        cells.extend(GridRect::new(4, 0, 2, 3).cells());
+        let u = Piece::from_cells(cells);
+        let (e, w) = (Direction::East, Direction::West);
+        let inside = [(Point::new(2, 0), e), (Point::new(2, 1), e), (Point::new(3, 0), w), (Point::new(3, 1), w)];
+        assert!(inside.iter().all(|s| u.sites.contains(s)), "the notch's sites are sites of the piece");
+        let mut short = false;
+        for s in 0..200 {
+            let joining = DoorSites::OnePerSide { ray: 10 }.joining(&u, &mut stream(s));
+            assert!(!joining.iter().any(|j| inside.contains(j)), "seed {s}: {joining:?} joins inside the notch");
+            assert_eq!(joining.len(), 4, "seed {s}: the outside still offers one each way");
+            // A ray of one stops short of the far arm, so the notch may join.
+            short |= DoorSites::OnePerSide { ray: 1 }.joining(&u, &mut stream(s)).iter().any(|j| inside.contains(j));
+        }
+        assert!(short, "a ray too short to reach the far arm keeps the notch's sites");
+    }
+
+    #[test]
+    fn every_site_of_a_laid_piece_is_still_on_the_frontier() {
+        let rig = rig();
+        // A piece joins at one site a side, but what grows on later may meet
+        // it at any: shown by an area left by two openings facing one way.
+        let twice = (0..40).any(|s| {
+            let mut pass = small_rooms(&rig, GrowthBudget::Attempts { attempts: 35, most: 36 });
+            pass.shapes.push(Box::new(Rectangle { name: "hall".into(), w: (8, 15), h: (5, 9), join: Join::Door }));
+            pass.opening = vec![(1, 1)];
+            pass.opening_at = OpeningAt::Centred;
+            pass.doors = DoorSites::OnePerSide { ray: 10 };
+            let ctx = build(pass, &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            let out: Vec<(usize, Direction)> = ctx.outputs().iter::<Opening>().map(|o| (o.areas.0, o.facing)).collect();
+            out.iter().enumerate().any(|(i, way)| out[i + 1..].contains(way))
+        });
+        assert!(twice, "no area was left twice the same way in 40 seeds");
     }
 }

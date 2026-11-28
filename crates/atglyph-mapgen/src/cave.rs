@@ -131,7 +131,7 @@ impl Shape for Cave {
 mod tests {
     use super::*;
     use crate::accrete::tests::{Rig, build, rig, walkable};
-    use crate::accrete::{Accrete, Area, District, GrowthBudget, OpeningAt, Rectangle, bounds_of};
+    use crate::accrete::{Accrete, Area, District, DoorSites, GrowthBudget, OpeningAt, Rectangle, bounds_of};
     use crate::chain::{BuildError, Chain};
     use crate::context::BaseContext;
     use crate::dungeon::{FarthestExit, RandomStart};
@@ -251,6 +251,7 @@ mod tests {
             first: None,
             opening: Vec::new(),
             opening_at: OpeningAt::Anywhere,
+            doors: DoorSites::Any,
             reserve: None,
         }
     }
