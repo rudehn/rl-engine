@@ -2,14 +2,18 @@
 //! it.
 //!
 //! A modal the engine runs end to end, the way the ability menu is:
-//! [`InventoryKeys::toggle`] opens it, and it works in two steps so that no
-//! key means two things on one screen. On the list, each row is lettered
-//! `a` to `z` in the order it is listed, and its letter picks it out and
-//! opens it; the direction keys walk the rows, held as well as pressed, and
-//! the cursors' confirm key opens the row under the cursor, which is how a
-//! row past `z` is reached. An opened row takes the bag's action keys, and
-//! the close key goes back to the list. So `d` on the list is the fourth
-//! row and `d` on an opened row drops it, and neither is ever a guess.
+//! [`InventoryKeys::toggle`] opens it, and it works in two states so that
+//! no key means two things on one screen. It comes up on the list, each
+//! row lettered `a` to `z` in the order it is listed: a letter opens its
+//! row, a direction key walks to the next row and opens it, and the
+//! cursors' confirm key opens the row under the cursor. Once a row is
+//! opened the bag is navigating: the direction keys walk on through the
+//! rows, held as well as pressed, the row walked to opened in turn, and the
+//! bag's action keys act on it at once; the close key goes back to the
+//! list. So `d` on the list is the fourth row and `d` while navigating
+//! drops the row walked to, and neither is ever a guess. A direction bound
+//! to a letter walks in neither state, since the letter is a row's or an
+//! action's.
 //!
 //! Wearing, dropping and using are the engine's own item actions, so the
 //! screen writes their intents itself; a thing the player's [`WearBans`]
@@ -519,6 +523,13 @@ pub(crate) fn inventory_keys(
         pick(&mut menu, view.rows.len(), &keys);
         return;
     }
+    // An opened row walks on to the next, held as well as pressed, and
+    // stays opened: the action keys answer whichever row it is on.
+    let by = walked(&keys);
+    if by != 0 {
+        menu.move_by(by, view.rows.len());
+        return;
+    }
     let Some(row) = view.row(menu.selected) else {
         // The row went while it was open; the list is what is left.
         menu.opened = false;
@@ -612,7 +623,9 @@ pub(crate) fn walked(keys: &ControlInput) -> i32 {
 }
 
 /// The list's keys over `rows` rows: a letter opens its row, the confirm
-/// key opens the row under the cursor, and the direction keys walk.
+/// key opens the row under the cursor, and a direction key walks to the
+/// next row and opens it, so the first step down the list is already one
+/// the action keys answer.
 fn pick(menu: &mut InventoryMenu, rows: usize, keys: &ControlInput) {
     let (input, bindings) = (keys.input(), keys.bindings());
     if let Some(row) = lettered_row(input).filter(|row| *row < rows) {
@@ -623,7 +636,11 @@ fn pick(menu: &mut InventoryMenu, rows: usize, keys: &ControlInput) {
         menu.open(menu.selected.min(rows - 1));
         return;
     }
-    menu.move_by(walked(keys), rows);
+    let by = walked(keys);
+    if by != 0 && rows > 0 {
+        menu.move_by(by, rows);
+        menu.opened = true;
+    }
 }
 
 /// The letters a list of `rows` rows offers, `a-c` for three, and nothing
@@ -1164,15 +1181,13 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
         let y = inner.y + (i - first) as i32;
         let selected = i == at;
         let bg = if selected { palette.get(Tones::SELECT) } else { surface };
-        // With a row opened, the rest of the list steps back, so the keys
-        // along the bottom read as that row's.
         // What the player may not wear is muted as a row the bag has no use
-        // for.
-        let tone = match (menu.opened && !selected, row.worn(), row.barred) {
-            (true, ..) => Tones::MUTED,
-            (false, true, _) => Tones::NOTICE,
-            (false, false, true) => Tones::MUTED,
-            (false, false, false) => Tones::TEXT,
+        // for. No row steps back while one is opened, since walking on to
+        // it is one key away.
+        let tone = match (row.worn(), row.barred) {
+            (true, _) => Tones::NOTICE,
+            (false, true) => Tones::MUTED,
+            (false, false) => Tones::TEXT,
         };
         let fg = palette.get(tone);
         terminal.fill(GridRect::new(inner.x, y, inner.width, 1), Cell::new(' ', fg).on(bg));
@@ -1899,6 +1914,7 @@ mod tests {
         stage.press(KeyCode::ArrowDown);
         let texts: Vec<String> = described(&stage).into_iter().map(|(t, _)| t).collect();
         assert!(texts.is_empty(), "a pebble says nothing at all: {texts:?}");
+        stage.press(KeyCode::Escape);
         stage.press(KeyCode::KeyA);
         stage.press(KeyCode::Escape);
         let texts: Vec<String> = described(&stage).into_iter().map(|(t, _)| t).collect();
@@ -2029,10 +2045,11 @@ mod tests {
         stage.press(KeyCode::KeyI);
         assert_eq!([inside(&stage, 1), inside(&stage, 2)], ["a) thing 0", "b) thing 1"]);
         stage.press(KeyCode::ArrowUp);
-        assert_eq!(menu(&stage), (27, false), "up from the top wraps to the last row");
+        assert_eq!(menu(&stage), (27, true), "up from the top wraps to the last row");
         let shown: Vec<String> = (1..7).map(|y| inside(&stage, y)).collect();
         assert_eq!(shown[3..], ["z) thing 25", "   thing 26", "   thing 27"], "{shown:?}");
-        assert!(stage.row(13).contains("a-z enter open"), "{:?}", stage.row(13));
+        stage.press(KeyCode::Escape);
+        assert!(stage.row(13).contains("a-z enter open"), "back on the list, its letters offered: {:?}", stage.row(13));
         stage.press(KeyCode::KeyZ);
         assert_eq!(menu(&stage), (25, true), "z is the twenty-sixth row, never one past it");
     }
@@ -2053,11 +2070,11 @@ mod tests {
         assert_eq!(menu(&stage), (2, true), "and an opened row reads no letters");
     }
 
-    /// Enter on the list opens the row under the cursor, the way to a row
-    /// past `z`, rather than using it; on an opened row the direction keys
-    /// do not walk away from it.
+    /// An arrow on the list starts navigating on the row it moves to, and
+    /// Enter there uses it; Enter on the fresh list starts navigating and
+    /// uses nothing, the way to a row past `z`.
     #[test]
-    fn enter_on_the_list_opens_the_row_under_the_cursor_and_uses_nothing() {
+    fn enter_on_the_list_starts_navigating_and_uses_nothing() {
         let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
         let player = stage.player;
         let salve = stage.app.world_mut().spawn((Item, Name::new("salve"), triggers.clone(), Consumable::new(1, WhenEmpty::Destroyed))).id();
@@ -2066,15 +2083,14 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
-        stage.press(KeyCode::ArrowDown);
         stage.press(KeyCode::Enter);
-        assert_eq!(menu(&stage), (1, true), "the tonic, opened");
+        assert_eq!(menu(&stage), (0, true), "the salve, navigating");
         assert_eq!(intents_written(&mut stage), 0, "and not drunk");
-        stage.press(KeyCode::ArrowUp);
-        assert_eq!(menu(&stage), (1, true), "an opened row stays opened on its own row");
+        stage.press(KeyCode::ArrowDown);
+        assert_eq!(menu(&stage), (1, true), "the arrow walks on to the tonic");
         stage.press(KeyCode::Enter);
         let uses: Vec<Entity> = stage.app.world_mut().resource_mut::<Messages<Intent<UseItem>>>().drain().map(|i| i.action.0).collect();
-        assert_eq!(uses, vec![tonic], "Enter on the opened row uses it");
+        assert_eq!(uses, vec![tonic], "Enter on the row walked to uses it");
     }
 
     /// The action keys are letters on the list, and act only on an opened
@@ -2155,7 +2171,7 @@ mod tests {
     fn a_held_direction_key_walks_the_list_at_the_cursors_pace() {
         let mut stage = timed(10);
         assert_eq!(holding(&mut stage, KeyCode::ArrowDown, 6), vec![1, 1, 1, 2, 3, 4]);
-        assert_eq!(menu(&stage), (4, false), "and stops when let go");
+        assert_eq!(menu(&stage), (4, true), "navigating from the first step, and stops when let go");
     }
 
     /// A direction bound to a letter is the letter's on the list, held or
@@ -2165,6 +2181,65 @@ mod tests {
         let mut stage = timed(5);
         assert_eq!(holding(&mut stage, KeyCode::KeyJ, 6), vec![0; 6]);
         assert_eq!(menu(&stage), (0, false));
+    }
+
+    /// An arrow on the fresh list moves the highlight and starts
+    /// navigating, as a letter does.
+    #[test]
+    fn an_arrow_on_the_list_moves_the_highlight_and_starts_navigating() {
+        let mut stage = carrying(3);
+        stage.press(KeyCode::KeyI);
+        assert_eq!(menu(&stage), (0, false), "on the list");
+        stage.press(KeyCode::ArrowDown);
+        assert_eq!(menu(&stage), (1, true), "the second row, navigating");
+    }
+
+    /// While navigating the arrows walk the rows, wrapping at the ends,
+    /// and the action keys act on the row walked to.
+    #[test]
+    fn walking_while_navigating_moves_the_row_the_action_keys_act_on() {
+        let mut stage = carrying(3);
+        let carried = stage.app.world().get::<Inventory>(stage.player).unwrap().items.clone();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        assert_eq!(menu(&stage), (0, true));
+        stage.press(KeyCode::ArrowDown);
+        assert_eq!(menu(&stage), (1, true), "down a row, still navigating");
+        stage.press(KeyCode::ArrowUp);
+        stage.press(KeyCode::ArrowUp);
+        assert_eq!(menu(&stage), (2, true), "up past the top wraps to the last");
+        stage.press(InventoryKeys::default().drop.key);
+        let dropped: Vec<Entity> = stage.app.world_mut().resource_mut::<Messages<Intent<DropItem>>>().drain().map(|i| i.action.item).collect();
+        assert_eq!(dropped, vec![carried[2]], "the drop key drops the row walked to");
+    }
+
+    /// A row walked to past the foot of the list is scrolled into view.
+    #[test]
+    fn a_row_walked_to_past_the_list_is_scrolled_into_view() {
+        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 40, 10)).title("Bag")).screen(40, 10);
+        let player = stage.player;
+        let pebbles: Vec<Entity> = (0..10).map(|i| stage.app.world_mut().spawn((Item, Name::new(format!("pebble {i}")))).id()).collect();
+        stage.app.world_mut().get_mut::<Inventory>(player).unwrap().items = pebbles;
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        for _ in 0..6 {
+            stage.press(KeyCode::ArrowDown);
+        }
+        assert_eq!(menu(&stage), (6, true));
+        assert!(stage.rows().iter().any(|r| r.contains("g) pebble 6")), "the row walked to is in view: {:#?}", stage.rows());
+    }
+
+    /// A direction bound to a letter does not walk while navigating either,
+    /// so a letter is never both an action and a step.
+    #[test]
+    fn a_letter_bound_direction_does_not_walk_while_navigating() {
+        let mut stage = carrying(5);
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyB);
+        stage.press(KeyCode::KeyJ);
+        stage.press(KeyCode::KeyK);
+        assert_eq!(menu(&stage), (1, true), "j and k walk nowhere");
     }
 
     /// A game's facet reads with the thing's own numbers, since it is a
