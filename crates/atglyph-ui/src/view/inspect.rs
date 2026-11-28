@@ -36,6 +36,9 @@ pub(crate) const INSPECT_MODAL: &str = "inspect";
 pub struct InspectView {
     /// The world tile the cursor is on.
     pub cursor: Point,
+    /// Where the player stands while the cursor is up, `None` while it is
+    /// down: where the line to the cell looked at starts.
+    pub from: Option<Point>,
     /// What the ground there is called, by the name the game registered
     /// the tile under, or empty for a cell the map does not hold.
     pub ground: String,
@@ -442,6 +445,7 @@ type Fighter = Option<&'static Health>;
 /// A neutral subject is forecast as a hostile one is, since a rat that
 /// ignores the player can still be fought.
 pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists) {
+    view.from = None;
     view.subject = None;
     view.sensed = false;
     view.duel = None;
@@ -465,6 +469,7 @@ pub(crate) fn collect_inspect(mut view: ResMut<InspectView>, duelists: Duelists)
         return;
     }
     let Ok((me, origin, mine, my_faction)) = duelists.player.single() else { return };
+    view.from = Some(origin.0);
     // The ground first, since it is there whether or not anything stands
     // on it: what a burnt cell is now, and what hangs in the air over it.
     let cursor = view.cursor;

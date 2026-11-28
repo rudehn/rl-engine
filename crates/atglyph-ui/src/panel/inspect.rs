@@ -8,6 +8,10 @@
 //! described. The ticks are ASCII because a browser build draws with
 //! Bevy's built-in font alone, which has no arrows worth the name.
 //!
+//! A line runs from the player out to the cell looked at, its cells
+//! pulsing outward as the aim's flight does, in a tone of the game's that
+//! is none of the aim's, so looking never reads as aiming.
+//!
 //! The panel sits over the map, so it moves out of the way of what it
 //! describes: when the cursor or a tick round it would fall under the
 //! panel, the panel is drawn in its other place, the game's
@@ -27,6 +31,7 @@ use crate::cursor::{CursorMap, CursorStyle};
 use crate::modal::Modals;
 use crate::panel::inventory::strike;
 use crate::panel::nearby::relation_tone;
+use crate::panel::target::pulsed;
 use crate::panel::{bar, clear, clip, frame, hides, other_place, wrap};
 use crate::tone::{Palette, ToneId, Tones};
 use crate::view::inspect::inspect_modal;
@@ -71,6 +76,9 @@ pub(crate) struct InspectLayout {
     /// Whether the frame is drawn round what it holds rather than the
     /// whole rectangle, keeping the rectangle's edge nearer the screen's.
     pub fit: bool,
+    /// The tone of the line from the player to the cell looked at, or
+    /// `None` for no line.
+    pub line: Option<ToneId>,
 }
 
 /// Draws [`InspectView`] and the cursor on the map.
@@ -94,6 +102,7 @@ impl InspectPanel {
             wielding: "wielding {what}".into(),
             wearing: "wearing {what}".into(),
             fit: false,
+            line: Some(Tones::MUTED),
         })
     }
 
@@ -137,6 +146,14 @@ impl InspectPanel {
     /// than one with ten.
     pub fn fitted(mut self) -> Self {
         self.0.fit = true;
+        self
+    }
+
+    /// Sets the tone of the line drawn from the player to the cell looked
+    /// at, [`Tones::MUTED`] by default, or `None` for no line. Any tone but
+    /// the aim's, so looking at something never reads as aiming at it.
+    pub fn line(mut self, tone: Option<ToneId>) -> Self {
+        self.0.line = tone;
         self
     }
 
@@ -235,7 +252,8 @@ pub(crate) fn working_line(template: &str, work: &WorkRow) -> String {
     }
 }
 
-/// Paints the cursor and the panel, while the cursor is open.
+/// Paints the line from the player, the cursor and the panel, while the
+/// cursor is open.
 pub(crate) fn draw_inspect(
     mut terminal: ResMut<Terminal>,
     layout: Res<InspectLayout>,
@@ -246,10 +264,20 @@ pub(crate) fn draw_inspect(
     time: Res<Time>,
 ) {
     let Some(rect) = placed.0 else { return };
+    let t = time.elapsed_secs();
+    // The line from the player out to the cell looked at, on the aim's
+    // pulse, under the mark so the ticks stay on top. Both ends are left
+    // alone: the player keeps its own look and the cell its mark.
+    if let (Some(tone), Some(from), Some(on_map)) = (layout.line, view.from, map.view()) {
+        let cells: Vec<Point> = atglyph_core::geometry::line(from, view.cursor).collect();
+        for (i, cell) in cells.iter().skip(1).take(cells.len().saturating_sub(2)).enumerate() {
+            on_map.wash(&mut terminal, *cell, pulsed(tone, i, t, &palette));
+        }
+    }
     // However the game marks a cell it is pointing at, drawn where the
     // cursor is: one style, shared with the nearby rail's highlight and
     // the targeting cursor, so a player learns one mark.
-    map.mark(&mut terminal, view.cursor, layout.cursor, &palette, time.elapsed_secs());
+    map.mark(&mut terminal, view.cursor, layout.cursor, &palette, t);
 
     if rect.width < 12 || rect.height < 4 {
         return;
@@ -1036,5 +1064,83 @@ mod tests {
         assert_eq!(working_line(&layout.working, &work(Some("rag doll"), 1)), "Mending the rag doll, 1 turn left");
         assert_eq!(working_line(&layout.working_alone, &work(None, 2)), "Mending, 2 turns left");
         assert_eq!(working_line("{doing}: {n} cycles", &work(None, 2)), "Mending: 2 cycles", "a game's own template, with the bare number");
+    }
+
+    fn bg_at(stage: &Stage, world: Point) -> Option<Color> {
+        let map = stage.app.world().resource::<MapView>();
+        let screen = map.to_screen(world)?;
+        stage.app.world().resource::<Terminal>().get(screen.x, screen.y).map(|c| c.bg)
+    }
+
+    /// The colour the `index`th cell of the look line was painted on the
+    /// last frame, from the clock the panel read.
+    fn lined(stage: &Stage, index: usize) -> Color {
+        let t = stage.app.world().resource::<Time>().elapsed_secs();
+        crate::panel::target::pulsed(Tones::MUTED, index, t, stage.app.world().resource::<Palette>())
+    }
+
+    /// The line runs from the player out to what is looked at, each cell on
+    /// the aim's pulse in the line's tone, and neither end is tinted.
+    #[test]
+    fn the_look_line_pulses_from_the_player_to_the_cursor_and_leaves_both_ends() {
+        let mut stage = staged();
+        stage.actor("crab", 'c', 3, 0);
+        stage.tick();
+        let at = stage.at;
+        let before: Vec<Option<Color>> = (0..=3).map(|dx| bg_at(&stage, at.offset(dx, 0))).collect();
+        stage.press(CursorKeys::default().look);
+        assert_eq!(stage.app.world().resource::<InspectView>().cursor, at.offset(3, 0), "the cursor is on the crab");
+        assert_eq!(bg_at(&stage, at.offset(1, 0)), Some(lined(&stage, 0)), "the first cell out, on the pulse");
+        assert_eq!(bg_at(&stage, at.offset(2, 0)), Some(lined(&stage, 1)), "the second, a step along it");
+        assert_eq!(bg_at(&stage, at), before[0], "the player's own cell keeps its look");
+        assert_eq!(bg_at(&stage, at.offset(3, 0)), before[3], "and so does the cell looked at");
+    }
+
+    /// With the cursor on the player's own cell there is no line.
+    #[test]
+    fn the_look_line_is_not_drawn_with_the_cursor_on_the_player() {
+        let mut stage = staged();
+        let at = stage.at;
+        let round: Vec<Point> = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| at.offset(dx, dy))).collect();
+        let before: Vec<Option<Color>> = round.iter().map(|p| bg_at(&stage, *p)).collect();
+        stage.press(CursorKeys::default().look);
+        assert_eq!(stage.app.world().resource::<InspectView>().cursor, at, "with nothing in sight the cursor starts on the player");
+        let after: Vec<Option<Color>> = round.iter().map(|p| bg_at(&stage, *p)).collect();
+        assert_eq!(after, before, "nothing round the player is tinted");
+    }
+
+    /// A game may turn the line off.
+    #[test]
+    fn a_game_may_turn_the_look_line_off() {
+        let mut stage = Stage::new_with(InspectPanel::new(GridRect::new(0, 21, 40, 8)).line(None), |app| {
+            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 0, 40, 20)));
+        })
+        .screen(40, 30);
+        stage.actor("crab", 'c', 3, 0);
+        stage.tick();
+        let plain = bg_at(&stage, stage.at.offset(1, 0));
+        stage.press(CursorKeys::default().look);
+        assert_eq!(bg_at(&stage, stage.at.offset(1, 0)), plain, "no line");
+    }
+
+    /// The line is cut where the map's viewport ends, and the panel drawn
+    /// over the map covers it.
+    #[test]
+    fn the_look_line_stops_at_the_viewport_and_under_the_panel() {
+        let mut stage = overlaid();
+        stage.press(CursorKeys::default().look);
+        // Down past the panel's top, so the line runs under the panel, and
+        // on past the map's foot.
+        for _ in 0..30 {
+            stage.press(KeyCode::ArrowDown);
+        }
+        let cursor = stage.app.world().resource::<InspectView>().cursor;
+        assert!(cursor.y > stage.at.y + 3, "the cursor went down: {cursor:?}");
+        let palette = stage.app.world().resource::<Palette>().clone();
+        let rows = stage.rows();
+        let panel = (0..rows.len() as i32).find(|y| rows[*y as usize].contains("Looking at")).expect("the panel is up");
+        let under =
+            stage.app.world().resource::<Terminal>().get(stage.app.world().resource::<MapView>().to_screen(stage.at).unwrap().x, panel + 1).map(|c| c.bg);
+        assert_eq!(under, Some(palette.get(Tones::SURFACE)), "the panel covers the line where it crosses it");
     }
 }
