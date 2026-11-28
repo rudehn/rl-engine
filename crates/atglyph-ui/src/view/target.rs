@@ -778,7 +778,8 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         view.legal = legal;
         // Point blank is struck as a blow, so its odds are the blow's, at
         // the accuracy the user seems to have.
-        let shift = -reach.seems.get(user).map_or(0, |s| s.accuracy);
+        let seems = reach.seems.get(user).copied().unwrap_or_default().aim_shift();
+        let shift = if point_blank { seems.blow } else { seems.shot };
         view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, shift));
         view.seeming = shift != 0 && view.odds.is_some();
         view.targets.extend(target.filter(|_| legal).and_then(|who| reach.row(user, from, who)));
@@ -810,7 +811,10 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // Whether a throw is rolled at all, only an aimed one being rolled,
         // and how far it flies without penalty are the thing's, so
         // one not yet known gives no chance, as its bag row gives no strike.
-        let shift = -reach.seems.get(user).map_or(0, |s| s.accuracy);
+        // A launched throw is the launcher's shot, and one thrown by hand
+        // lends what it lends itself, which is counted as it is.
+        let seems = reach.seems.get(user).copied().unwrap_or_default();
+        let shift = if throwable.launched.is_some() { seems.aim_shift().shot } else { -seems.accuracy };
         view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift));
         view.seeming = shift != 0 && view.odds.is_some();
         // It lands on whoever it strikes, or wherever it comes to rest.

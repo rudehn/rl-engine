@@ -407,14 +407,14 @@ impl ItemParts {
         Some((i64::from(every) + i64::from(self.per(level, |l| l.pulse))).max(1) as u32)
     }
 
-    /// The sight in the dark it lends at `level`, or `None` for a thing that
-    /// lends none.
     /// What attacks made with it add to their accuracy at `level`: its
     /// level part's accuracy a level, nought for a thing that writes none.
     pub fn accuracy_at(&self, level: i32) -> i32 {
         self.per(level, |l| l.accuracy)
     }
 
+    /// The sight in the dark it lends at `level`, or `None` for a thing that
+    /// lends none.
     pub(crate) fn dark_sight_at(&self, level: i32) -> Option<i32> {
         self.dark_sight.map(|tiles| tiles + self.per(level, |l| l.dark_sight))
     }

@@ -83,8 +83,14 @@ use crate::facet::Facet;
 /// and the forecast's, `blow` and `shot` off the first roll of the blow and
 /// the shot the forecast reckons with, and `accuracy` off the accuracy the
 /// chance to hit is worked out from, where the game names an accuracy
-/// stat. A view that took anything off says so with its `seeming` flag,
-/// so the game can say why in its own words.
+/// stat, for every attack; `blow_aim` off a blow's besides, what the thing
+/// struck with lends it, and `shot_aim` off a shot's and a launched
+/// throw's, what the gun or the launcher lends, since a thing's own
+/// [`Accuracy`](atglyph_bevy::combat::Accuracy) counts only for the
+/// attacks made with it. A throw by hand takes off `accuracy` alone: what
+/// the thing thrown lends is its own, and one not yet known gives no
+/// chance at all. A view that took anything off says so with its
+/// `seeming` flag, so the game can say why in its own words.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Seems {
     /// Armor that is truly there and does not seem to be.
@@ -93,8 +99,23 @@ pub struct Seems {
     pub blow: i32,
     /// Damage the shot truly adds past what it seems to.
     pub shot: i32,
-    /// Accuracy truly lent past what it seems to be.
+    /// Accuracy truly lent to every attack past what it seems to be.
     pub accuracy: i32,
+    /// Accuracy the thing struck with truly lends a blow past what it
+    /// seems to.
+    pub blow_aim: i32,
+    /// Accuracy the gun or the launcher truly lends a shot past what it
+    /// seems to.
+    pub shot_aim: i32,
+}
+
+impl Seems {
+    /// What a panel takes off the accuracy it shows each kind of attack
+    /// at, as [`Marksmanship::at_distance`](atglyph_bevy::accuracy::Marksmanship::at_distance)
+    /// takes it.
+    pub fn aim_shift(&self) -> atglyph_bevy::accuracy::AimShift {
+        atglyph_bevy::accuracy::AimShift { blow: -(self.accuracy + self.blow_aim), shot: -(self.accuracy + self.shot_aim) }
+    }
 }
 
 impl Seems {

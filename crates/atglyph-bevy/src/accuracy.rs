@@ -66,6 +66,18 @@ pub enum Attempt<'a> {
     Throw(&'a ThrowAs),
 }
 
+/// What a panel takes off the accuracy it shows an attack at, by the kind
+/// of attack: `blow` off a blow's, `shot` off a shot's and a launched
+/// throw's, for a game whose worn things are not yet known and lend less
+/// than they seem; see [`Marksmanship::at_distance`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AimShift {
+    /// Taken off a blow's accuracy.
+    pub blow: i32,
+    /// Taken off a shot's and a launched throw's.
+    pub shot: i32,
+}
+
 /// The facts a hit model reads, and the one call that asks it.
 ///
 /// Holds no [`Loadout`], which reads `Equipped`, so it can sit beside a
@@ -134,8 +146,9 @@ impl Marksmanship<'_, '_> {
     /// `forecast::Arms::at` states. Its shot is its gun's when it has one,
     /// as the resolver fires, and otherwise `launched`, what a launcher it
     /// wears has ready, as [`Throws::launched`](crate::throwing::Throws::launched)
-    /// answers. `shift` is as [`Marksmanship::odds`] takes it.
-    pub fn at_distance(&self, loadout: &Loadout, attacker: Entity, target: Entity, launched: Option<&ThrowAs>, shift: i32) -> Option<Odds> {
+    /// answers. `shift` is as [`Marksmanship::odds`] takes it, a blow's
+    /// for a blow and a shot's for a shot or a launched throw.
+    pub fn at_distance(&self, loadout: &Loadout, attacker: Entity, target: Entity, launched: Option<&ThrowAs>, shift: AimShift) -> Option<Odds> {
         let (from, to) = (self.positions.get(attacker).ok()?.0, self.positions.get(target).ok()?.0);
         let distance = geometry::chebyshev(from, to);
         let (melee, gun) = (loadout.melee_with(attacker), loadout.ranged_with(attacker));
@@ -143,10 +156,10 @@ impl Marksmanship<'_, '_> {
         let in_range = range.is_some_and(|r| distance <= r);
         let own = |from: Option<Entity>| from.map_or(0, |item| loadout.accuracy(item));
         match atglyph_rules::arms::choose_reach(distance <= 1, in_range, melee.is_some(), range.is_some())? {
-            atglyph_rules::arms::Reach::Melee => self.odds(attacker, target, Attempt::Blow, shift + own(melee.and_then(|(from, _)| from))),
+            atglyph_rules::arms::Reach::Melee => self.odds(attacker, target, Attempt::Blow, shift.blow + own(melee.and_then(|(from, _)| from))),
             atglyph_rules::arms::Reach::Ranged => match gun {
-                Some((from, gun)) => self.odds(attacker, target, Attempt::Shot(&gun), shift + own(from)),
-                None => self.odds(attacker, target, Attempt::Throw(launched?), shift),
+                Some((from, gun)) => self.odds(attacker, target, Attempt::Shot(&gun), shift.shot + own(from)),
+                None => self.odds(attacker, target, Attempt::Throw(launched?), shift.shot),
             },
         }
     }
@@ -285,7 +298,10 @@ mod tests {
             .world_mut()
             .run_system_once(move |marks: Marksmanship, loadout: Loadout, guns: Query<&RangedAttack>| {
                 let gun = *guns.get(shooter).expect("the shooter's own gun");
-                (marks.at_distance(&loadout, shooter, target, None, 0).map(|o| o.hits), marks.fire_odds(&loadout, shooter, target, to, &gun, 0).map(|o| o.hits))
+                (
+                    marks.at_distance(&loadout, shooter, target, None, AimShift::default()).map(|o| o.hits),
+                    marks.fire_odds(&loadout, shooter, target, to, &gun, 0).map(|o| o.hits),
+                )
             })
             .unwrap();
         assert_eq!((reach, point_blank), (Some(80), Some(80)));

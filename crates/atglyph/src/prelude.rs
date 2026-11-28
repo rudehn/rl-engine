@@ -81,7 +81,7 @@ pub use atglyph_ui::view::VitalsView;
 /// and the bump that turns a step into a blow.
 pub mod combat {
     pub use atglyph_bevy::ability::{Abilities, AbilitiesPlugin, AbilityEvent, Cooldowns, Grants, Known, Pools, Use};
-    pub use atglyph_bevy::accuracy::{Attempt, HitRules, Missed};
+    pub use atglyph_bevy::accuracy::{AimShift, Attempt, HitRules, Missed};
     pub use atglyph_bevy::ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
     pub use atglyph_bevy::bump::{Bump, BumpRules, Bumped, OnAlly, Swapped};
     pub use atglyph_bevy::combat::{

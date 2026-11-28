@@ -333,8 +333,8 @@ impl Duelists<'_, '_> {
         let their_arms = self.arms(them, &their_blows, &their_shots, their_launch.as_ref());
         // Each side's chance of landing what it would attack with from here,
         // so the forecast counts the misses the roll will make.
-        let my_odds = self.marks.at_distance(&self.loadout, me, them, my_launch.as_ref(), -my_seems.accuracy);
-        let their_odds = self.marks.at_distance(&self.loadout, them, me, their_launch.as_ref(), -their_seems.accuracy);
+        let my_odds = self.marks.at_distance(&self.loadout, me, them, my_launch.as_ref(), my_seems.aim_shift());
+        let their_odds = self.marks.at_distance(&self.loadout, them, me, their_launch.as_ref(), their_seems.aim_shift());
         // Each side as it would fight once in reach, so a monster across the
         // room still says what it would take rather than "never"; only a side
         // with no attack at all reads never. The chance to hit stays what it

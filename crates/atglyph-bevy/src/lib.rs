@@ -108,7 +108,7 @@ pub mod world;
 pub use ability::{
     Abilities, AbilitiesPlugin, AbilityEvent, Aimed, Bystanders, Cooldowns, Grants, Known, Landed, Pools, Reflected, Reflects, UsableAbilities, Use,
 };
-pub use accuracy::{Attempt, HitRules, Marksmanship, Missed};
+pub use accuracy::{AimShift, Attempt, HitRules, Marksmanship, Missed};
 pub use ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
 pub use app::EngineApp;
 pub use atglyph_grid::LightBand;
@@ -196,7 +196,7 @@ pub use world::{PlaceMap, PlaceSave, WindowView, WorldMap, WorldMapSave};
 /// that collided with a game's own `Shove` action.
 pub mod prelude {
     pub use crate::ability::{Abilities, AbilitiesPlugin, AbilityEvent, Cooldowns, Grants, Known, Pools, Reflected, Reflects, Use};
-    pub use crate::accuracy::{Attempt, HitRules, Marksmanship, Missed};
+    pub use crate::accuracy::{AimShift, Attempt, HitRules, Marksmanship, Missed};
     pub use crate::ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
     pub use crate::app::EngineApp;
     pub use crate::bump::{Bump, BumpRules, Bumped, OnAlly, Swapped};
