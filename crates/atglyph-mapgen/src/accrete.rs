@@ -889,7 +889,8 @@ pub enum GrowthBudget {
     /// fit; an attempt where nothing fits is spent and the piece thrown
     /// away. Nothing is taken back for leading nowhere and no share is
     /// asked for, so a place fails only for an owed piece not laid. A first
-    /// piece is drawn up to `attempts` times. Brogue's recipe is 35 and 35.
+    /// piece is drawn up to `attempts` times. Brogue's recipe is 35 attempts
+    /// and at most 36 pieces, the first included.
     Attempts {
         /// How many pieces are drawn, whether or not each is laid.
         attempts: u32,
