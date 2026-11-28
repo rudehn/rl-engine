@@ -344,12 +344,6 @@ impl Shape for Circle {
     }
 }
 
-/// The box a [`Chunky`] piece is drawn in, its first circle at the middle:
-/// Brogue's map, 79 by 29, whose edge its chunks stop at. So a piece is
-/// never larger than the map the rule was made for, and a long run of
-/// chunks one way is cut off there as Brogue's is.
-pub const CHUNK_BOX: (i32, i32) = (79, 29);
-
 /// How many cells, in all, a [`Chunky`] draw tries for a chunk's centre
 /// before it settles for the chunks it has. Brogue tries until it has them
 /// all; a centre lands on the shape one try in a few, so sensible numbers
@@ -364,12 +358,14 @@ pub const CHUNK_TRIES: u32 = 1000;
 /// bounds that start [`spread`](Self::spread) round the middle and grow
 /// to take in `spread` round each new centre, so the room wanders out a
 /// chunk at a time rather than filling a box; the bounds stop a cell
-/// inside [`CHUNK_BOX`], and a circle is cut off at its edge.
+/// inside [`within`](Self::within), the first circle at its middle, and a
+/// circle is cut off at its edge.
 ///
 /// Rock it encloses offers no site, as a [`Cave`](crate::cave::Cave)'s
 /// does not.
 ///
-/// From Brogue's chunky room: chunks (2, 8), radius 2, spread 3.
+/// From Brogue's chunky room: chunks (2, 8), radius 2, spread 3, within
+/// its map, 79 by 29.
 #[derive(Debug, Clone)]
 pub struct Chunky {
     /// The shape's name.
@@ -380,6 +376,10 @@ pub struct Chunky {
     pub radius: i32,
     /// How far round each centre the bounds for the next one reach.
     pub spread: i32,
+    /// The box, in cells, that the chunks' centres stay a cell inside and
+    /// the circles are cut off at: the place's size, so a chunky piece is
+    /// never larger than the map it is laid on. At least three each way.
+    pub within: (i32, i32),
     /// How it is joined.
     pub join: Join,
 }
@@ -392,7 +392,7 @@ impl Shape for Chunky {
         self.join
     }
     fn draw(&self, rng: &mut dyn RngCore) -> Piece {
-        let (w, h) = CHUNK_BOX;
+        let (w, h) = self.within;
         let mut body = BitGrid::new(w, h);
         let chunks = rng.random_range(self.chunks.0..=self.chunks.1);
         let centre = Point::new(w / 2, h / 2);
@@ -1465,7 +1465,7 @@ pub(crate) mod tests {
         Circle { name: "circle".into(), radius: (2, 4), large_pct: 5, large: (4, 10), pillar_over: 6, pillar_pct: 50, join: Join::Door }
     }
     fn brogue_chunky() -> Chunky {
-        Chunky { name: "chunky".into(), chunks: (2, 8), radius: 2, spread: 3, join: Join::Door }
+        Chunky { name: "chunky".into(), chunks: (2, 8), radius: 2, spread: 3, within: (79, 29), join: Join::Door }
     }
     fn brogue_cave() -> Blob {
         let rule = BlobRule { seeded_pct: 55, rounds: 5, born: 6, survives: 4 };
@@ -1537,7 +1537,10 @@ pub(crate) mod tests {
             let k = chunky.draw(&mut rng);
             let b = bounds_of(&k.cells);
             assert!(b.width >= 5 && b.height >= 5, "seed {s}: a chunky room of {b:?}, under its first circle");
-            assert!(b.width <= CHUNK_BOX.0 && b.height <= CHUNK_BOX.1, "seed {s}: a chunky room of {b:?}, past its box");
+            assert!(b.width <= 79 && b.height <= 29, "seed {s}: a chunky room of {b:?}, past its box");
+            let small = Chunky { within: (15, 11), chunks: (8, 8), ..chunky.clone() }.draw(&mut rng);
+            let b = bounds_of(&small.cells);
+            assert!(b.width <= 15 && b.height <= 11, "seed {s}: a chunky room of {b:?}, past a 15x11 place");
 
             let v = cave.draw(&mut rng);
             let b = bounds_of(&v.cells);
