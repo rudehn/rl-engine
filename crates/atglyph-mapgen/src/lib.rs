@@ -51,7 +51,11 @@
 //! floor without ever parting it, and [`Bridges`] crosses it where
 //! walking round is long. [`Liquids`] lays water, chasms and lava as
 //! Brogue does, across rock and rooms and never parting the floor. A [`Cave`] is a shape not built of rectangles,
-//! drawn by the cellular automaton, grown and joined like any other, and
+//! drawn by the cellular automaton, grown and joined like any other;
+//! [`Circle`](accrete::Circle), [`Chunky`](accrete::Chunky) and
+//! [`Blob`](accrete::Blob) are Brogue's round room, its chunky room and
+//! its caves, the blob grown by [`grow_blob`], as `Liquids` grows its
+//! lakes; and
 //! a [`PrefabShape`](prefab::PrefabShape) is a hand-drawn piece grown as an
 //! area of its own, entered only through the entries its file draws.
 //! A [`FirstPiece`] is one laid before anything grows, at a placement, for
@@ -105,6 +109,7 @@
 
 pub mod accrete;
 pub mod basin;
+pub mod blob;
 pub mod carve;
 pub mod cave;
 pub mod chain;
@@ -128,6 +133,7 @@ pub mod winding;
 
 pub use accrete::{Accrete, Area, Barrier, District, FirstPiece, Join, LaidBarrier, Landmark, Opening, Piece, Reserve, Reserved, Shape, Side, Sides};
 pub use basin::{Basin, Spit};
+pub use blob::{BlobRule, grow_blob};
 pub use carve::{Aggregate, DrunkardsWalk, Origin};
 pub use cave::Cave;
 pub use chain::{BuildError, Chain, Pass, Phase};

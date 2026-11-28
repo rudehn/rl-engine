@@ -24,9 +24,10 @@ use std::collections::VecDeque;
 use atglyph_core::{Grid, Grid2D, Point, Steps, geometry};
 use atglyph_grid::region::label_regions;
 use atglyph_grid::{BitGrid, TileId};
-use rand::Rng;
+use rand::{Rng, RngCore};
 
 use crate::accrete::Area;
+use crate::blob::{BlobRule, grow_blob_within};
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::lakes::{Lake, kept_dry, passable_cells, take_out_of_areas, ways};
@@ -35,14 +36,9 @@ use crate::lakes::{Lake, kept_dry, passable_cells, take_out_of_areas, ways};
 const PLACEMENTS: u32 = 20;
 /// How many blobs are drawn for a canvas before it is given up.
 const DRAWS: u32 = 8;
-/// The share of a canvas seeded before the automaton runs.
-const SEEDED_PCT: u32 = 55;
-/// How many rounds the automaton runs.
-const ROUNDS: u32 = 5;
-/// How many of its eight neighbours bring an empty cell to life.
-const BORN: u8 = 5;
-/// How many of its eight neighbours keep a live cell alive.
-const SURVIVES: u8 = 4;
+/// How a canvas grows its blob: Brogue's lakes, 55 in a hundred seeded,
+/// five rounds, born at five neighbours and surviving at four.
+const RULE: BlobRule = BlobRule { seeded_pct: 55, rounds: 5, born: 5, survives: 4 };
 /// The fewest cells a blob is across, either way.
 const SMALLEST: i32 = 4;
 /// How near two blobs lie, in cells, to be one body.
@@ -80,45 +76,9 @@ pub struct Liquids {
 }
 
 /// One blob of a canvas, its cells from its own corner, or `None` if the
-/// automaton leaves nothing wide and tall enough.
-fn blob(rng: &mut impl Rng, w: i32, h: i32) -> Option<Vec<Point>> {
-    if w < SMALLEST || h < SMALLEST {
-        return None;
-    }
-    (0..DRAWS).find_map(|_| {
-        let mut live = BitGrid::new(w, h);
-        for i in 0..(w * h) as usize {
-            live.set_idx(i, rng.random_range(0..100) < SEEDED_PCT);
-        }
-        for _ in 0..ROUNDS {
-            let was = live.clone();
-            for y in 0..h {
-                for x in 0..w {
-                    let p = Point::new(x, y);
-                    let around = geometry::square(p, 1).filter(|q| *q != p && was.contains(*q)).count() as u8;
-                    live.set(p, around >= if was.contains(p) { SURVIVES } else { BORN });
-                }
-            }
-        }
-        largest(&live).filter(|cells| {
-            let (x0, x1) = (cells.iter().map(|p| p.x).min().unwrap_or(0), cells.iter().map(|p| p.x).max().unwrap_or(0));
-            let (y0, y1) = (cells.iter().map(|p| p.y).min().unwrap_or(0), cells.iter().map(|p| p.y).max().unwrap_or(0));
-            x1 - x0 + 1 >= SMALLEST && y1 - y0 + 1 >= SMALLEST
-        })
-    })
-}
-
-/// The cells of the largest region of `live`, moved to its own corner.
-fn largest(live: &BitGrid) -> Option<Vec<Point>> {
-    let regions = label_regions(live, |i| live.get_idx(i), Steps::Four);
-    let mut sizes = vec![0usize; regions.count() + 1];
-    for i in live.iter_indices() {
-        sizes[regions.label_idx(i).expect("a live cell has a region") as usize] += 1;
-    }
-    let top = (1..sizes.len()).max_by_key(|l| (sizes[*l], Reverse(*l)))? as u32;
-    let cells: Vec<Point> = live.iter().filter(|p| regions.label(*p) == Some(top)).collect();
-    let (x0, y0) = (cells.iter().map(|p| p.x).min()?, cells.iter().map(|p| p.y).min()?);
-    Some(cells.into_iter().map(|p| p.offset(-x0, -y0)).collect())
+/// automaton leaves nothing wide and tall enough in [`DRAWS`] tries.
+fn blob(rng: &mut dyn RngCore, w: i32, h: i32) -> Option<Vec<Point>> {
+    grow_blob_within(rng, (w, h), (SMALLEST, SMALLEST), RULE, DRAWS)
 }
 
 /// What a blob is tried against.

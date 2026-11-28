@@ -88,7 +88,7 @@ impl Cave {
 
 /// The piece whose body is `cells`, inside a box of `w` by `h`, with only
 /// the sites the rock round the box can reach without crossing the body.
-fn facing_out(cells: Vec<Point>, w: i32, h: i32) -> Piece {
+pub(crate) fn facing_out(cells: Vec<Point>, w: i32, h: i32) -> Piece {
     let mut piece = Piece::from_cells(cells);
     // The box with a ring of rock round it, so every site is on it and the
     // ring joins everything outside the rim into one region.

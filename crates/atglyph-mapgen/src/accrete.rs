@@ -21,6 +21,8 @@ use atglyph_grid::{BitGrid, Terrain, TileId};
 use rand::seq::SliceRandom;
 use rand::{Rng, RngCore};
 
+use crate::blob::{BlobRule, grow_blob};
+use crate::cave::facing_out;
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::Room;
@@ -276,6 +278,202 @@ impl Shape for Passage {
             }
         }
         Piece::from_cells(cells)
+    }
+}
+
+/// Every cell of the circle of `radius` round `centre`: those whose squared
+/// distance from it is under `radius * radius + radius`, which rounds the
+/// circle out to its whole cells, so radius 2 is a 5x5 square less its
+/// corners, rather than leaving a lone cell at each pole.
+fn disc(centre: Point, radius: i32) -> impl Iterator<Item = Point> {
+    let side = 2 * radius + 1;
+    GridRect::new(centre.x - radius, centre.y - radius, side, side).cells().filter(move |p| euclidean_sq(*p, centre) < radius * radius + radius)
+}
+
+/// A round room, which may be a ring round a pillar of rock.
+///
+/// Its radius is drawn from [`radius`](Self::radius), or at
+/// [`large_pct`](Self::large_pct) from [`large`](Self::large), so the
+/// rare circle is far larger than the usual. One past
+/// [`pillar_over`](Self::pillar_over) is, at
+/// [`pillar_pct`](Self::pillar_pct), cut back to rock in its middle, a
+/// circle of radius three to three less than its own, leaving a ring at
+/// least three cells wide; a radius under six has no room for one. The
+/// pillar offers no site, as a [`Cave`](crate::cave::Cave)'s enclosed rock
+/// does not, since a piece joined there would stand inside the ring.
+///
+/// From Brogue's circular room: radius (2, 4), large (4, 10) at 5,
+/// a pillar past 6 at 50.
+#[derive(Debug, Clone)]
+pub struct Circle {
+    /// The shape's name.
+    pub name: String,
+    /// The radius, smallest and largest, of the usual circle; at least one.
+    pub radius: (i32, i32),
+    /// The chance in a hundred that the radius is drawn from
+    /// [`large`](Self::large) instead.
+    pub large_pct: u32,
+    /// The radius, smallest and largest, of the rare large circle.
+    pub large: (i32, i32),
+    /// The radius a circle must be past to be cut to a ring.
+    pub pillar_over: i32,
+    /// The chance in a hundred that a circle past
+    /// [`pillar_over`](Self::pillar_over) is cut to a ring.
+    pub pillar_pct: u32,
+    /// How it is joined.
+    pub join: Join,
+}
+
+impl Shape for Circle {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn join(&self) -> Join {
+        self.join
+    }
+    fn draw(&self, rng: &mut dyn RngCore) -> Piece {
+        let range = if rng.random_range(0..100) < self.large_pct { self.large } else { self.radius };
+        let r = rng.random_range(range.0..=range.1);
+        let centre = Point::new(r, r);
+        let mut cells: Vec<Point> = disc(centre, r).collect();
+        if r > self.pillar_over && r >= 6 && rng.random_range(0..100) < self.pillar_pct {
+            let pillar = rng.random_range(3..=r - 3);
+            cells.retain(|p| euclidean_sq(*p, centre) >= pillar * pillar + pillar);
+        }
+        facing_out(cells, 2 * r + 1, 2 * r + 1)
+    }
+}
+
+/// The box a [`Chunky`] piece is drawn in, its first circle at the middle:
+/// Brogue's map, 79 by 29, whose edge its chunks stop at. So a piece is
+/// never larger than the map the rule was made for, and a long run of
+/// chunks one way is cut off there as Brogue's is.
+pub const CHUNK_BOX: (i32, i32) = (79, 29);
+
+/// How many cells, in all, a [`Chunky`] draw tries for a chunk's centre
+/// before it settles for the chunks it has. Brogue tries until it has them
+/// all; a centre lands on the shape one try in a few, so sensible numbers
+/// never reach this, and it is there for numbers that are not.
+pub const CHUNK_TRIES: u32 = 1000;
+
+/// A room of overlapping small circles, a lumpy round blot.
+///
+/// One circle of [`radius`](Self::radius) at the middle, then
+/// [`chunks`](Self::chunks) more, each centred on a cell already in the
+/// shape, so the room is always one piece. Each centre is drawn from
+/// bounds that start [`spread`](Self::spread) round the middle and grow
+/// to take in `spread` round each new centre, so the room wanders out a
+/// chunk at a time rather than filling a box; the bounds stop a cell
+/// inside [`CHUNK_BOX`], and a circle is cut off at its edge.
+///
+/// Rock it encloses offers no site, as a [`Cave`](crate::cave::Cave)'s
+/// does not.
+///
+/// From Brogue's chunky room: chunks (2, 8), radius 2, spread 3.
+#[derive(Debug, Clone)]
+pub struct Chunky {
+    /// The shape's name.
+    pub name: String,
+    /// How many circles follow the first, fewest and most.
+    pub chunks: (u32, u32),
+    /// Every circle's radius; at least one.
+    pub radius: i32,
+    /// How far round each centre the bounds for the next one reach.
+    pub spread: i32,
+    /// How it is joined.
+    pub join: Join,
+}
+
+impl Shape for Chunky {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn join(&self) -> Join {
+        self.join
+    }
+    fn draw(&self, rng: &mut dyn RngCore) -> Piece {
+        let (w, h) = CHUNK_BOX;
+        let mut body = BitGrid::new(w, h);
+        let chunks = rng.random_range(self.chunks.0..=self.chunks.1);
+        let centre = Point::new(w / 2, h / 2);
+        let lay = |body: &mut BitGrid, c: Point| {
+            for p in disc(c, self.radius) {
+                body.insert(p);
+            }
+        };
+        lay(&mut body, centre);
+        let grow = |(x0, x1, y0, y1): (i32, i32, i32, i32), c: Point| {
+            (
+                (c.x - self.spread).min(x0).max(1),
+                (c.x + self.spread).max(x1).min(w - 2),
+                (c.y - self.spread).min(y0).max(1),
+                (c.y + self.spread).max(y1).min(h - 2),
+            )
+        };
+        let mut bounds = grow((centre.x, centre.x, centre.y, centre.y), centre);
+        let mut laid = 0;
+        for _ in 0..CHUNK_TRIES {
+            if laid == chunks {
+                break;
+            }
+            let (x0, x1, y0, y1) = bounds;
+            let c = Point::new(rng.random_range(x0..=x1), rng.random_range(y0..=y1));
+            if body.contains(c) {
+                lay(&mut body, c);
+                laid += 1;
+                bounds = grow(bounds, c);
+            }
+        }
+        let cells: Vec<Point> = body.iter().collect();
+        let b = bounds_of(&cells);
+        facing_out(cells.into_iter().map(|p| p - b.origin()).collect(), b.width, b.height)
+    }
+}
+
+/// A room grown as a blob: [`grow_blob`] in a box
+/// [`w`](Self::w)`.1` by [`h`](Self::h)`.1`, kept once it is at least
+/// `w.0` by `h.0`.
+///
+/// When the rule never grows one that large it gives up, and the piece is
+/// a `w.0` by `h.0` rectangle instead, so a draw always hands back a body
+/// and numbers that can never make a blob show as rectangles rather than
+/// as a stall. Rock it encloses offers no site, as a
+/// [`Cave`](crate::cave::Cave)'s does not.
+///
+/// Brogue's caves are blobs at 55 seeded, five rounds, born at six and
+/// surviving at four: its compact cave w (3, 12) and h (4, 8), its long
+/// ones (3, 12) by (15, 27) and (20, 27) by (4, 8), and its great cavern
+/// (50, 77) by (20, 27).
+#[derive(Debug, Clone)]
+pub struct Blob {
+    /// The shape's name.
+    pub name: String,
+    /// The width, smallest and largest: the box is the largest, and a blob
+    /// narrower than the smallest is grown again.
+    pub w: (i32, i32),
+    /// The height, smallest and largest, as the width.
+    pub h: (i32, i32),
+    /// How the automaton runs.
+    pub rule: BlobRule,
+    /// How it is joined.
+    pub join: Join,
+}
+
+impl Shape for Blob {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn join(&self) -> Join {
+        self.join
+    }
+    fn draw(&self, rng: &mut dyn RngCore) -> Piece {
+        match grow_blob(rng, (self.w.1, self.h.1), (self.w.0, self.h.0), self.rule) {
+            Some(cells) => {
+                let b = bounds_of(&cells);
+                facing_out(cells, b.width, b.height)
+            }
+            None => Piece::from_cells(GridRect::new(0, 0, self.w.0.max(1), self.h.0.max(1)).cells().collect()),
+        }
     }
 }
 
@@ -1255,6 +1453,108 @@ pub(crate) mod tests {
         let piece = Piece::from_cells(cells);
         let inner = largest_rect(&piece.cells, bounds_of(&piece.cells));
         assert_eq!(inner.area(), 21);
+    }
+
+    /// A circle of exactly `r`, never a ring.
+    fn circle_of(r: i32) -> Circle {
+        Circle { name: "o".into(), radius: (r, r), large_pct: 0, large: (r, r), pillar_over: r, pillar_pct: 0, join: Join::Door }
+    }
+
+    /// Brogue's rows for the three new shapes, its compact cave the blob.
+    fn brogue_circle() -> Circle {
+        Circle { name: "circle".into(), radius: (2, 4), large_pct: 5, large: (4, 10), pillar_over: 6, pillar_pct: 50, join: Join::Door }
+    }
+    fn brogue_chunky() -> Chunky {
+        Chunky { name: "chunky".into(), chunks: (2, 8), radius: 2, spread: 3, join: Join::Door }
+    }
+    fn brogue_cave() -> Blob {
+        let rule = BlobRule { seeded_pct: 55, rounds: 5, born: 6, survives: 4 };
+        Blob { name: "cave".into(), w: (3, 12), h: (4, 8), rule, join: Join::Door }
+    }
+
+    /// Whether `cells` are one region joined orthogonally.
+    fn one_region(cells: &[Point]) -> bool {
+        let b = bounds_of(cells);
+        let mut body = Grid::filled(b.width, b.height, false);
+        for c in cells {
+            body.set(*c - b.origin(), true);
+        }
+        let mut seen = BitGrid::new(b.width, b.height);
+        flood(&body, cells[0] - b.origin(), |i| body.cells()[i], Steps::Four, &mut seen) == cells.len()
+    }
+
+    #[test]
+    fn a_circle_s_cells_are_those_with_dx2_plus_dy2_under_r2_plus_r() {
+        let two = circle_of(2).draw(&mut stream(0));
+        let mut square: Vec<Point> = GridRect::new(0, 0, 5, 5).cells().collect();
+        square.retain(|p| ![(0, 0), (4, 0), (0, 4), (4, 4)].contains(&(p.x, p.y)));
+        assert_eq!(two.cells, square, "radius 2 is a 5x5 less its corners");
+        assert_eq!(two.cells.len(), 21);
+        for r in 1..=10 {
+            let piece = circle_of(r).draw(&mut stream(0));
+            let within: Vec<Point> = GridRect::new(0, 0, 2 * r + 1, 2 * r + 1).cells().filter(|p| (p.x - r).pow(2) + (p.y - r).pow(2) < r * r + r).collect();
+            assert_eq!(piece.cells, within, "radius {r}");
+        }
+    }
+
+    #[test]
+    fn a_circle_cut_to_a_ring_offers_no_site_on_its_pillar() {
+        let ring = Circle { name: "ring".into(), radius: (7, 10), large_pct: 0, large: (7, 10), pillar_over: 6, pillar_pct: 100, join: Join::Door };
+        for s in 0..50 {
+            let piece = ring.draw(&mut stream(s));
+            let b = bounds_of(&piece.cells);
+            let r = b.width / 2;
+            let centre = Point::new(r, r);
+            assert!(!piece.cells.contains(&centre), "seed {s}: the middle is rock");
+            let full = GridRect::new(0, 0, 2 * r + 1, 2 * r + 1).cells().filter(|p| (p.x - r).pow(2) + (p.y - r).pow(2) < r * r + r).count();
+            let pillar = |p: Point| (p.x - r).pow(2) + (p.y - r).pow(2) < r * r + r && !piece.cells.contains(&p);
+            assert!(piece.cells.len() < full, "seed {s}: the pillar is cut out of the circle");
+            assert!(!piece.sites.is_empty(), "seed {s}: the ring still offers sites outside");
+            assert!(piece.sites.iter().all(|(p, _)| !pillar(*p)), "seed {s}: a site on the pillar");
+            assert!(one_region(&piece.cells), "seed {s}: the ring is whole");
+        }
+    }
+
+    #[test]
+    fn a_chunky_room_is_one_four_connected_piece_of_at_least_its_first_circle() {
+        par_seeds(seeds(0..200), |s| {
+            let piece = brogue_chunky().draw(&mut stream(s));
+            assert!(piece.cells.len() >= 21, "seed {s}: {} cells, fewer than its first circle", piece.cells.len());
+            assert!(one_region(&piece.cells), "seed {s}: the chunks are not one piece");
+            assert!(!piece.sites.is_empty(), "seed {s}: it offers somewhere to join");
+        });
+    }
+
+    #[test]
+    fn every_new_shape_draws_within_its_ranges_over_a_span_of_seeds() {
+        let (circle, chunky, cave) = (brogue_circle(), brogue_chunky(), brogue_cave());
+        for s in 0..200 {
+            let mut rng = stream(s);
+            let c = circle.draw(&mut rng);
+            let b = bounds_of(&c.cells);
+            assert!(b.width == b.height && (5..=21).contains(&b.width), "seed {s}: a circle of {b:?}");
+
+            let k = chunky.draw(&mut rng);
+            let b = bounds_of(&k.cells);
+            assert!(b.width >= 5 && b.height >= 5, "seed {s}: a chunky room of {b:?}, under its first circle");
+            assert!(b.width <= CHUNK_BOX.0 && b.height <= CHUNK_BOX.1, "seed {s}: a chunky room of {b:?}, past its box");
+
+            let v = cave.draw(&mut rng);
+            let b = bounds_of(&v.cells);
+            assert!((3..=12).contains(&b.width) && (4..=8).contains(&b.height), "seed {s}: a cave of {b:?}");
+
+            for piece in [&c, &k, &v] {
+                assert!(piece.cells.iter().all(|c| c.x >= 0 && c.y >= 0), "seed {s}: a piece's cells are never negative");
+                assert!(!piece.sites.is_empty(), "seed {s}: every piece offers a site");
+            }
+        }
+    }
+
+    #[test]
+    fn a_blob_that_never_reaches_its_smallest_draws_its_smallest_rectangle() {
+        let barren = Blob { name: "b".into(), w: (4, 9), h: (3, 6), rule: BlobRule { seeded_pct: 0, rounds: 1, born: 9, survives: 9 }, join: Join::Door };
+        let piece = barren.draw(&mut stream(3));
+        assert_eq!(piece.cells, GridRect::new(0, 0, 4, 3).cells().collect::<Vec<_>>());
     }
 
     use crate::chain::Chain;
