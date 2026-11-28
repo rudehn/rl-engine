@@ -76,7 +76,7 @@ fn drawing_spread(crowd: usize, lit: bool, panels: Panels, spread: bool) -> (App
                 LogPanel::new(GridRect::new(0, 35, 76, 5)),
             ));
             app.add_plugins((
-                atglyph_ui::panel::InventoryPanel::new(GridRect::new(20, 5, 60, 30)),
+                atglyph_ui::panel::InventoryPanel::new(GridRect::new(50, 5, 30, 30), GridRect::new(20, 5, 30, 30)),
                 atglyph_ui::panel::SheetPanel::new(GridRect::new(20, 5, 60, 30)),
                 atglyph_ui::panel::AbilityPanel::new(GridRect::new(20, 5, 60, 30)),
                 atglyph_ui::panel::InspectPanel::new(GridRect::new(20, 5, 60, 30)),

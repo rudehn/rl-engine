@@ -222,7 +222,7 @@ mod tests {
 
     fn staged() -> Stage {
         let rect = GridRect::new(0, 0, 40, 12);
-        let mut stage = Stage::new_with((GameMenuPanel::new(rect), SettingsPanel::new(rect), crate::InventoryPanel::new(rect)), |app| {
+        let mut stage = Stage::new_with((GameMenuPanel::new(rect), SettingsPanel::new(rect), crate::InventoryPanel::new(rect, rect)), |app| {
             app.add_setting(Setting::new("glow", "Display", "Glow", ["Off", "On"]).key(KeyCode::F11));
             app.add_setting(Setting::new("pace", "Play", "Pace", ["Slow", "Even", "Fast"]).default_choice(1));
         })

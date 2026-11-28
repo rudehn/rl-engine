@@ -36,13 +36,18 @@
 //! Nothing else is used from here; an item a game answers itself from
 //! [`ItemEvent::Used`] is used by the game's own key, since the bag cannot
 //! know it does anything and a use that did nothing would spend a turn.
-//! The footer offers only the keys that do something: on the list, the
-//! letters and the key that opens; on an opened row, wear or take off,
-//! drop, use, throw, and back, and for a worn thing that will not come off,
-//! none that would take it off.
+//! It is drawn as two framed boxes, each only as tall as it needs within
+//! the rectangle the game gives it: the list, and beside it the detail box
+//! for the row highlighted. The list's foot offers its letters and the key
+//! that opens, or nothing while navigating. The detail box names the
+//! thing, describes it, and offers its actions as buttons along its last
+//! row, `[e] wear`, only those that do something: wear or take off, use,
+//! throw and drop, and for a worn thing that will not come off, none that
+//! would take it off. On the list the buttons are muted, the letters being
+//! the rows'; while navigating they are live, and the detail box's foot
+//! offers the key that goes back.
 //!
-//! Under the rows, the row picked out is described from its own
-//! components: the blow it is swung with, the shot it fires, what it adds
+//! The row highlighted is described from its own components: the blow it is swung with, the shot it fires, what it adds
 //! to armor or a stat, what it resists, how far it flies, where it is worn
 //! or could be and what else it takes, whether it will come off, what it
 //! does at each of its moments and how a use is aimed, how many charges
@@ -125,8 +130,12 @@ impl Default for InventoryKeys {
 /// Where the bag is drawn, and what it is called.
 #[derive(Resource, Debug, Clone)]
 pub(crate) struct InventoryLayout {
-    /// The terminal cells it occupies.
-    pub rect: GridRect,
+    /// The most the list's box may take, from its top left corner: it is
+    /// drawn only as tall as its rows need.
+    pub list: GridRect,
+    /// The most the detail box, for the row highlighted, may take, from its
+    /// top left corner: it is drawn only as tall as what it says needs.
+    pub detail: GridRect,
     /// Drawn in the top border. The engine has no word for a sea chest.
     pub title: String,
     /// What the bag is called where the engine names it, on the controls
@@ -272,18 +281,22 @@ pub(crate) fn stepped(at: usize, by: i32, rows: usize) -> usize {
     (at as i64 + by as i64).rem_euclid(rows as i64) as usize
 }
 
-/// Draws [`InventoryView`] as a list with the row picked out described
-/// under it, and runs the screen.
+/// Draws [`InventoryView`] as two framed boxes, the list and the detail of
+/// the row highlighted, its actions as buttons, and runs the screen.
 ///
 /// Adds [`InventoryViewPlugin`] if the game has not, and declares the
 /// `inventory` modal.
 pub struct InventoryPanel(InventoryLayout);
 
 impl InventoryPanel {
-    /// The bag in `rect`.
-    pub fn new(rect: GridRect) -> Self {
+    /// The bag's list in `list` and the detail of the row highlighted in
+    /// `detail`, each the most its box may take from its top left corner,
+    /// since each is drawn only as tall as it needs. A game sets them side
+    /// by side, as `RailScreen::pack` does.
+    pub fn new(list: GridRect, detail: GridRect) -> Self {
         Self(InventoryLayout {
-            rect,
+            list,
+            detail,
             title: "Inventory".into(),
             what: "inventory".into(),
             empty: "Nothing.".into(),
@@ -552,7 +565,7 @@ pub(crate) fn inventory_keys(
         }
     } else if binds.drop.just_pressed(input) && !row.stuck && row.count > 1 {
         // A stack asks how many, over the bag, which a drop closes.
-        let rect = intents.layout.rect;
+        let rect = intents.layout.list;
         intents.counting.ask(crate::panel::ground::CountFor::Drop, item, &row.label, row.count, modal, rect);
         let prompt = modals.get(crate::panel::ground::COUNT_MODAL).expect("the pack adds the count prompt");
         modals.open(prompt);
@@ -652,39 +665,68 @@ fn letters(rows: usize) -> Option<String> {
     }
 }
 
-/// What the footer offers: on the list, the letters there are and the key
-/// that opens the row under the cursor; on an opened row, the keys that do
-/// something to it and the one that goes back.
-///
-/// Only what applies, so the footer never offers to wear a pebble, or to
-/// take off, drop or throw a worn thing that will not come off. Short
-/// enough for a narrow frame: the direction keys walk the rows on every
-/// screen and need no saying here.
-fn hints(view: &InventoryView, menu: &InventoryMenu, binds: &InventoryKeys, words: PackWords, confirm: String, close: String) -> String {
-    let mut keys = Vec::new();
-    if let Some(row) = view.row(menu.selected).filter(|_| menu.opened) {
-        if row.worn() && !row.stuck {
-            keys.push(format!("{} {}", binds.wear.label(), words.take_off));
-        } else if !row.worn() && row.wearable() {
-            keys.push(format!("{} {}", binds.wear.label(), words.wear));
-        }
-        if !row.stuck {
-            keys.push(format!("{} drop", binds.drop.label()));
-        }
-        if row.usable() {
-            keys.push(format!("{confirm} {}", row.use_word));
-        }
-        if row.throw_range.is_some() && !row.stuck {
-            keys.push(format!("{} throw", binds.throw.label()));
-        }
-        keys.push(format!("{close} back"));
-        return keys.join(" \u{2022} ");
+/// What the list's bottom border offers: on the list, the letters there
+/// are and the key that opens the row under the cursor, then the close key;
+/// while navigating, nothing, since the detail box says what its keys do.
+/// Short enough for a narrow frame: the direction keys walk the rows on
+/// every screen and need no saying here.
+fn list_hints(rows: usize, menu: &InventoryMenu, confirm: &str, close: &str) -> String {
+    if menu.opened {
+        return String::new();
     }
-    if let Some(letters) = letters(view.rows.len()) {
+    let mut keys = Vec::new();
+    if let Some(letters) = letters(rows) {
         keys.push(format!("{letters} {confirm} open"));
     }
     keys.push(format!("{close} close"));
     keys.join(" \u{2022} ")
+}
+
+/// The buttons the detail box offers for `row`: each key and what it does,
+/// in the order wear or take off, use, throw, drop.
+///
+/// Only what applies, so the box never offers to wear a pebble, or to take
+/// off, drop or throw a worn thing that will not come off. The words are
+/// the game's, [`PackWords`] and the thing's own use word.
+fn buttons(row: &ItemRow, binds: &InventoryKeys, words: PackWords) -> Vec<(String, String)> {
+    let mut keys = Vec::new();
+    if row.worn() && !row.stuck {
+        keys.push((binds.wear.label(), words.take_off.to_string()));
+    } else if !row.worn() && row.wearable() {
+        keys.push((binds.wear.label(), words.wear.to_string()));
+    }
+    if row.usable() {
+        keys.push((binds.use_it.label(), row.use_word.to_string()));
+    }
+    if row.throw_range.is_some() && !row.stuck {
+        keys.push((binds.throw.label(), "throw".to_string()));
+    }
+    if !row.stuck {
+        keys.push((binds.drop.label(), "drop".to_string()));
+    }
+    keys
+}
+
+/// Draws `buttons` along row `y` from `x`, no further than `right`, one
+/// cell between them: each `[key] word`, the key in the title tone, or all
+/// of it muted when `live` is false, as on the list, where the letters are
+/// the rows'. A button that would not fit is left off whole.
+fn draw_buttons(terminal: &mut Terminal, (x, y, right): (i32, i32, i32), buttons: &[(String, String)], live: bool, palette: &Palette) {
+    let mut at = x;
+    for (key, word) in buttons {
+        let width = (key.chars().count() + word.chars().count() + 3) as i32;
+        if at + width > right {
+            return;
+        }
+        let tone = |t: ToneId| palette.get(if live { t } else { Tones::MUTED });
+        let bg = palette.get(if live { Tones::SELECT } else { Tones::SURFACE });
+        terminal.print_on(at, y, "[", tone(Tones::MUTED), bg);
+        terminal.print_on(at + 1, y, key, tone(Tones::TITLE), bg);
+        let after = at + 1 + key.chars().count() as i32;
+        terminal.print_on(after, y, "] ", tone(Tones::MUTED), bg);
+        terminal.print_on(after + 2, y, word, tone(Tones::TEXT), bg);
+        at += width + 1;
+    }
 }
 
 /// A strike in words: `1d6 cutlass`, or `1d8 pistol to 6` with a reach,
@@ -1128,51 +1170,57 @@ pub(crate) struct BagScreen<'w> {
     words: Option<Res<'w, PackWords>>,
 }
 
-/// Paints the bag while its modal is open: the rows, a rule, and the row
-/// picked out described under it. Choosing what a use is made on, it is
-/// titled with the use's prompt and lists only what it may be made on.
-/// Rows past the list's room are counted on the frame above it and the
-/// rule below, since a bag cut short without a word reads as a short bag.
+/// Paints the bag while its modal is open: the list in its box, and the
+/// row highlighted in the detail box, named, described, and its actions
+/// offered as buttons. Each box is drawn only as tall as it needs, within
+/// its rectangle. Choosing what a use is made on, the list is titled with
+/// the use's prompt and lists only what it may be made on, and the detail
+/// box offers the one button that chooses. Rows past the list's room are
+/// counted on its frame, above and below, since a bag cut short without a
+/// word reads as a short bag.
 pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<InventoryMenu>, screen: BagScreen, mut top: Local<usize>) {
     let BagScreen { layout, view, binds, keys, modals, palette, words } = &screen;
     let words = words.as_deref().copied().unwrap_or_default();
     if !modals.is_open(inventory_modal(modals)) {
         return;
     }
-    let rect = layout.rect;
-    if rect.width < 12 || rect.height < 6 {
+    let list = layout.list;
+    if list.width < 12 || list.height < 3 {
         return;
     }
     let bindings = keys.bindings();
     let (confirm, close) = (key_name(bindings.cursor.confirm), key_name(bindings.cursor.close));
     // The cursor survives the rebuild, clamped to the rows there are now,
-    // before the footer asks which row it is on.
-    let (title, rows, at, hints) = match choices_of(&menu, view) {
+    // before anything asks which row it is on.
+    let choosing = choices_of(&menu, view);
+    let (title, rows, at, hints) = match &choosing {
         Some((prompt, choices, selected)) => {
             let rows: Vec<&ItemRow> = choices.iter().filter_map(|on| view.rows.iter().find(|r| r.entity == *on)).collect();
-            let at = selected.min(rows.len().saturating_sub(1));
+            let at = (*selected).min(rows.len().saturating_sub(1));
             choose_at(&mut menu, at);
             let letters = letters(rows.len()).map(|l| format!("{l} ")).unwrap_or_default();
-            (prompt, rows, at, format!("{letters}{confirm} choose \u{2022} {close} {}", layout.never_mind))
+            (prompt.clone(), rows, at, format!("{letters}{confirm} choose \u{2022} {close} {}", layout.never_mind))
         }
         None => {
             menu.selected = menu.selected.min(view.rows.len().saturating_sub(1));
-            (layout.title.clone(), view.rows.iter().collect(), menu.selected, hints(view, &menu, binds, words, confirm, close))
+            let hints = list_hints(view.rows.len(), &menu, &confirm, &close);
+            (layout.title.clone(), view.rows.iter().collect(), menu.selected, hints)
         }
     };
+    let surface = palette.get(Tones::SURFACE);
+
+    // The list, as tall as its rows and no taller than its rectangle.
+    let list_rows = (rows.len().max(1) as i32).min(list.height - 2);
+    let rect = GridRect::new(list.x, list.y, list.width, list_rows + 2);
     clear(&mut terminal, rect, palette);
     frame(&mut terminal, rect, &title, &hints, palette);
-    let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, rect.height - 2);
-    let surface = palette.get(Tones::SURFACE);
+    let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, list_rows);
     let width = inner.width.max(0) as usize;
-
     if rows.is_empty() {
         terminal.print_on(inner.x, inner.y, &clip(&layout.empty, width), palette.get(Tones::MUTED), surface);
         return;
     }
-    // Half the height to the rows, the rest to the words about the one
-    // picked out, and never fewer than three rows.
-    let list_rows = ((inner.height / 2) as usize).max(3).min(rows.len());
+    let list_rows = list_rows as usize;
     // The list moves only as far as keeps the row picked out in it, so it
     // holds still under a cursor moving inside it.
     *top = (*top).min(at).max((at + 1).saturating_sub(list_rows)).min(rows.len() - list_rows);
@@ -1190,7 +1238,8 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
             (false, false) => Tones::TEXT,
         };
         let fg = palette.get(tone);
-        terminal.fill(GridRect::new(inner.x, y, inner.width, 1), Cell::new(' ', fg).on(bg));
+        // The band runs the whole inside of the box, padding and all.
+        terminal.fill(GridRect::new(rect.x + 1, y, rect.width - 2, 1), Cell::new(' ', fg).on(bg));
         // The row's letter, then the item's own glyph in its own colour,
         // then its name; a stack says how many. A row past the letters
         // keeps their room, so every name starts in one column.
@@ -1210,19 +1259,64 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
             terminal.print_on(inner.right() - tag.chars().count() as i32, y, &tag, palette.get(Tones::MUTED), bg);
         }
     }
-    let rule_y = inner.y + list_rows as i32;
-    for x in inner.x..inner.right() {
-        terminal.put(x, rule_y, '\u{2500}', palette.get(Tones::FRAME));
-    }
-    // How many rows are out of view, on the line over the list and the
-    // rule under it, so a long bag does not read as a short one. Both end
-    // a cell short of the rule's end, so they line up and the rule keeps
-    // its end, and the one above stays clear of the title.
+    // How many rows are out of view, on the frame over the list and under
+    // it: above, past the title; below, short of the hints, so neither
+    // writes over what the border already says.
     let titled = if title.is_empty() { rect.x + 1 } else { rect.x + 2 + format!(" {title} ").chars().count() as i32 };
     more(&mut terminal, rect.y, titled, inner.right() - 1, '\u{25b2}', first, palette);
-    more(&mut terminal, rule_y, inner.x, inner.right() - 1, '\u{25bc}', rows.len() - first - list_rows, palette);
+    let hinted = if hints.is_empty() {
+        inner.right() - 1
+    } else {
+        rect.right() - 2 - clip(&format!(" {hints} "), (rect.width - 2).max(0) as usize).chars().count() as i32
+    };
+    more(&mut terminal, rect.bottom() - 1, rect.x + 1, hinted, '\u{25bc}', rows.len() - first - list_rows, palette);
+
     let Some(row) = rows.get(at) else { return };
-    print_lines(&mut terminal, (inner.x, rule_y + 1, inner.bottom()), width, &describe(row, width, &layout.own), palette);
+    let live = menu.opened || choosing.is_some();
+    let buttons = match &choosing {
+        Some(_) => vec![(confirm.clone(), "choose".to_string())],
+        None => buttons(row, binds, words),
+    };
+    let border = if menu.opened && choosing.is_none() { format!("{close} back") } else { String::new() };
+    draw_detail(&mut terminal, layout, row, (&buttons, live), &border, palette);
+}
+
+/// Paints the detail box for `row` in the layout's detail rectangle, as
+/// tall as it needs: the thing's name in the title tone, what the bag says
+/// of it, and its buttons on the last row inside, a blank row before each
+/// of the last two, and `border` in its bottom border.
+fn draw_detail(
+    terminal: &mut Terminal,
+    layout: &InventoryLayout,
+    row: &ItemRow,
+    (buttons, live): (&[(String, String)], bool),
+    border: &str,
+    palette: &Palette,
+) {
+    let detail = layout.detail;
+    if detail.width < 12 || detail.height < 6 {
+        return;
+    }
+    let width = (detail.width - 4) as usize;
+    let lines = describe(row, width, &layout.own);
+    // The name, then a blank row and the lines, then a blank row and the
+    // buttons, each part only when there is one.
+    let said = if lines.is_empty() { 0 } else { 1 + lines.len() as i32 };
+    let pressed = if buttons.is_empty() { 0 } else { 2 };
+    let height = (2 + 1 + said + pressed).min(detail.height);
+    let rect = GridRect::new(detail.x, detail.y, detail.width, height);
+    clear(terminal, rect, palette);
+    frame(terminal, rect, "", border, palette);
+    let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, rect.height - 2);
+    let label = atglyph_core::noun::listed(&row.label, row.count);
+    terminal.print_on(inner.x, inner.y, &clip(&label, width), palette.get(Tones::TITLE), palette.get(Tones::SURFACE));
+    let foot = if buttons.is_empty() { inner.bottom() } else { inner.bottom() - 2 };
+    if !lines.is_empty() {
+        print_lines(terminal, (inner.x, inner.y + 2, foot), width, &lines, palette);
+    }
+    if !buttons.is_empty() {
+        draw_buttons(terminal, (inner.x, inner.bottom() - 1, inner.right()), buttons, live, palette);
+    }
 }
 
 /// Says on row `y` that `count` rows are out of view, `arrow` pointing to
@@ -1241,6 +1335,9 @@ fn more(terminal: &mut Terminal, y: i32, after: i32, end: i32, arrow: char, coun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How tall every test's detail box may be, under its list box.
+    const DETAIL: i32 = 20;
     use crate::harness::Stage;
     use atglyph_bevy::EngineApp;
     use atglyph_bevy::{Intent, ThrowingPlugin};
@@ -1285,11 +1382,17 @@ mod tests {
     /// A player with a worn blade, a hat in the bag and a stack of knives,
     /// and the bag drawn in a small frame.
     fn staged() -> (Stage, Entity, Entity, Entity) {
-        let mut stage =
-            Stage::new_with((ThrowingPlugin, crate::TargetViewPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag").empty("Lint.")), |app| {
+        let mut stage = Stage::new_with(
+            (
+                ThrowingPlugin,
+                crate::TargetViewPlugin,
+                InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag").empty("Lint."),
+            ),
+            |app| {
                 app.world_mut().resource_mut::<Registries>().slots = Registry::from_defs(vec![SlotDef::new("hand"), SlotDef::new("head")]).unwrap();
-            })
-            .screen(52, 14);
+            },
+        )
+        .screen(52, 14 + DETAIL);
         let (player, kind) = (stage.player, stage.kind);
         let (hand, head) = {
             let r = stage.app.world().resource::<Registries>();
@@ -1325,10 +1428,10 @@ mod tests {
     /// since putting it on empties that hand too.
     #[test]
     fn a_thing_that_takes_a_second_slot_says_so_in_the_bag_and_worn() {
-        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"), |app| {
             app.world_mut().resource_mut::<Registries>().slots = Registry::from_defs(vec![SlotDef::new("main hand"), SlotDef::new("off hand")]).unwrap();
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let (player, kind) = (stage.player, stage.kind);
         let (main, off) = {
             let r = stage.app.world().resource::<Registries>();
@@ -1339,23 +1442,23 @@ mod tests {
         stage.app.world_mut().entity_mut(player).insert((Inventory { items: vec![axe] }, Equipped(Equipment::with_slot_count(2))));
         stage.tick();
         stage.press(KeyCode::KeyI);
-        assert_eq!(inside(&stage, 4), "goes on the main hand and the off hand");
+        assert!(said(&stage).iter().any(|l| l == "goes on the main hand and the off hand"), "{:?}", said(&stage));
 
         stage.app.world_mut().get_mut::<Equipped>(player).unwrap().equip(axe, &shape).unwrap();
         stage.tick();
-        assert_eq!(inside(&stage, 4), "worn on the main hand and the off hand");
+        assert!(said(&stage).iter().any(|l| l == "worn on the main hand and the off hand"), "{:?}", said(&stage));
     }
 
     /// What the player may not wear is drawn in the muted tone, as a thing
     /// to leave alone, and what it may is drawn as any other.
     #[test]
     fn the_pack_mutes_what_its_owner_may_not_wear() {
-        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"), |app| {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
             registries.tags = Registry::from_defs(vec![atglyph_rules::TagDef::new("heavy"), atglyph_rules::TagDef::new("light")]).unwrap();
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let (heavy, light) = {
             let r = stage.app.world().resource::<Registries>();
             (r.tags.expect("heavy"), r.tags.expect("light"))
@@ -1381,13 +1484,13 @@ mod tests {
     /// left, a scarf for the bare neck and a pebble, with the bag drawn
     /// tall enough to say what each would change.
     fn wardrobe() -> (Stage, Entity, Entity) {
-        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 22)).title("Bag"), |app| {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 22), GridRect::new(0, 22, 52, DETAIL)).title("Bag"), |app| {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.slots =
                 Registry::from_defs(vec![SlotDef::new("right hand"), SlotDef::new("left hand"), SlotDef::new("head"), SlotDef::new("neck")]).unwrap();
             registries.tags = Registry::from_defs(vec![atglyph_rules::TagDef::new("arrow")]).unwrap();
         })
-        .screen(52, 22);
+        .screen(52, 22 + DETAIL);
         let (player, kind) = (stage.player, stage.kind);
         let (right, left, head, neck, arrow) = {
             let r = stage.app.world().resource::<Registries>();
@@ -1410,14 +1513,17 @@ mod tests {
         (stage, bow, dagger)
     }
 
-    /// Every line of the bag's words about the row picked out, under the
-    /// rule, with the tone of each line's first letter.
+    /// Every line of the bag's words about the row picked out, in the
+    /// detail box between its name and its buttons, with the tone of each
+    /// line's first letter.
     fn described(stage: &Stage) -> Vec<(String, ToneId)> {
-        let rule = (1..stage.rows().len() as i32).find(|y| inside(stage, *y).starts_with('\u{2500}')).expect("a rule under the rows");
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        let bottom = foot(stage, top);
         let palette = stage.app.world().resource::<Palette>();
         let terminal = stage.app.world().resource::<Terminal>();
         let tone_of = |c| [Tones::TEXT, Tones::MUTED, Tones::GOOD, Tones::BAD].into_iter().find(|t| palette.get(*t) == c).unwrap_or(Tones::FRAME);
-        (rule + 1..stage.rows().len() as i32 - 1)
+        (top + 3..bottom)
+            .filter(|y| !(*y == bottom - 1 && inside(stage, *y).starts_with('[')))
             .map(|y| {
                 let text = inside(stage, y);
                 let lead = text.chars().take_while(|c| *c == ' ').count() as i32;
@@ -1457,10 +1563,10 @@ mod tests {
     /// one worn with dice of its own weighs the two dice by their means.
     #[test]
     fn a_mail_piece_says_its_armor_dice_and_weighs_them_against_the_dice_worn() {
-        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"), |app| {
             app.world_mut().resource_mut::<Registries>().slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let player = stage.player;
         let body = EquipShape::in_slot(stage.app.world().resource::<Registries>().slots.expect("body"));
         let w = stage.app.world_mut();
@@ -1525,7 +1631,12 @@ mod tests {
     /// the registries a comparison names: four slots, two things launched,
     /// a stat more is better of and one less is.
     fn closet(width: i32, height: i32) -> Stage {
-        Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, width, height)).title("Bag"), |app| {
+        closet_in(width, height, DETAIL)
+    }
+
+    /// A closet whose detail box may be `detail` rows tall.
+    fn closet_in(width: i32, height: i32, detail: i32) -> Stage {
+        Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, width, height), GridRect::new(0, height, width, detail)).title("Bag"), |app| {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.slots =
                 Registry::from_defs(vec![SlotDef::new("right hand"), SlotDef::new("left hand"), SlotDef::new("head"), SlotDef::new("neck")]).unwrap();
@@ -1533,7 +1644,7 @@ mod tests {
             registries.stats =
                 Registry::from_defs(vec![atglyph_rules::StatDef::new("might", 0), atglyph_rules::StatDef::new("noise", 0).lower_is_better()]).unwrap();
         })
-        .screen(width, height)
+        .screen(width, height + detail)
     }
 
     /// A slot of the closet's by name.
@@ -1857,7 +1968,9 @@ mod tests {
     /// ellipsis at the right edge.
     #[test]
     fn words_past_the_bottom_of_the_bag_end_in_an_ellipsis() {
-        let mut stage = closet(52, 10);
+        // Six rows inside the detail box: the name, a blank, two of the
+        // charm's lines, a blank and the buttons.
+        let mut stage = closet_in(52, 10, 8);
         let (neck, kind) = (slot(&stage, "neck"), stage.kind);
         let mut resists = atglyph_rules::Resistances::new();
         resists.set(kind, 10);
@@ -1867,7 +1980,7 @@ mod tests {
         dress(&mut stage, vec![charm], &[], charm);
         let terminal = stage.app.world().resource::<Terminal>();
         let palette = stage.app.world().resource::<Palette>();
-        let last = terminal.get(52 - 3, 8).expect("the last row's end");
+        let last = terminal.get(52 - 3, 14).expect("the last line's end, over the blank row before the buttons");
         assert_eq!((last.glyph, last.fg), ('\u{2026}', palette.get(Tones::MUTED)), "{}", stage.rows().join("\n"));
     }
 
@@ -1921,6 +2034,35 @@ mod tests {
         assert_eq!(texts, ["armor +1", "worn on the head"], "the cap worn replaces nothing");
     }
 
+    /// The words of every line [`described`] reads.
+    fn said(stage: &Stage) -> Vec<String> {
+        described(stage).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// The row of the first bottom border at or under row `from`.
+    fn foot(stage: &Stage, from: i32) -> i32 {
+        (from..stage.rows().len() as i32)
+            .find(|y| stage.row(*y).starts_with('\u{2514}'))
+            .unwrap_or_else(|| panic!("a box's foot under row {from}: {:#?}", stage.rows()))
+    }
+
+    /// The list box's bottom border.
+    fn list_foot(stage: &Stage) -> String {
+        stage.row(foot(stage, 0))
+    }
+
+    /// The detail box's bottom border.
+    fn detail_foot(stage: &Stage) -> String {
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        stage.row(foot(stage, top))
+    }
+
+    /// The detail box's buttons, its last row inside.
+    fn buttons_row(stage: &Stage) -> String {
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        inside(stage, foot(stage, top) - 1)
+    }
+
     /// The text inside the frame on row `y`, border and padding cut off.
     fn inside(stage: &Stage, y: i32) -> String {
         stage.row(y).trim_start_matches("\u{2502} ").trim_end_matches('\u{2502}').trim_end().to_string()
@@ -1935,7 +2077,8 @@ mod tests {
     fn a_bag_taller_than_its_rectangle_marks_the_rows_out_of_view_and_keeps_the_picked_row_in_it() {
         // Eight rows inside the frame: four to the list, the rule on the
         // fifth row from the top.
-        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 40, 10)).title("Bag")).screen(40, 10);
+        // Wide enough for the count beside the list's hints in its foot.
+        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 52, 6), GridRect::new(0, 6, 52, DETAIL)).title("Bag")).screen(52, 6 + DETAIL);
         let player = stage.player;
         let pebbles: Vec<Entity> = (0..10).map(|i| stage.app.world_mut().spawn((Item, Name::new(format!("pebble {i}")))).id()).collect();
         stage.app.world_mut().get_mut::<Inventory>(player).unwrap().items = pebbles;
@@ -1944,7 +2087,7 @@ mod tests {
         let listed = |stage: &Stage| (1..5).map(|y| inside(stage, y)).collect::<Vec<_>>();
         assert_eq!(listed(&stage), ["a) pebble 0", "b) pebble 1", "c) pebble 2", "d) pebble 3"]);
         assert!(!stage.row(0).contains('\u{25b2}'), "nothing above the first row: {:?}", stage.row(0));
-        assert!(stage.row(5).contains(" \u{25bc} 6 more "), "six below, on the rule: {:?}", stage.row(5));
+        assert!(stage.row(5).contains(" \u{25bc} 6 more "), "six below, on the foot of the list: {:?}", stage.row(5));
 
         for _ in 0..4 {
             stage.press(KeyCode::ArrowDown);
@@ -1975,28 +2118,22 @@ mod tests {
         assert!(first.starts_with("a) ) a blade") && first.ends_with("hand"), "letter, glyph, name, and the slot it is worn in at the right: {first:?}");
         assert_eq!(inside(&stage, 2), "b) a hat");
         assert_eq!(inside(&stage, 3), "c) 3 knives", "a stack says how many");
-        assert!(stage.row(13).contains("a-c enter open \u{2022} esc close"), "the list offers its letters: {:?}", stage.row(13));
-        assert_eq!(inside(&stage, 5), "1d6 kinetic", "the blade's own blow");
-        assert_eq!(inside(&stage, 6), "worn on the hand");
+        assert!(list_foot(&stage).contains("a-c enter open \u{2022} esc close"), "the list offers its letters: {:?}", list_foot(&stage));
+        assert_eq!(detail(&stage)[0], "a blade", "the detail box names the row highlighted");
+        assert_eq!(said(&stage), ["1d6 kinetic", "worn on the hand"], "the blade's own blow, and where it is worn");
+        assert_eq!(buttons_row(&stage), "[e] take off [d] drop", "its buttons, muted on the list");
+        assert!(!detail_foot(&stage).contains("back"), "nothing to go back from: {:?}", detail_foot(&stage));
         stage.press(KeyCode::Enter);
-        assert!(stage.row(13).contains("e take off \u{2022} d drop \u{2022} esc back"), "the worn blade can come off or be dropped: {:?}", stage.row(13));
-        stage.press(KeyCode::Escape);
+        assert_eq!(buttons_row(&stage), "[e] take off [d] drop", "the worn blade can come off or be dropped");
+        assert!(detail_foot(&stage).contains("esc back"), "{:?}", detail_foot(&stage));
+        assert!(!list_foot(&stage).contains("open"), "the list's letters are not offered while navigating: {:?}", list_foot(&stage));
 
         stage.press(KeyCode::ArrowDown);
-        assert_eq!(inside(&stage, 5), "armor +1");
-        assert_eq!(inside(&stage, 6), "resists kinetic 10%", "what it resists, under its armor");
-        assert_eq!(inside(&stage, 7), "goes on the head");
-        stage.press(KeyCode::Enter);
-        assert!(stage.row(13).contains("e wear \u{2022} d drop \u{2022} esc back"), "the hat goes on: {:?}", stage.row(13));
-        stage.press(KeyCode::Escape);
+        assert_eq!(said(&stage)[..3], ["armor +1", "resists kinetic 10%", "goes on the head"], "what it resists, under its armor");
+        assert_eq!(buttons_row(&stage), "[e] wear [d] drop", "the hat goes on");
         stage.press(KeyCode::ArrowDown);
-        assert_eq!(inside(&stage, 5), "thrown 1d4 kinetic to 5");
-        stage.press(KeyCode::Enter);
-        assert!(
-            stage.row(13).contains("d drop \u{2022} t throw \u{2022} esc back") && !stage.row(13).contains("wear"),
-            "knives are thrown, never worn: {:?}",
-            stage.row(13)
-        );
+        assert_eq!(said(&stage)[0], "thrown 1d4 kinetic to 5");
+        assert_eq!(buttons_row(&stage), "[t] throw [d] drop", "knives are thrown, never worn");
 
         stage.press(KeyCode::Escape);
         stage.press(KeyCode::Escape);
@@ -2028,7 +2165,7 @@ mod tests {
     /// A player carrying `n` plain things named by their place, in a bag
     /// frame of the usual size.
     fn carrying(n: usize) -> Stage {
-        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag")).screen(52, 14);
+        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag")).screen(52, 14 + DETAIL);
         let items = (0..n).map(|i| stage.app.world_mut().spawn((Item, Name::new(format!("thing {i}")))).id()).collect();
         let player = stage.player;
         stage.app.world_mut().entity_mut(player).insert(Inventory { items });
@@ -2046,10 +2183,10 @@ mod tests {
         assert_eq!([inside(&stage, 1), inside(&stage, 2)], ["a) thing 0", "b) thing 1"]);
         stage.press(KeyCode::ArrowUp);
         assert_eq!(menu(&stage), (27, true), "up from the top wraps to the last row");
-        let shown: Vec<String> = (1..7).map(|y| inside(&stage, y)).collect();
-        assert_eq!(shown[3..], ["z) thing 25", "   thing 26", "   thing 27"], "{shown:?}");
+        let shown: Vec<String> = (1..13).map(|y| inside(&stage, y)).collect();
+        assert_eq!(shown[9..], ["z) thing 25", "   thing 26", "   thing 27"], "{shown:?}");
         stage.press(KeyCode::Escape);
-        assert!(stage.row(13).contains("a-z enter open"), "back on the list, its letters offered: {:?}", stage.row(13));
+        assert!(list_foot(&stage).contains("a-z enter open"), "back on the list, its letters offered: {:?}", list_foot(&stage));
         stage.press(KeyCode::KeyZ);
         assert_eq!(menu(&stage), (25, true), "z is the twenty-sixth row, never one past it");
     }
@@ -2064,7 +2201,8 @@ mod tests {
         assert_eq!(menu(&stage), (0, false), "no row z, so nothing");
         stage.press(KeyCode::KeyC);
         assert_eq!(menu(&stage), (2, true), "c is the knives, opened");
-        assert!(stage.row(13).contains("d drop \u{2022} t throw \u{2022} esc back"), "{:?}", stage.row(13));
+        assert_eq!(buttons_row(&stage), "[t] throw [d] drop", "the knives' own keys");
+        assert!(detail_foot(&stage).contains("esc back"), "{:?}", detail_foot(&stage));
         assert_eq!(intents_written(&mut stage), 0, "opening a row spends nothing");
         stage.press(KeyCode::KeyA);
         assert_eq!(menu(&stage), (2, true), "and an opened row reads no letters");
@@ -2183,6 +2321,46 @@ mod tests {
         assert_eq!(menu(&stage), (0, false));
     }
 
+    /// On the fresh list the detail box's buttons are drawn but muted,
+    /// since the letters there are the rows'; navigating, they are live.
+    #[test]
+    fn on_the_fresh_list_the_buttons_are_muted_and_live_while_navigating() {
+        let (mut stage, _, _, _) = staged();
+        stage.press(KeyCode::KeyI);
+        let key_fg = |stage: &Stage| {
+            let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+            stage.app.world().resource::<Terminal>().get(3, foot(stage, top) - 1).map(|c| c.fg)
+        };
+        let palette = stage.app.world().resource::<Palette>().clone();
+        assert_eq!(buttons_row(&stage), "[e] take off [d] drop");
+        assert_eq!(key_fg(&stage), Some(palette.get(Tones::MUTED)), "the key muted on the list");
+        stage.press(KeyCode::Enter);
+        assert_eq!(key_fg(&stage), Some(palette.get(Tones::TITLE)), "and in the title tone while navigating");
+    }
+
+    /// Each box is drawn only as tall as it needs, inside its rectangle.
+    #[test]
+    fn each_box_is_only_as_tall_as_it_needs() {
+        let mut stage = carrying(2);
+        stage.press(KeyCode::KeyI);
+        assert_eq!(foot(&stage, 0), 3, "two rows inside the list's frame");
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        assert_eq!(detail(&stage), ["thing 0", "", "[d] drop"], "a plain thing: its name, a blank row and its one button");
+        assert_eq!(foot(&stage, top), top + 4, "so its box is five rows tall");
+    }
+
+    /// An empty bag is the list box alone, saying so, its close key in its
+    /// foot, and no detail box.
+    #[test]
+    fn an_empty_bag_is_the_list_box_alone() {
+        let mut stage = carrying(0);
+        stage.press(KeyCode::KeyI);
+        assert_eq!(inside(&stage, 1), "Nothing.");
+        assert!(list_foot(&stage).contains("esc close") && !list_foot(&stage).contains("open"), "{:?}", list_foot(&stage));
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        assert!((top..stage.rows().len() as i32).all(|y| stage.row(y).is_empty()), "no detail box: {:#?}", stage.rows());
+    }
+
     /// An arrow on the fresh list moves the highlight and starts
     /// navigating, as a letter does.
     #[test]
@@ -2216,7 +2394,7 @@ mod tests {
     /// A row walked to past the foot of the list is scrolled into view.
     #[test]
     fn a_row_walked_to_past_the_list_is_scrolled_into_view() {
-        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 40, 10)).title("Bag")).screen(40, 10);
+        let mut stage = Stage::new(InventoryPanel::new(GridRect::new(0, 0, 40, 10), GridRect::new(0, 10, 40, DETAIL)).title("Bag")).screen(40, 10 + DETAIL);
         let player = stage.player;
         let pebbles: Vec<Entity> = (0..10).map(|i| stage.app.world_mut().spawn((Item, Name::new(format!("pebble {i}")))).id()).collect();
         stage.app.world_mut().get_mut::<Inventory>(player).unwrap().items = pebbles;
@@ -2261,7 +2439,7 @@ mod tests {
         stage.tick();
         stage.press(KeyCode::KeyI);
         stage.press(KeyCode::ArrowDown);
-        assert_eq!(detail(&stage)[4..8], ["armor +1", "resists kinetic 10%", "sees 8 in the dark", "goes on the head"], "{:?}", detail(&stage));
+        assert_eq!(said(&stage)[..4], ["armor +1", "resists kinetic 10%", "sees 8 in the dark", "goes on the head"], "{:?}", detail(&stage));
     }
 
     /// Each key writes the engine's own intent for the row picked out and
@@ -2392,10 +2570,13 @@ mod tests {
     /// A bag whose items carry `triggers`, built the way a game's loader
     /// builds them, through the registered moments and effect kinds.
     fn with_triggers(triggers: &str) -> (Stage, atglyph_bevy::Triggers) {
-        let stage = Stage::new_with((atglyph_bevy::EffectsPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag")), |app| {
-            app.add_engine_effects();
-        })
-        .screen(52, 14);
+        let stage = Stage::new_with(
+            (atglyph_bevy::EffectsPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag")),
+            |app| {
+                app.add_engine_effects();
+            },
+        )
+        .screen(52, 14 + DETAIL);
         let specs: Vec<atglyph_rules::TriggerSpec> = Names::new().load_list(triggers).expect("the triggers parse");
         let built = {
             let world = stage.app.world();
@@ -2406,9 +2587,10 @@ mod tests {
         (stage, built)
     }
 
-    /// Every line of the bag's detail pane, top to bottom.
+    /// Every line inside the detail box, top to bottom.
     fn detail(stage: &Stage) -> Vec<String> {
-        (1..13).map(|y| inside(stage, y)).collect()
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        (top + 1..foot(stage, top)).map(|y| inside(stage, y)).collect()
     }
 
     /// A thing with a `use` trigger is offered and described from its own
@@ -2535,10 +2717,13 @@ mod tests {
     /// its bolt on the foe it was pointed at and not on whoever used it.
     #[test]
     fn a_use_aimed_from_the_bag_and_put_away_spends_nothing_and_confirmed_lands_where_it_was_pointed() {
-        let mut stage = Stage::new_with((atglyph_bevy::EffectsPlugin, crate::TargetViewPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14))), |app| {
-            app.add_engine_effects();
-        })
-        .screen(52, 14);
+        let mut stage = Stage::new_with(
+            (atglyph_bevy::EffectsPlugin, crate::TargetViewPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL))),
+            |app| {
+                app.add_engine_effects();
+            },
+        )
+        .screen(52, 14 + DETAIL);
         let specs: Vec<atglyph_rules::TriggerSpec> = Names::new()
             .load_list(r#"[(on: "use", targeting: (mode: Bolt(range: 6)), effects: [(kind: "Harm", args: (kind: "kinetic", roll: "4"))])]"#)
             .expect("the trigger parses");
@@ -2604,7 +2789,11 @@ mod tests {
     /// with the effects and charges a use resolves through, and the
     /// targeting cursor, which a game's own use key reaches.
     fn chooser() -> (Stage, Entity, Entity, Entity, Entity) {
-        let plugins = (atglyph_bevy::EffectsPlugin, crate::TargetViewPlugin, InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"));
+        let plugins = (
+            atglyph_bevy::EffectsPlugin,
+            crate::TargetViewPlugin,
+            InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"),
+        );
         let mut stage = Stage::new_with(plugins, |app| {
             app.add_engine_effects();
             atglyph_bevy::EngineApp::add_effect::<Mark>(app);
@@ -2612,7 +2801,7 @@ mod tests {
             registries.tags = Registry::from_defs(vec![atglyph_rules::TagDef::new("kit")]).unwrap();
             registries.slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let player = stage.player;
         let (kit, body) = {
             let r = stage.app.world().resource::<Registries>();
@@ -2652,7 +2841,8 @@ mod tests {
             "only what it may be made on, lettered in its own order: {:?}",
             stage.rows()
         );
-        assert!(stage.row(13).contains("a-b enter choose \u{2022} esc never mind"), "the close key says what it does: {:?}", stage.row(13));
+        assert!(list_foot(&stage).contains("a-b enter choose \u{2022} esc never mind"), "the close key says what it does: {:?}", list_foot(&stage));
+        assert_eq!(buttons_row(&stage), "[enter] choose", "the one thing to do with a choice");
         assert!(stage.app.world().resource::<Modals>().any_open(), "still up, choosing");
 
         stage.press(KeyCode::ArrowDown);
@@ -2742,7 +2932,7 @@ mod tests {
         let plugins = (
             atglyph_bevy::PropsPlugin,
             crate::OffersPanel::new(GridRect::new(0, 0, 52, 14)),
-            InventoryPanel::new(GridRect::new(0, 0, 52, 14)).never_mind("keep it"),
+            InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).never_mind("keep it"),
         );
         let mut stage = Stage::new_with(plugins, |app| {
             app.insert_resource(atglyph_bevy::Seed(atglyph_bevy::testing::TEST_SEED));
@@ -2751,7 +2941,7 @@ mod tests {
                 .add_systems(atglyph_bevy::Turn, |mut taken: ResMut<Taken>, mut done: MessageReader<Interacted>| taken.heard.extend(done.read().copied()))
                 .add_systems(Last, |mut taken: ResMut<Taken>, mut asked: MessageReader<Intent<Interact>>| taken.asked += asked.read().count());
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let among = stage.app.register_system(|In(chooser): In<OfferChooser>, bags: Query<&Inventory>, names: Query<&Name>| -> Vec<Entity> {
             let bag = bags.get(chooser.taker).map(|b| b.items.clone()).unwrap_or_default();
             bag.into_iter().filter(|t| names.get(*t).is_ok_and(|n| n.as_str() != "keepsake")).collect()
@@ -2796,7 +2986,7 @@ mod tests {
         };
         assert_eq!(bag(&stage), (true, false), "taken up there, the bag in its place");
         assert!(stage.row(0).contains(" Hand over which? "), "under the offer's prompt: {:?}", stage.row(0));
-        assert!(stage.row(13).contains("enter choose \u{2022} esc keep it"), "the close key in the game's words: {:?}", stage.row(13));
+        assert!(list_foot(&stage).contains("enter choose \u{2022} esc keep it"), "the close key in the game's words: {:?}", list_foot(&stage));
         assert_eq!((inside(&stage, 1), inside(&stage, 2)), ("a) stone".to_string(), "b) polish".to_string()), "among what the game names: {:#?}", stage.rows());
         assert_eq!(taken(&stage), before, "nothing written, no time passed");
 
@@ -2874,8 +3064,9 @@ mod tests {
         stage.tick();
         stage.press(KeyCode::KeyI);
         stage.press(KeyCode::KeyA);
-        let footer = stage.row(13);
-        assert!(!footer.contains("take off") && !footer.contains("drop") && footer.contains("esc back"), "{footer:?}");
+        let offered = buttons_row(&stage);
+        assert!(!offered.contains("take off") && !offered.contains("drop"), "{offered:?}");
+        assert!(detail_foot(&stage).contains("esc back"), "{:?}", detail_foot(&stage));
         assert!(detail(&stage).iter().any(|l| l == "will not come off"), "{:?}", detail(&stage));
         stage.press(KeyCode::KeyE);
         stage.press(KeyCode::KeyD);
@@ -2899,7 +3090,6 @@ mod tests {
         let ring = stage.app.world_mut().spawn((Item, Name::new("jade ring"), Wearable(EquipShape::in_slot(finger)), Armor::flat(1), Unknown)).id();
         stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![draught, ring] });
         stage.tick();
-        let said = |stage: &Stage| detail(stage)[3..].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>();
 
         stage.press(KeyCode::KeyI);
         assert_eq!(said(&stage), ["unknown"], "not what it does, nor what it holds");
@@ -2919,10 +3109,10 @@ mod tests {
     /// reads `unknown`.
     #[test]
     fn what_a_game_says_an_unknown_thing_seems_is_said_in_place_of_unknown() {
-        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14)).title("Bag"), |app| {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"), |app| {
             app.world_mut().resource_mut::<Registries>().slots = Registry::from_defs(vec![SlotDef::new("body")]).unwrap();
         })
-        .screen(52, 14);
+        .screen(52, 14 + DETAIL);
         let player = stage.player;
         let body = stage.app.world().resource::<Registries>().slots.expect("body");
         let coat = |name: &str| (Item, Name::new(name.to_string()), Wearable(EquipShape::in_slot(body)), Armor::flat(5));
@@ -2945,11 +3135,9 @@ mod tests {
         );
         stage.tick();
         stage.press(KeyCode::KeyI);
-        let said = |stage: &Stage| detail(stage)[4..].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>();
         assert_eq!(said(&stage), ["worth not yet known", "known in 3 turns", "armor +3", "goes on the body"], "in place of the bare word");
-        let palette = stage.app.world().resource::<Palette>();
-        let tone_at = |y: i32| stage.app.world().resource::<Terminal>().get(2, y).map(|c| c.fg);
-        assert_eq!((tone_at(5), tone_at(6)), (Some(palette.get(Tones::MUTED)), Some(palette.get(Tones::BAD))), "each in its own tone");
+        let tones: Vec<ToneId> = described(&stage).into_iter().map(|(_, t)| t).collect();
+        assert_eq!(tones[..2], [Tones::MUTED, Tones::BAD], "each in its own tone");
         stage.press(KeyCode::ArrowDown);
         assert_eq!(said(&stage), ["armor +5", "goes on the body"], "a thing known needs no word on what it seems");
         stage.press(KeyCode::ArrowDown);
@@ -2967,10 +3155,9 @@ mod tests {
         stage.press(KeyCode::ArrowDown);
         stage.press(KeyCode::ArrowDown);
         assert_eq!(inside(&stage, 3), "c) 3 knives", "by its name and how many");
-        let said: Vec<String> = detail(&stage)[4..].iter().filter(|l| !l.is_empty()).cloned().collect();
-        assert_eq!(said, ["unknown"], "not how far it flies, nor what it strikes for");
+        assert_eq!(said(&stage), ["unknown"], "not how far it flies, nor what it strikes for");
         stage.press(KeyCode::Enter);
-        assert!(stage.row(13).contains("t throw"), "{:?}", stage.row(13));
+        assert!(buttons_row(&stage).contains("[t] throw"), "{:?}", buttons_row(&stage));
         stage.press(KeyCode::KeyT);
         let thrown: Vec<Entity> = stage.app.world_mut().resource_mut::<Messages<AimThrow>>().drain().map(|a| a.item).collect();
         assert_eq!(thrown, vec![knives], "and it is thrown as what it is");
@@ -2993,7 +3180,7 @@ mod tests {
     /// An item with a word for its use is offered under that word, and one
     /// with none under `use`, since the engine cannot know what drinking is.
     #[test]
-    fn the_footer_offers_a_use_under_the_word_the_item_names_and_use_without_one() {
+    fn the_buttons_offer_a_use_under_the_word_the_item_names_and_use_without_one() {
         let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
         let player = stage.player;
         let flask = stage.app.world_mut().spawn((Item, Name::new("flask"), triggers.clone(), atglyph_bevy::UseWord("drink"))).id();
@@ -3003,14 +3190,14 @@ mod tests {
 
         stage.press(KeyCode::KeyI);
         stage.press(KeyCode::KeyA);
-        assert!(stage.row(13).contains("enter drink") && !stage.row(13).contains("enter use"), "{:?}", stage.row(13));
+        assert!(buttons_row(&stage).contains("[u] drink") && !buttons_row(&stage).contains("use"), "{:?}", buttons_row(&stage));
         stage.press(KeyCode::Escape);
         stage.press(KeyCode::KeyB);
-        assert!(stage.row(13).contains("enter use"), "{:?}", stage.row(13));
+        assert!(buttons_row(&stage).contains("[u] use"), "{:?}", buttons_row(&stage));
     }
 
     /// The row opened describes its use under the word the item names, and
-    /// under `use` with none, as its footer offers it.
+    /// under `use` with none, as its button offers it.
     #[test]
     fn the_detail_leads_a_use_with_the_word_the_item_names() {
         let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
@@ -3028,18 +3215,16 @@ mod tests {
         assert!(detail(&stage).iter().any(|l| l == "use: mends 5"), "{:?}", detail(&stage));
     }
 
-    /// A game says what wearing is called, and the footer reads it for both
+    /// A game says what wearing is called, and the buttons read it for both
     /// the thing to put on and the thing worn.
     #[test]
-    fn the_footer_offers_wearing_and_taking_off_under_the_games_words() {
+    fn the_buttons_offer_wearing_and_taking_off_under_the_games_words() {
         let (mut stage, _, _, _) = staged();
         stage.app.insert_resource(atglyph_bevy::PackWords { wear: "equip", take_off: "unequip" });
         stage.press(KeyCode::KeyI);
         stage.press(KeyCode::Enter);
-        assert!(stage.row(13).contains("e unequip \u{2022} d drop"), "the worn blade: {:?}", stage.row(13));
-        stage.press(KeyCode::Escape);
+        assert_eq!(buttons_row(&stage), "[e] unequip [d] drop", "the worn blade");
         stage.press(KeyCode::ArrowDown);
-        stage.press(KeyCode::Enter);
-        assert!(stage.row(13).contains("e equip \u{2022} d drop"), "the hat: {:?}", stage.row(13));
+        assert_eq!(buttons_row(&stage), "[e] equip [d] drop", "the hat");
     }
 }
