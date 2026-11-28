@@ -202,6 +202,16 @@ impl RailScreen {
         GridRect::new(self.map.x + (self.map.width - width) / 2, self.map.y + y, width, height)
     }
 
+    /// Where the bag's two boxes stand, for
+    /// [`InventoryPanel::new`](crate::panel::InventoryPanel::new): the list
+    /// `list_width` wide a cell in from the map's top right corner, and the
+    /// detail box `detail_width` wide flush to its left, both `height` rows
+    /// at most, since each is drawn only as tall as it needs.
+    pub fn pack(&self, list_width: i32, detail_width: i32, height: i32) -> (GridRect, GridRect) {
+        let list = GridRect::new(self.map.right() - 1 - list_width, self.map.y + 1, list_width, height);
+        (list, GridRect::new(list.x - detail_width, list.y, detail_width, height))
+    }
+
     /// Where the controls screen stands: over the map, two cells in from
     /// each of its edges.
     pub fn controls(&self) -> GridRect {
@@ -282,6 +292,15 @@ mod tests {
         assert_eq!(s.party_gap, GridRect::new(126, 33, 33, 1));
         assert_eq!(s.nearby, GridRect::new(126, 21, 33, 12));
         assert_eq!(s.target, GridRect::new(126, 23, 33, 10));
+    }
+
+    /// The bag's two boxes stand a cell in from the map's top right corner,
+    /// the list against it and the detail box flush to the list's left.
+    #[test]
+    fn the_pack_stands_in_from_the_maps_top_right_corner_with_its_detail_to_its_left() {
+        let s = RailLayout::new(115, 56, 34).edge(1).gutter(1).log(6).cut();
+        assert_eq!(s.map, GridRect::new(0, 0, 80, 50));
+        assert_eq!(s.pack(34, 44, 30), (GridRect::new(45, 1, 34, 30), GridRect::new(1, 1, 44, 30)));
     }
 
     /// What a layout leaves out is an empty rectangle, and the rest close

@@ -90,6 +90,11 @@ use crate::view::target::{AimThrow, AimUse};
 use atglyph_rules::arms::ArmorRoll;
 use atglyph_rules::stats::Op;
 
+/// How far every map cell outside the bag's boxes is mixed towards the
+/// surface while the bag is up: far enough that the boxes are plainly in
+/// front, not so far that the map behind stops reading.
+pub(crate) const PACK_DIM: f32 = 0.6;
+
 /// The name the bag's modal is declared under.
 pub(crate) const INVENTORY_MODAL: &str = "inventory";
 
@@ -292,7 +297,7 @@ impl InventoryPanel {
     /// The bag's list in `list` and the detail of the row highlighted in
     /// `detail`, each the most its box may take from its top left corner,
     /// since each is drawn only as tall as it needs. A game sets them side
-    /// by side, as `RailScreen::pack` does.
+    /// by side, as [`RailScreen::pack`](crate::RailScreen::pack) does.
     pub fn new(list: GridRect, detail: GridRect) -> Self {
         Self(InventoryLayout {
             list,
@@ -565,7 +570,9 @@ pub(crate) fn inventory_keys(
         }
     } else if binds.drop.just_pressed(input) && !row.stuck && row.count > 1 {
         // A stack asks how many, over the bag, which a drop closes.
-        let rect = intents.layout.list;
+        // Over the list's box as it is drawn, at least as tall as the prompt.
+        let drawn = list_box(intents.layout.list, view.rows.len());
+        let rect = GridRect::new(drawn.x, drawn.y, drawn.width, drawn.height.max(4));
         intents.counting.ask(crate::panel::ground::CountFor::Drop, item, &row.label, row.count, modal, rect);
         let prompt = modals.get(crate::panel::ground::COUNT_MODAL).expect("the pack adds the count prompt");
         modals.open(prompt);
@@ -1168,6 +1175,8 @@ pub(crate) struct BagScreen<'w> {
     palette: Res<'w, Palette>,
     /// What the game calls wearing; the engine's own words when it sets none.
     words: Option<Res<'w, PackWords>>,
+    /// The map, dimmed behind the bag when the game draws one.
+    map: Option<Res<'w, atglyph_render::MapView>>,
 }
 
 /// Paints the bag while its modal is open: the list in its box, and the
@@ -1179,10 +1188,13 @@ pub(crate) struct BagScreen<'w> {
 /// counted on its frame, above and below, since a bag cut short without a
 /// word reads as a short bag.
 pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<InventoryMenu>, screen: BagScreen, mut top: Local<usize>) {
-    let BagScreen { layout, view, binds, keys, modals, palette, words } = &screen;
+    let BagScreen { layout, view, binds, keys, modals, palette, words, map } = &screen;
     let words = words.as_deref().copied().unwrap_or_default();
     if !modals.is_open(inventory_modal(modals)) {
         return;
+    }
+    if let Some(map) = map.as_deref() {
+        dim(&mut terminal, map, palette);
     }
     let list = layout.list;
     if list.width < 12 || list.height < 3 {
@@ -1210,8 +1222,8 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
     let surface = palette.get(Tones::SURFACE);
 
     // The list, as tall as its rows and no taller than its rectangle.
-    let list_rows = (rows.len().max(1) as i32).min(list.height - 2);
-    let rect = GridRect::new(list.x, list.y, list.width, list_rows + 2);
+    let rect = list_box(list, rows.len());
+    let list_rows = rect.height - 2;
     clear(&mut terminal, rect, palette);
     frame(&mut terminal, rect, &title, &hints, palette);
     let inner = GridRect::new(rect.x + 2, rect.y + 1, rect.width - 4, list_rows);
@@ -1279,6 +1291,24 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
     };
     let border = if menu.opened && choosing.is_none() { format!("{close} back") } else { String::new() };
     draw_detail(&mut terminal, layout, row, (&buttons, live), &border, palette);
+}
+
+/// Mixes every cell the map drew towards the surface by [`PACK_DIM`],
+/// glyph kept, so the bag drawn over it stands in front. A tile wider than
+/// a cell is dimmed as the one wide cell it is drawn as.
+fn dim(terminal: &mut Terminal, map: &atglyph_render::MapView, palette: &Palette) {
+    let surface = palette.get(Tones::SURFACE);
+    for tile in map.tiles() {
+        let Some(cell) = map.get(terminal, tile) else { continue };
+        map.put(terminal, tile, cell.glyph, cell.fg.mix(&surface, PACK_DIM));
+        map.wash(terminal, tile, cell.bg.mix(&surface, PACK_DIM));
+    }
+}
+
+/// The list's box as it is drawn over `rows` rows: as tall as they need,
+/// no taller than its rectangle.
+fn list_box(list: GridRect, rows: usize) -> GridRect {
+    GridRect::new(list.x, list.y, list.width, (rows.max(1) as i32).min(list.height - 2) + 2)
 }
 
 /// Paints the detail box for `row` in the layout's detail rectangle, as
@@ -2319,6 +2349,57 @@ mod tests {
         let mut stage = timed(5);
         assert_eq!(holding(&mut stage, KeyCode::KeyJ, 6), vec![0; 6]);
         assert_eq!(menu(&stage), (0, false));
+    }
+
+    /// A bag over a map: its list in the map's top right corner, its detail
+    /// box to the left, and a stack of knives carried.
+    fn over_a_map() -> Stage {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(24, 0, 16, 8), GridRect::new(4, 0, 20, 12)).title("Bag"), |app| {
+            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 0, 40, 20)));
+        })
+        .screen(40, 24);
+        let knives = stage.app.world_mut().spawn((Item, Name::new("knife"), Stack { key: 1, count: 3 })).id();
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![knives] });
+        stage.tick();
+        stage
+    }
+
+    /// While the bag is up the map outside its boxes is dimmed towards the
+    /// surface, every glyph kept, and nothing past the map is touched.
+    #[test]
+    fn the_map_outside_the_boxes_is_dimmed_and_nothing_else_is() {
+        let mut stage = over_a_map();
+        let cell = |stage: &Stage, x: i32, y: i32| stage.app.world().resource::<Terminal>().get(x, y).unwrap();
+        let player = stage.app.world().resource::<atglyph_render::MapView>().to_screen(stage.at).expect("the player is on the map");
+        let (on_map, below) = ((player.x, player.y), (1, 22));
+        let (before, before_below) = (cell(&stage, on_map.0, on_map.1), cell(&stage, below.0, below.1));
+        stage.press(KeyCode::KeyI);
+        let palette = stage.app.world().resource::<Palette>().clone();
+        let after = cell(&stage, on_map.0, on_map.1);
+        assert_eq!(after.glyph, before.glyph, "the player still shows");
+        assert_eq!(after.fg, before.fg.mix(&palette.get(Tones::SURFACE), PACK_DIM), "its colour dimmed towards the surface");
+        assert_eq!(after.bg, before.bg.mix(&palette.get(Tones::SURFACE), PACK_DIM), "and its ground");
+        assert_eq!(cell(&stage, below.0, below.1), before_below, "a cell under the map is left alone");
+        assert_eq!(cell(&stage, 26, 1).bg, palette.get(Tones::SELECT), "the list's highlighted row is not dimmed");
+        assert_eq!(cell(&stage, 6, 1).fg, palette.get(Tones::TITLE), "nor the detail box's name");
+    }
+
+    /// The count a stack's drop asks for stands over the list box, drawn
+    /// after the dimming, so it is never dimmed.
+    #[test]
+    fn the_drop_count_stands_over_the_list_box_undimmed() {
+        let mut stage = over_a_map();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        stage.press(InventoryKeys::default().drop.key);
+        let rows = stage.rows();
+        let y = rows.iter().position(|r| r.contains("Drop")).expect("the count prompt is up") as i32;
+        let row = &rows[y as usize];
+        let question = row.find("Drop").map(|i| row[..i].chars().count() as i32).unwrap();
+        assert_eq!(question, 24 + 2, "over the list, inside its own frame: {row:?}");
+        let palette = stage.app.world().resource::<Palette>().clone();
+        assert_eq!(stage.app.world().resource::<Terminal>().get(question, y).unwrap().fg, palette.get(Tones::TEXT), "in its own colours, undimmed");
     }
 
     /// On the fresh list the detail box's buttons are drawn but muted,
