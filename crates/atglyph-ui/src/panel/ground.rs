@@ -339,7 +339,9 @@ pub(crate) fn draw_ground(mut terminal: ResMut<Terminal>, screen: GroundDrawn) {
 }
 
 /// Draws the count prompt across the middle of the screen it was opened
-/// over.
+/// over, as wide as that screen, or wider where its question or its keys
+/// need more: then it keeps that screen's right edge and grows to the left,
+/// no further than the terminal's edge, so it says both whole.
 pub(crate) fn draw_count(
     mut terminal: ResMut<Terminal>,
     counting: Res<Counting>,
@@ -352,7 +354,6 @@ pub(crate) fn draw_count(
         return;
     }
     let (Some((what, _)), Some((_, over))) = (counting.asking, counting.over) else { return };
-    let rect = GridRect::new(over.x, over.y + over.height / 2 - 2, over.width, 4);
     let verb = match what {
         CountFor::PickUp => "Pick up",
         CountFor::Drop => "Drop",
@@ -365,10 +366,15 @@ pub(crate) fn draw_count(
         key_name(cursor.confirm),
         key_name(cursor.close)
     );
+    let question = format!("{verb} how many {}?", atglyph_core::noun::plural(&counting.name));
+    // The question inside the padding, and the keys inside the border with
+    // a space either side and a cell of rule at each end.
+    let needed = (question.chars().count() as i32 + 4).max(hints.chars().count() as i32 + 6);
+    let width = over.width.max(needed).min(over.right());
+    let rect = GridRect::new(over.right() - width, over.y + over.height / 2 - 2, width, 4);
     clear(&mut terminal, rect, &palette);
     frame(&mut terminal, rect, "", &hints, &palette);
     let width = (rect.width - 4).max(0) as usize;
-    let question = format!("{verb} how many {}?", atglyph_core::noun::plural(&counting.name));
     let surface = palette.get(Tones::SURFACE);
     terminal.print_on(rect.x + 2, rect.y + 1, &clip(&question, width), palette.get(Tones::TEXT), surface);
     terminal.print_on(rect.x + 2, rect.y + 2, &clip(&format!("[{}] of {}", counting.count, counting.most), width), palette.get(Tones::TITLE), surface);

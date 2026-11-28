@@ -47,14 +47,14 @@
 //! the rows'; while navigating they are live, and the detail box's foot
 //! offers the key that goes back.
 //!
-//! The row highlighted is described from its own components: the blow it is swung with, the shot it fires, what it adds
-//! to armor or a stat, what it resists, how far it flies, where it is worn
-//! or could be and what else it takes, whether it will come off, what it
-//! does at each of its moments and how a use is aimed, how many charges
-//! are left, and whatever the game pushed onto it in
-//! [`ViewSet::Annotate`](crate::ViewSet). A thing not yet known is
-//! described as unknown, by where it goes and what the game pushed, and by
-//! nothing else; what the game says it seems, in
+//! The row highlighted is described from its own components: the blow it is
+//! swung with, the shot it fires, what it adds to armor or a stat, what it
+//! resists, how far it flies, where it is worn or could be and what else it
+//! takes, whether it will come off, what it does at each of its moments and
+//! how a use is aimed, how many charges are left, and whatever the game
+//! pushed onto it in [`ViewSet::Annotate`](crate::ViewSet). A thing not yet
+//! known is described as unknown, by where it goes and what the game
+//! pushed, and by nothing else; what the game says it seems, in
 //! [`ItemRow::seems`](crate::view::inventory::ItemRow::seems), is said in
 //! place of the bare word.
 //!
@@ -2390,8 +2390,9 @@ mod tests {
         assert_eq!(cell(&stage, 6, 1).fg, palette.get(Tones::TITLE), "nor the detail box's name");
     }
 
-    /// The count a stack's drop asks for stands over the list box, drawn
-    /// after the dimming, so it is never dimmed.
+    /// The count a stack's drop asks for stands over the list box, its
+    /// right edge on the list's, drawn after the dimming, so it is never
+    /// dimmed.
     #[test]
     fn the_drop_count_stands_over_the_list_box_undimmed() {
         let mut stage = over_a_map();
@@ -2402,9 +2403,32 @@ mod tests {
         let y = rows.iter().position(|r| r.contains("Drop")).expect("the count prompt is up") as i32;
         let row = &rows[y as usize];
         let question = row.find("Drop").map(|i| row[..i].chars().count() as i32).unwrap();
-        assert_eq!(question, 24 + 2, "over the list, inside its own frame: {row:?}");
+        assert_eq!(row.chars().nth(39), Some('\u{2502}'), "its right edge on the list's: {row:?}");
         let palette = stage.app.world().resource::<Palette>().clone();
         assert_eq!(stage.app.world().resource::<Terminal>().get(question, y).unwrap().fg, palette.get(Tones::TEXT), "in its own colours, undimmed");
+    }
+
+    /// The count a stack's drop asks for grows to the left of a list box
+    /// too narrow for it, over the detail box, so it says its question and
+    /// its keys whole.
+    #[test]
+    fn the_drop_count_over_a_narrow_list_says_its_question_and_keys_whole() {
+        let mut stage = Stage::new_with(InventoryPanel::new(GridRect::new(44, 0, 16, 8), GridRect::new(4, 0, 40, 12)).title("Bag"), |app| {
+            app.add_plugins(atglyph_render::MapViewPlugin::new(GridRect::new(0, 0, 60, 20)));
+        })
+        .screen(60, 24);
+        let knives = stage.app.world_mut().spawn((Item, Name::new("knife"), Stack { key: 1, count: 3 })).id();
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![knives] });
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        stage.press(InventoryKeys::default().drop.key);
+        let rows = stage.rows();
+        assert!(rows.iter().any(|r| r.contains("Drop how many knives?")), "the question whole: {rows:#?}");
+        let foot = rows.iter().find(|r| r.contains("fewer or more")).expect("the prompt's keys");
+        assert!(foot.contains("esc back"), "its keys whole: {foot:?}");
+        assert!(foot.trim_end().ends_with('\u{2518}') && foot.chars().count() <= 60, "its right edge on the list's: {foot:?}");
     }
 
     /// On the fresh list the detail box's buttons are drawn but muted,
@@ -2492,6 +2516,7 @@ mod tests {
         }
         assert_eq!(menu(&stage), (6, true));
         assert!(stage.rows().iter().any(|r| r.contains("g) pebble 6")), "the row walked to is in view: {:#?}", stage.rows());
+        assert_eq!(detail(&stage)[0], "pebble 6", "and the detail box describes it");
     }
 
     /// A direction bound to a letter does not walk while navigating either,
