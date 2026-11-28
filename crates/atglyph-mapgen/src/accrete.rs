@@ -1461,13 +1461,13 @@ pub(crate) mod tests {
     }
 
     /// Brogue's rows for the three new shapes, its compact cave the blob.
-    fn brogue_circle() -> Circle {
+    fn round_room() -> Circle {
         Circle { name: "circle".into(), radius: (2, 4), large_pct: 5, large: (4, 10), pillar_over: 6, pillar_pct: 50, join: Join::Door }
     }
-    fn brogue_chunky() -> Chunky {
+    fn chunky_room() -> Chunky {
         Chunky { name: "chunky".into(), chunks: (2, 8), radius: 2, spread: 3, within: (79, 29), join: Join::Door }
     }
-    fn brogue_cave() -> Blob {
+    fn compact_cave() -> Blob {
         let rule = BlobRule { seeded_pct: 55, rounds: 5, born: 6, survives: 4 };
         Blob { name: "cave".into(), w: (3, 12), h: (4, 8), rule, join: Join::Door }
     }
@@ -1518,7 +1518,7 @@ pub(crate) mod tests {
     #[test]
     fn a_chunky_room_is_one_four_connected_piece_of_at_least_its_first_circle() {
         par_seeds(seeds(0..200), |s| {
-            let piece = brogue_chunky().draw(&mut stream(s));
+            let piece = chunky_room().draw(&mut stream(s));
             assert!(piece.cells.len() >= 21, "seed {s}: {} cells, fewer than its first circle", piece.cells.len());
             assert!(one_region(&piece.cells), "seed {s}: the chunks are not one piece");
             assert!(!piece.sites.is_empty(), "seed {s}: it offers somewhere to join");
@@ -1527,7 +1527,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_new_shape_draws_within_its_ranges_over_a_span_of_seeds() {
-        let (circle, chunky, cave) = (brogue_circle(), brogue_chunky(), brogue_cave());
+        let (circle, chunky, cave) = (round_room(), chunky_room(), compact_cave());
         for s in 0..200 {
             let mut rng = stream(s);
             let c = circle.draw(&mut rng);
