@@ -1,17 +1,20 @@
-//! Finishing passes over rock, corners and liquids: facing rock with wall,
-//! opening the corners two walkers could not slip between, and merging
-//! liquids a thin wall parts.
+//! Finishing passes over rock, corners, liquids and doors: facing rock with
+//! wall, opening the corners two walkers could not slip between, merging
+//! liquids a thin wall parts, and finishing the doors.
 //!
-//! All three come from Brogue, which runs them as the clean-up of a level.
+//! All four come from Brogue, which runs them as the clean-up of a level.
 //! [`ExposeWalls`] leaves wall only where it can be seen,
 //! [`OpenDiagonals`] removes every place two passable cells touch at a
-//! corner alone, and [`MergeLiquids`] dissolves the walls one cell thick
-//! inside a body of liquid and joins touching bodies of one kind.
+//! corner alone, [`MergeLiquids`] dissolves the walls one cell thick
+//! inside a body of liquid and joins touching bodies of one kind, and
+//! [`FinishDoors`] opens the doors that guard nothing and keeps and hides
+//! the rest at a share.
 
 use atglyph_core::{Grid2D, Point, Steps};
 use atglyph_grid::{BitGrid, TileId};
 use rand::Rng;
 
+use crate::accrete::Opening;
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::lakes::take_out_of_areas;
@@ -204,6 +207,99 @@ impl Pass for MergeLiquids {
     }
 }
 
+/// Finishes the doors growth left: a door that guards nothing is opened,
+/// the rest are kept at a share and some of those hidden, as Brogue lays
+/// its doors and later finishes them.
+///
+/// Each cell whose ground is [`door`](Self::door), row by row, takes the
+/// first of these that holds:
+///
+/// 1. Open both across and down, a cell either side across and a cell
+///    either side down being neither opaque nor impassable: it stands at
+///    a corner or in the open, not in a wall, so it becomes `floor`.
+/// 2. Three or more of its four neighbours blocking a walk, solid or a
+///    liquid underfoot: it stands at the end of nothing, so it becomes
+///    `floor`.
+/// 3. Else at [`keep_pct`](Self::keep_pct) it stays a door, and otherwise
+///    becomes `floor`; a door kept becomes [`wall`](Self::wall) at
+///    [`secret_pct`](Self::secret_pct), published as a [`SecretCell`] that
+///    is a door, numbered after every secret published before it, joining
+///    what the [`Opening`] it stands on joins or `(0, 0)` where none does.
+///
+/// Brogue's two steps are one pass here: the share kept is its turning a
+/// door site into a door at 60% once the level is carved, and the rest
+/// its finishing of doors at the end, whose secret share rises with depth
+/// from nought to 67%. A cell beyond the map counts as solid. Each cell
+/// is changed as it is reached, so a door opened or hidden is what the
+/// doors after it see, and the draws come from the pass's own stream in
+/// that order, so a seed hides the same doors.
+///
+/// Unlike [`HideOpenings`](crate::HideOpenings), it makes no promise that
+/// a secret door is not the only way on, as Brogue makes none; a game
+/// that wants that promise keeps `secret_pct` at nought and hides with
+/// `HideOpenings`.
+/// Only the ground is read and changed, and every [`Opening`] is left as
+/// it was published.
+#[derive(Debug, Clone, Copy)]
+pub struct FinishDoors {
+    /// The door tile; no other cell is touched.
+    pub door: TileId,
+    /// What a door opened or not kept becomes.
+    pub floor: TileId,
+    /// What a hidden door is laid as.
+    pub wall: TileId,
+    /// Percent chance a door that guards something stays a door; Brogue's
+    /// is 60, and 100 keeps every one.
+    pub keep_pct: u32,
+    /// Percent chance a door kept is hidden; Brogue's is
+    /// `clamp((depth - 1) * 67 / 25, 0, 67)`.
+    pub secret_pct: u32,
+    /// The [`SecretCell::spot`] of every door hidden.
+    pub spot: u8,
+}
+
+impl Pass for FinishDoors {
+    fn name(&self) -> &'static str {
+        "finish_doors"
+    }
+    fn phase(&self) -> Phase {
+        Phase::Connect
+    }
+    fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
+        let tables = ctx.tiles().tables();
+        let solid = |t: TileId| tables.opaque[t.index()] && !tables.passable[t.index()];
+        let blocks = |t: Option<TileId>| t.is_none_or(|t| solid(t) || tables.footing[t.index()].is_liquid());
+        let openings: Vec<Opening> = ctx.outputs().iter::<Opening>().cloned().collect();
+        let mut group = ctx.outputs().iter::<SecretCell>().map(|s| s.group + 1).max().unwrap_or(0);
+        let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
+        for y in 0..h {
+            for x in 0..w {
+                let p = Point::new(x, y);
+                if ctx.terrain().get(p) != Some(self.door) {
+                    continue;
+                }
+                let at = |dx: i32, dy: i32| ctx.terrain().get(Point::new(x + dx, y + dy));
+                let open = |t: Option<TileId>| t.is_some_and(|t| !solid(t));
+                let (left, right, up, down) = (at(-1, 0), at(1, 0), at(0, -1), at(0, 1));
+                let orphan = (open(left) || open(right)) && (open(up) || open(down));
+                let blocked = [left, right, up, down].into_iter().filter(|t| blocks(*t)).count();
+                let to = if orphan || blocked >= 3 || ctx.rng().random_range(0..100) >= self.keep_pct {
+                    self.floor
+                } else if ctx.rng().random_range(0..100) < self.secret_pct {
+                    let joins = openings.iter().find(|o| o.cells.contains(&p)).map_or((0, 0), |o| o.areas);
+                    ctx.emit(SecretCell { at: p, is: self.door, spot: self.spot, group, joins });
+                    group += 1;
+                    self.wall
+                } else {
+                    continue;
+                };
+                ctx.terrain_mut().set(p, to);
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,14 +324,15 @@ mod tests {
     /// A registry whose rock and wall are both solid, plus floor, and
     /// a map drawn from `rows`: `.` floor, `#` rock, `W` wall, `+` a shut
     /// door, `~` shallow water (walkable and not opaque), `:` a chasm and
-    /// `=` lava (each neither opaque nor passable).
+    /// `=` lava (each neither opaque nor passable, and each a liquid
+    /// underfoot).
     fn drawn(rows: &[&str]) -> Rig {
         use atglyph_grid::TileProps;
         let mut tiles = TileRegistry::standard();
         let rock = tiles.register(TileProps::wall("rock")).unwrap();
         let shallows = tiles.register(TileProps::floor("shallows")).unwrap();
-        let chasm = tiles.register(TileProps::named("chasm")).unwrap();
-        let lava = tiles.register(TileProps::named("lava")).unwrap();
+        let chasm = tiles.register(TileProps::named("chasm").footing(atglyph_grid::Footing::Drop)).unwrap();
+        let lava = tiles.register(TileProps::named("lava").footing(atglyph_grid::Footing::Molten)).unwrap();
         let (wall, floor, door) = (tiles.expect("wall"), tiles.expect("floor"), tiles.expect("door_closed"));
         let legend = vec![('.', floor), ('#', rock), ('W', wall), ('+', door), ('~', shallows), (':', chasm), ('=', lava)];
         let mut ctx = BaseContext::blank(rows[0].len() as i32, rows.len() as i32, tiles, rock);
@@ -389,5 +486,91 @@ mod tests {
         assert_eq!(rig.ctx.terrain().get(Point::new(2, 1)), Some(rig.chasm));
         let area = rig.ctx.outputs().first::<crate::accrete::Area>().unwrap();
         assert!(!area.cells.contains(&Point::new(2, 1)), "the merged cell left its area");
+    }
+
+    /// `rows` with its doors finished at `keep_pct` and `secret_pct`, run
+    /// at `seed`, with `before` emitted first.
+    fn finished(rows: &[&str], keep_pct: u32, secret_pct: u32, seed: u64, before: impl FnOnce(&mut Rig)) -> Rig {
+        let mut rig = drawn(rows);
+        before(&mut rig);
+        let pass = FinishDoors { door: rig.door, floor: rig.floor, wall: rig.wall, keep_pct, secret_pct, spot: 7 };
+        Chain::new().then(pass).run(&mut rig.ctx, RunSeed(seed)).unwrap();
+        rig
+    }
+
+    /// `rows` finished keeping every door and hiding none, drawn again.
+    fn kept(rows: &[&str]) -> Vec<String> {
+        let rig = finished(rows, 100, 0, 1, |_| {});
+        picture(&rig.ctx, &rig)
+    }
+
+    #[test]
+    fn a_door_open_both_across_and_down_becomes_floor() {
+        // Open to the right and above: an orphan, though only two of its
+        // neighbours are solid.
+        assert_eq!(kept(&["#.#", "#+.", "###"]), pictured(&["#.#", "#..", "###"]));
+        // A chasm is not solid, so a door with one across and floor below
+        // is open both ways too.
+        assert_eq!(kept(&["###", ":+#", "#.#"]), pictured(&["###", ":.#", "#.#"]));
+        // A door in a wall, open across alone, stays.
+        let wall = [".#.", ".+.", ".#."];
+        assert_eq!(kept(&wall), pictured(&wall));
+    }
+
+    #[test]
+    fn a_door_with_three_blocked_neighbours_becomes_floor() {
+        // Three walls round it.
+        assert_eq!(kept(&["###", "#+.", "###"]), pictured(&["###", "#..", "###"]));
+        // Two walls and a liquid underfoot across, whether a chasm or lava.
+        assert_eq!(kept(&["###", ":+.", "###"]), pictured(&["###", ":..", "###"]));
+        assert_eq!(kept(&["###", "=+.", "###"]), pictured(&["###", "=..", "###"]));
+        // Shallows are ground, so two walls and shallows leave the door.
+        let shallows = ["###", "~+.", "###"];
+        assert_eq!(kept(&shallows), pictured(&shallows));
+    }
+
+    /// A row of rooms, each wall between two of them holding a door.
+    const DOORS: [&str; 3] = [".........", "#+#+#+#+#", "........."];
+
+    #[test]
+    fn doors_are_kept_at_their_share_and_hidden_at_theirs() {
+        for seed in 0..8 {
+            let all = |keep, secret| {
+                let rig = finished(&DOORS, keep, secret, seed, |_| {});
+                picture(&rig.ctx, &rig)[1].clone()
+            };
+            assert_eq!(all(100, 0), "#+#+#+#+#", "seed {seed}: every door kept, none hidden");
+            assert_eq!(all(0, 100), "#.#.#.#.#", "seed {seed}: no door kept, so none is hidden");
+            assert_eq!(all(100, 100), "#W#W#W#W#", "seed {seed}: every door kept and every one hidden");
+        }
+        // At a share between, the same seed finishes the same doors.
+        let once = |seed| {
+            let rig = finished(&DOORS, 50, 50, seed, |_| {});
+            picture(&rig.ctx, &rig)
+        };
+        for seed in 0..8 {
+            assert_eq!(once(seed), once(seed), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn every_hidden_door_is_published_as_a_secret_of_the_door_it_is() {
+        let rig = finished(&DOORS, 100, 100, 3, |rig| {
+            // A secret some pass hid before, and openings on two of the
+            // four doors.
+            rig.ctx.emit(SecretCell { at: Point::new(0, 0), is: rig.floor, spot: 2, group: 0, joins: (4, 4) });
+            for (x, areas) in [(3, (1, 2)), (7, (3, 4))] {
+                let cells = vec![Point::new(x, 1)];
+                rig.ctx.emit(crate::accrete::Opening { cells, facing: atglyph_core::Direction::South, areas, join: crate::accrete::Join::Door });
+            }
+        });
+        let secrets: Vec<SecretCell> = rig.ctx.outputs().iter::<SecretCell>().copied().skip(1).collect();
+        let door = |x: i32, group: u32, joins: (usize, usize)| SecretCell { at: Point::new(x, 1), is: rig.door, spot: 7, group, joins };
+        // Numbered after the secret already there, in the order scanned,
+        // each joining what the opening it stands on joins, or nothing.
+        assert_eq!(secrets, [door(1, 1, (0, 0)), door(3, 2, (1, 2)), door(5, 3, (0, 0)), door(7, 4, (3, 4))]);
+        for s in &secrets {
+            assert_eq!(rig.ctx.terrain().get(s.at), Some(rig.wall), "{:?} is laid as wall", s.at);
+        }
     }
 }

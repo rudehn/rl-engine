@@ -80,7 +80,9 @@
 //! [`Surveyed`] with an [`AreaFacts`] per area, and [`Require`] fails a
 //! place that falls short, for [`Chain::run_retrying`] to build again.
 //! [`HideOpenings`] walls over a loop's shortcut or a dead end's one door
-//! and publishes each cell as a [`SecretCell`], never one the way down needs.
+//! and publishes each cell as a [`SecretCell`], never one the way down needs;
+//! [`FinishDoors`] opens the doors that guard nothing, keeps the rest at a
+//! share and hides some of those, with no such promise, as Brogue does.
 //! [`StampPicks`] places the picks a run's pool drew for a place in the
 //! areas each [`Prefer`]s, the most secluded, a dead end, a junction or a
 //! room behind a secret, a piece stamped and a dressing published as a
@@ -153,7 +155,7 @@ pub use cave::Cave;
 pub use chain::{BuildError, Chain, Pass, Phase};
 pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
-pub use finish::{ExposeWalls, MergeLiquids, OpenDiagonals};
+pub use finish::{ExposeWalls, FinishDoors, MergeLiquids, OpenDiagonals};
 pub use lakes::{Bridge, BridgeFlanks, BridgeWorth, Bridges, Lake, Lakes};
 pub use liquids::{LiquidKind, Liquids, LiquidsOver, Veins};
 pub use loops::{LoopOrder, LoopPairs, OpenLoops};

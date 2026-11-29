@@ -15,6 +15,11 @@
 //! prefab, whose entries were drawn by hand. And nothing is hidden that
 //! makes the walk from the way in to the way down any longer, so a player
 //! who never finds a secret still walks the place as it was grown.
+//!
+//! [`FinishDoors`](crate::FinishDoors) hides doors too, as Brogue does,
+//! and makes neither promise: a door it hides may be the only way on. A
+//! place that must be walkable without finding a secret hides with
+//! `HideOpenings` alone.
 
 use atglyph_core::{Grid2D, Point};
 use atglyph_grid::{BitGrid, Terrain, TileId, TileTables};
@@ -31,13 +36,16 @@ use crate::survey::Surveyed;
 /// One cell a place hid: wall now, and what it is once found.
 ///
 /// Every cell of one opening shares a [`group`](Self::group), so a mouth
-/// wider than a cell is found whole rather than a cell at a time. A
+/// wider than a cell is found whole rather than a cell at a time. Of the
+/// secrets [`HideOpenings`] publishes, a
 /// hidden room is the one of two different [`joins`](Self::joins) whose
 /// [`AreaFacts::dead_end`](crate::AreaFacts::dead_end) is set. A loop's
 /// shortcut joins two areas neither of which is, since a dead end's one
 /// door is never part of a loop, or names one area twice when the loop
 /// runs through that area's own wall, which hides no room even in a dead
-/// end.
+/// end. A door [`FinishDoors`](crate::FinishDoors) hid may be any of
+/// these, or the only way on, and names `(0, 0)` where no opening stands
+/// on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecretCell {
     /// Where.
@@ -46,12 +54,15 @@ pub struct SecretCell {
     pub is: TileId,
     /// Percent chance a turn of being spotted while in sight, the unit a
     /// hidden prop's chance is given in: [`HideOpenings::loop_spot`] or
-    /// [`HideOpenings::room_spot`], by what it hides.
+    /// [`HideOpenings::room_spot`], by what it hides, or
+    /// [`FinishDoors::spot`](crate::FinishDoors::spot).
     pub spot: u8,
     /// The opening it hides, numbered from nought in the order they were
-    /// hidden.
+    /// hidden, by every pass that hides, so no two passes' share one.
     pub group: u32,
-    /// The two areas its opening joins, by [`Area::index`].
+    /// The two areas its opening joins, by [`Area::index`], or `(0, 0)`
+    /// for a door [`FinishDoors`](crate::FinishDoors) hid that no opening
+    /// names.
     pub joins: (usize, usize),
 }
 
@@ -320,11 +331,12 @@ impl Pass for HideOpenings {
             }
         }
 
-        for (group, (i, was)) in hidden.into_iter().enumerate() {
+        let first = ctx.outputs().iter::<SecretCell>().map(|s| s.group + 1).max().unwrap_or(0);
+        for (n, (i, was)) in hidden.into_iter().enumerate() {
             let o = &openings[i];
-            let spot = if (group as u32) < rooms_hidden { self.room_spot } else { self.loop_spot };
+            let spot = if (n as u32) < rooms_hidden { self.room_spot } else { self.loop_spot };
             for (at, is) in o.cells.iter().zip(was) {
-                ctx.emit(SecretCell { at: *at, is, spot, group: group as u32, joins: o.areas });
+                ctx.emit(SecretCell { at: *at, is, spot, group: first + n as u32, joins: o.areas });
             }
         }
         Ok(())
@@ -628,5 +640,15 @@ mod tests {
         let mut ctx = two_rooms();
         let err = Chain::new().then(Survey).then(HideOpenings { loops: (2, 1), ..ASKED }).run(&mut ctx, RunSeed(0)).unwrap_err();
         assert!(err.reason.contains("loops"), "{}", err.reason);
+    }
+
+    #[test]
+    fn an_opening_hidden_after_other_secrets_is_numbered_after_them() {
+        let mut ctx = curled();
+        let door = ctx.tiles().expect("door_closed");
+        ctx.emit(SecretCell { at: Point::new(0, 0), is: door, spot: 1, group: 4, joins: (0, 0) });
+        Chain::new().then(Survey).then(HideOpenings { loops: (0, 0), rooms: (1, 1), ..ASKED }).run(&mut ctx, RunSeed(0)).unwrap();
+        let groups: Vec<(u32, u8)> = secrets(&ctx).iter().map(|s| (s.group, s.spot)).collect();
+        assert_eq!(groups, [(4, 1), (5, 5)], "the room's door is the next group, still at a room's spot");
     }
 }
