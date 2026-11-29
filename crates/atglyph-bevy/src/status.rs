@@ -24,7 +24,9 @@
 //! (`keep_status_resists`, into `StatusResists`), and what the
 //! holder's own kind changes while it holds one (`keep_while_holding`,
 //! from `WhileHolding`). A status that stumbles turns its holder's
-//! chosen step a random open way (`stumble`, on `StumbleRng`).
+//! chosen step a random open way (`stumble`, on `StumbleRng`). One that
+//! falters loses its holder a share of its turns (`pass_held_turns`, on
+//! `FalterRng`).
 //! Part of [`CorePlugin`](crate::plugin::CorePlugin): the statuses
 //! themselves are content, in [`Registries`], and a game that registers
 //! none has nothing to tick, so there is nothing to turn on. Without
@@ -133,6 +135,17 @@ pub enum StatusEvent {
         /// Who.
         target: Entity,
         /// Which.
+        status: StatusId,
+    },
+    /// It took a turn from its holder, spent as a wait: a
+    /// [`falters`](atglyph_rules::StatusDef::falters) status that came up.
+    /// Not written for a status that
+    /// [`skips_turns`](atglyph_rules::StatusDef::skips_turns), which takes
+    /// every turn and says so once, when it begins.
+    Faltered {
+        /// Whose turn was lost.
+        target: Entity,
+        /// Which status took it.
         status: StatusId,
     },
     /// Its time ran out.
@@ -308,16 +321,29 @@ pub(crate) fn pass_held_turns(
     mut acting: ResMut<Acting>,
     mut spent: MessageWriter<ActionDone>,
     registries: Option<Res<Registries>>,
+    mut events: MessageWriter<StatusEvent>,
+    mut rng: Option<ResMut<FalterRng>>,
     holders: Query<(Entity, &ActiveStatuses), With<MyTurn>>,
 ) {
     let Some(registries) = registries.as_deref() else { return };
     for (actor, statuses) in &holders {
+        let mut lost = None;
         if statuses.taking_turns(&registries.statuses).is_none() {
-            continue;
+            let Some((status, pct)) = statuses.falters(&registries.statuses) else { continue };
+            if pct < 100 {
+                let rng = &mut rng.as_deref_mut().expect("a status that stumbles or falters draws from the run's seed, which CorePlugin asks for").0;
+                if rng.random_range(0..100) >= pct {
+                    continue;
+                }
+            }
+            lost = Some(status);
         }
         acting.claim_decision(actor);
         if acting.claim_action(actor) {
             spent.write(ActionDone { actor, cost: BASE_ACTION_COST, pace: crate::turn::Pace::Other });
+        }
+        if let Some(status) = lost {
+            events.write(StatusEvent::Faltered { target: actor, status });
         }
     }
 }
@@ -726,6 +752,17 @@ impl crate::seed::StreamDomain for StumbleDomain {
     const DOMAIN: atglyph_core::SeedDomain = crate::seed::STUMBLE;
 }
 
+/// The draws a faltering holder's lost turns are rolled from: a stream of
+/// the run's own, so a lost turn never shifts a blow's roll or a stumble.
+pub(crate) type FalterRng = crate::seed::RunRng<FalterDomain>;
+
+/// The domain [`FalterRng`] draws under.
+pub(crate) struct FalterDomain;
+
+impl crate::seed::StreamDomain for FalterDomain {
+    const DOMAIN: atglyph_core::SeedDomain = crate::seed::FALTER;
+}
+
 /// Turns a holder's chosen step or bump a random way among those open to
 /// it, as often as the keenest status on it that
 /// [`stumbles`](atglyph_rules::StatusDef::stumbles) says, the player's walk and
@@ -759,7 +796,7 @@ pub(crate) fn stumble(
         if open.is_empty() {
             return None;
         }
-        let rng = &mut rng.as_deref_mut().expect("a status that stumbles draws from the run's seed, which CorePlugin asks for").0;
+        let rng = &mut rng.as_deref_mut().expect("a status that stumbles or falters draws from the run's seed, which CorePlugin asks for").0;
         atglyph_rules::status::stumble(Some(pct), &open, rng)
     };
     for step in steps.read() {
@@ -774,10 +811,10 @@ pub(crate) fn stumble(
     }
 }
 
-/// Whether any registered status stumbles: what makes the run's seed a
-/// requirement of the statuses, which otherwise draw nothing.
-fn any_stumbles(world: &World) -> bool {
-    world.get_resource::<Registries>().is_some_and(|r| r.statuses.iter().any(|(_, def)| def.stumbles.is_some()))
+/// Whether any registered status stumbles or falters: what makes the run's
+/// seed a requirement of the statuses, which otherwise draw nothing.
+fn any_draws(world: &World) -> bool {
+    world.get_resource::<Registries>().is_some_and(|r| r.statuses.iter().any(|(_, def)| def.stumbles.is_some() || def.falters.is_some()))
 }
 
 /// Statuses: what is afflicted, what it costs each turn, what cures it,
@@ -820,9 +857,16 @@ pub(crate) fn build(app: &mut App) {
         .add_systems(Turn, stumble.in_set(DecideSet::Statuses))
         .add_systems(Turn, perceive_statuses.in_set(crate::plugin::PerceiveSet::Annotate));
     // Derived whenever a seed is given, and asked for only where a status
-    // stumbles: a game whose statuses never draw needs no seed for them.
+    // stumbles or falters: a game whose statuses never draw needs no seed
+    // for them.
     crate::seed::derive_stream::<StumbleRng>(app);
-    crate::plugin::needs_when::<crate::seed::Seed>(app, "CorePlugin's statuses", "`Seed(RunSeed(n))`, which a status that stumbles draws from", any_stumbles);
+    crate::seed::derive_stream::<FalterRng>(app);
+    crate::plugin::needs_when::<crate::seed::Seed>(
+        app,
+        "CorePlugin's statuses",
+        "`Seed(RunSeed(n))`, which a status that stumbles or falters draws from",
+        any_draws,
+    );
 }
 
 /// Tells the mind holding the turn which statuses it and everyone it sees
@@ -1234,6 +1278,65 @@ mod tests {
         pass(&mut app, player);
         assert_eq!(asked.load(Ordering::Relaxed), 1, "free, it is asked again");
         assert_eq!(app.world().get::<Position>(walker).unwrap().0, start.offset(3, 1), "and walks");
+    }
+
+    /// A world as `held_arena` makes it with a seeded run and one status,
+    /// `queasy`, that falters `pct` percent, and a walker that holds it.
+    fn faltering_arena(pct: u32) -> (App, Entity, Entity, Arc<AtomicU32>, StatusId) {
+        let (mut app, start, player, _) = held_arena(|app| {
+            app.insert_resource(crate::seed::Seed(RunSeed(7)));
+        });
+        let statuses = Registry::from_defs(vec![StatusDef::new("queasy").falters(pct)]).unwrap();
+        let queasy = statuses.expect("queasy");
+        app.world_mut().resource_mut::<Registries>().statuses = statuses;
+        let (walker, asked) = walker(&mut app, start);
+        app.world_mut().write_message(ApplyStatus { target: walker, status: queasy, turns: UNTIL_CURED, by: None, held_by: None });
+        (app, player, walker, asked, queasy)
+    }
+
+    /// Every `Faltered` the app has written since it was last drained.
+    fn faltered(app: &mut App) -> Vec<StatusEvent> {
+        app.world_mut().resource_mut::<Messages<StatusEvent>>().drain().filter(|e| matches!(e, StatusEvent::Faltered { .. })).collect()
+    }
+
+    #[test]
+    fn a_holder_that_always_falters_loses_every_turn_and_is_told_so() {
+        let (mut app, player, walker, asked, queasy) = faltering_arena(100);
+        let mut told = Vec::new();
+        for _ in 0..3 {
+            pass(&mut app, player);
+            told.extend(faltered(&mut app));
+        }
+        assert_eq!(told, vec![StatusEvent::Faltered { target: walker, status: queasy }; 3]);
+        assert_eq!(spent_by(&app, walker), vec![BASE_ACTION_COST; 3], "three turns lost, each spent as a wait");
+        assert_eq!(asked.load(Ordering::Relaxed), 0, "and its mind asked on none of them");
+    }
+
+    #[test]
+    fn a_holder_that_falters_a_quarter_of_the_time_loses_about_a_quarter_of_its_turns() {
+        let (mut app, player, _, asked, _) = faltering_arena(25);
+        let mut lost = 0;
+        for _ in 0..400 {
+            pass(&mut app, player);
+            lost += faltered(&mut app).len();
+        }
+        assert!((70..=130).contains(&lost), "{lost} of 400 turns lost");
+        assert!(asked.load(Ordering::Relaxed) > 0, "and the turns it kept were its own");
+    }
+
+    /// The run's seed is asked for by the statuses where one of them
+    /// falters, and then loudly when play begins.
+    #[test]
+    #[should_panic(expected = "a status that stumbles or falters draws from")]
+    fn a_game_with_a_status_that_falters_and_no_seed_is_told_so_when_play_begins() {
+        let mut app = headless_app();
+        app.add_plugins(crate::fov::FovPlugin);
+        let start = crate::testing::ground(&mut app);
+        app.insert_resource(Registries { statuses: Registry::from_defs(vec![StatusDef::new("queasy").falters(25)]).unwrap(), ..Default::default() });
+        app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap));
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
     }
 
     /// The one way a key reaches a player who is held: the status landed
@@ -1965,7 +2068,7 @@ mod tests {
     /// The run's seed is asked for by the statuses only where one of them
     /// stumbles, and then loudly when play begins.
     #[test]
-    #[should_panic(expected = "a status that stumbles draws from")]
+    #[should_panic(expected = "a status that stumbles or falters draws from")]
     fn a_game_with_a_status_that_stumbles_and_no_seed_is_told_so_when_play_begins() {
         let mut app = headless_app();
         app.add_plugins(crate::fov::FovPlugin);

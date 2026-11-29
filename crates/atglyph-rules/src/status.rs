@@ -153,6 +153,12 @@ pub struct StatusDef {
     /// percent rather than a flag, so a stagger that sends one step in
     /// four astray is the same field as a confusion that sends every one.
     pub stumbles: Option<u32>,
+    /// The percent of its holder's turns lost, each spent as a wait before
+    /// the holder is asked what to do, `1..=100`. `None` loses none. A
+    /// percent rather than a flag like `skips_turns`, so a holder that
+    /// loses one turn in four is the same field as one that loses every
+    /// turn.
+    pub falters: Option<u32>,
 }
 
 fn refresh() -> Stacking {
@@ -181,6 +187,7 @@ impl StatusDef {
             resists: Resistances::new(),
             side: None,
             stumbles: None,
+            falters: None,
         }
     }
 
@@ -281,6 +288,12 @@ impl StatusDef {
         self.stumbles = Some(pct);
         self
     }
+
+    /// Takes `pct` percent of its holder's turns while it lasts.
+    pub fn falters(mut self, pct: u32) -> Self {
+        self.falters = Some(pct);
+        self
+    }
 }
 
 impl Named for StatusDef {
@@ -331,6 +344,8 @@ struct Authored {
     side: Option<String>,
     #[serde(default)]
     stumbles: Option<u32>,
+    #[serde(default)]
+    falters: Option<u32>,
 }
 
 impl Named for Authored {
@@ -384,6 +399,8 @@ impl Named for Authored {
 ///   to its own when it ends. Absent, the side is left alone.
 /// - `stumbles`: the percent, `1` to `100`, of its holder's steps and bumps
 ///   turned a random open way while it lasts. Absent, none are.
+/// - `falters`: the percent, `1` to `100`, of its holder's turns lost while
+///   it lasts. Absent, none are.
 ///
 /// Reports every unknown name in the file at once.
 pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, ContentError> {
@@ -450,6 +467,9 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, Conten
         if let Some(pct) = a.stumbles.filter(|pct| !(1..=100).contains(pct)) {
             errors.push(format!("{}: `stumbles` of {pct} is not a percent of steps; it runs from 1 to 100", a.name));
         }
+        if let Some(pct) = a.falters.filter(|pct| !(1..=100).contains(pct)) {
+            errors.push(format!("{}: `falters` of {pct} is not a percent of turns; it runs from 1 to 100", a.name));
+        }
         let mut resists = Resistances::new();
         for (kind, pct) in &a.resists {
             match names.damage_kind(kind) {
@@ -483,6 +503,7 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, Conten
             resists,
             side,
             stumbles: a.stumbles,
+            falters: a.falters,
         });
     }
     if !errors.is_empty() {
@@ -702,6 +723,20 @@ impl Statuses {
     /// astray, if any does.
     pub fn stumbles(&self, defs: &Registry<StatusDef>) -> Option<u32> {
         self.active.iter().filter_map(|s| defs.get(s.id).stumbles).max()
+    }
+
+    /// The held status that takes the highest percent of the actor's turns,
+    /// with that percent, if any does. The first held wins a tie.
+    pub fn falters(&self, defs: &Registry<StatusDef>) -> Option<(StatusId, u32)> {
+        let mut keenest: Option<(StatusId, u32)> = None;
+        for s in &self.active {
+            if let Some(pct) = defs.get(s.id).falters
+                && keenest.is_none_or(|(_, best)| pct > best)
+            {
+                keenest = Some((s.id, pct));
+            }
+        }
+        keenest
     }
 
     /// Wakes the actor: cures every status that sleeps, modifiers and all,
@@ -1354,6 +1389,32 @@ mod tests {
         ]"#;
         let Err(ContentError::Invalid(errs)) = load(bad, &names) else { panic!("a bad file loaded") };
         assert_eq!(errs.len(), 6, "{errs:#?}");
+    }
+
+    #[test]
+    fn a_falter_outside_one_to_a_hundred_is_refused_at_load() {
+        let (stats, kinds) = vocabulary();
+        let names = Names::new().stats(&stats).damage_kinds(&kinds);
+        let ok = load("#![enable(implicit_some)]\n[(name: \"a\", falters: 1), (name: \"b\", falters: 100)]", &names).expect("the ends are percents");
+        assert_eq!(ok.get(ok.expect("a")).falters, Some(1));
+        for pct in [0, 101] {
+            let bad = format!("#![enable(implicit_some)]\n[(name: \"a\", falters: {pct})]");
+            let Err(ContentError::Invalid(errs)) = load(&bad, &names) else { panic!("{pct} loaded") };
+            assert_eq!(errs.len(), 1, "{errs:#?}");
+        }
+    }
+
+    #[test]
+    fn the_keenest_held_falter_is_the_one_that_counts() {
+        let defs = Registry::from_defs(vec![StatusDef::new("queasy").falters(25), StatusDef::new("sick").falters(60), StatusDef::new("plain")]).unwrap();
+        let (mut statuses, mut stats) = (Statuses::new(), Stats::new());
+        assert_eq!(statuses.falters(&defs), None);
+        statuses.apply(defs.expect("plain"), 3, None, &defs, &mut stats);
+        assert_eq!(statuses.falters(&defs), None, "a status that does not falter");
+        for name in ["queasy", "sick"] {
+            statuses.apply(defs.expect(name), 3, None, &defs, &mut stats);
+        }
+        assert_eq!(statuses.falters(&defs), Some((defs.expect("sick"), 60)));
     }
 
     #[test]
