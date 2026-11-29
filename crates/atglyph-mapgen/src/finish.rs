@@ -218,7 +218,8 @@ impl Pass for MergeLiquids {
 /// its machines' doors:
 ///
 /// 1. Open both across and down, a cell either side across and a cell
-///    either side down being neither opaque nor impassable: it stands at
+///    either side down being not solid, that is not both opaque and
+///    impassable, as [`ExposeWalls`] reads it: it stands at
 ///    a corner or in the open, not in a wall, so it becomes `floor`.
 /// 2. Three or more of its four neighbours blocking a walk, solid or a
 ///    liquid underfoot: it stands at the end of nothing, so it becomes
@@ -514,9 +515,13 @@ mod tests {
         // Open to the right and above: an orphan, though only two of its
         // neighbours are solid.
         assert_eq!(kept(&["#.#", "#+.", "###"]), pictured(&["#.#", "#..", "###"]));
-        // A chasm is not solid, so a door with one across and floor below
-        // is open both ways too.
-        assert_eq!(kept(&["###", ":+#", "#.#"]), pictured(&["###", ":.#", "#.#"]));
+        // A chasm is not solid though nobody walks it, so a door with one
+        // across and floor below is open both ways too, with only two
+        // neighbours blocking a walk.
+        assert_eq!(kept(&["#.#", ":+#", "#.#"]), pictured(&["#.#", ":.#", "#.#"]));
+        // A shut door is not solid either, so a door beside one across is
+        // open that way.
+        assert_eq!(kept(&["#.#", "#++", "#.#"]), pictured(&["#.#", "#..", "#.#"]));
         // A door in a wall, open across alone, stays.
         let wall = [".#.", ".+.", ".#."];
         assert_eq!(kept(&wall), pictured(&wall));
