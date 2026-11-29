@@ -88,14 +88,26 @@ pub struct AimAt {
     pub ability: AbilityId,
 }
 
-/// Whether each ability asked to be aimed is foreseen to do each ally good,
-/// worked out before the cursor opens, since foreseeing reads the whole
+/// Where a system that writes [`AimAt`] runs, so the foresight the cursor
+/// opens by is made after the request and before the cursor reads it. The
+/// engine's own panels and hotbar are in it; a game's own writer of
+/// [`AimAt`] puts itself in it too, or the cursor opens by the hurt-only
+/// rule for what it asked.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct AimAsk;
+
+/// Whether each ability asked to be aimed at allies is foreseen to do each
+/// actor good, worked out when it is asked, since foreseeing reads the whole
 /// world and the cursor changes it.
 ///
 /// What [`Abilities::helps`] says, per user, ability and actor: the rule
 /// the mind's tactic aims an ability at allies by, so the cursor opens on
-/// an ally a boon would help and not only on one that is hurt. Rebuilt
-/// every frame, and only for abilities aimed at allies.
+/// an ally a boon would help and not only on one that is hurt.
+///
+/// Kept for as long as the cursor it was made for is open, and dropped with
+/// the next request once none is, so the cursor's opening may be asked
+/// again while the cursor is up and answers as it did. It holds nothing for
+/// an ability never asked through [`AimAt`], which reads as nothing foreseen.
 #[derive(Resource, Debug, Default)]
 pub struct Foreseen(Vec<(Entity, AbilityId, Entity, Option<bool>)>);
 
@@ -106,26 +118,30 @@ impl Foreseen {
     }
 }
 
-/// Foresees what each ability asked to be aimed at allies would do each
-/// actor, for [`Foreseen`].
-fn foresee_aims(world: &mut World) {
-    let mut asked: Vec<(Entity, AbilityId)> = Vec::new();
-    if let Some(requests) = world.get_resource::<Messages<AimAt>>() {
-        asked.extend(requests.get_cursor().read(requests).map(|r| (r.user, r.ability)));
+/// Foresees what each ability newly asked to be aimed at allies would do
+/// each actor, for [`Foreseen`].
+fn foresee_aims(world: &mut World, mut seen: Local<bevy::ecs::message::MessageCursor<AimAt>>) {
+    let asked: Vec<(Entity, AbilityId)> =
+        world.get_resource::<Messages<AimAt>>().map_or_else(Vec::new, |m| seen.read(m).map(|r| (r.user, r.ability)).collect());
+    if asked.is_empty() {
+        return;
     }
-    let mut foreseen = Vec::new();
+    let aiming = world.get_resource::<TargetView>().is_some_and(TargetView::aiming);
+    let mut foreseen = if aiming { std::mem::take(&mut world.resource_mut::<Foreseen>().0) } else { Vec::new() };
+    foreseen.retain(|(u, a, _, _)| !asked.contains(&(*u, *a)));
+    let mut query = world.query_filtered::<Entity, (With<Actor>, Without<Dead>)>();
+    let actors: Vec<Entity> = query.iter(world).collect();
     if let Some(abilities) = world.get_resource::<Abilities>() {
         for (user, ability) in asked {
             if abilities.get(ability).aim != Aim::Ally {
                 continue;
             }
-            let mut actors = world.try_query_filtered::<Entity, (With<Actor>, Without<Dead>)>().expect("actors are queryable");
-            for on in actors.iter(world) {
+            for &on in &actors {
                 foreseen.push((user, ability, on, abilities.helps(ability, user, on, world)));
             }
         }
     }
-    world.insert_resource(Foreseen(foreseen));
+    world.resource_mut::<Foreseen>().0 = foreseen;
 }
 
 /// Open the targeting cursor on something carried whose use is aimed, to
@@ -316,7 +332,7 @@ impl Plugin for TargetViewPlugin {
         // `Modals` is plain data, so this plugin makes sure it exists rather
         // than panicking when added before `UiPlugin`.
         app.add_modal(TARGET_MODAL);
-        app.add_systems(Update, (foresee_aims.before(aim_cursor), aim_cursor).in_set(EngineSet::Input))
+        app.add_systems(Update, (foresee_aims.after(AimAsk).before(aim_cursor).run_if(on_message::<AimAt>), aim_cursor).in_set(EngineSet::Input))
             .add_systems(Update, collect_target.in_set(crate::ViewSet::Collect));
     }
 
@@ -491,7 +507,8 @@ impl Aiming<'_, '_> {
     /// nearest thing worth aiming at.
     ///
     /// [`Aim::worth_aiming_at`] is the rule the mind's tactic aims by, fed
-    /// what [`Foreseen`] says of the ability, so the cursor opens on what a
+    /// what [`Foreseen`] holds of the ability, which lasts while the cursor is
+    /// open so this may be asked again, so the cursor opens on what a
     /// monster would have picked, the user's own cell included when there
     /// is a hurt user to mend, and a player who
     /// just presses confirm gets the sensible shot. `None` when there is

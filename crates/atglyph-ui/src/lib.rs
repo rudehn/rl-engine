@@ -172,9 +172,9 @@ pub use player_keys::{Declined, Otherwise, PlayerKeysPlugin, PlayerKeysSet, Play
 pub use replay::ReplayPlugin;
 pub use tone::{Palette, Tone, ToneId, Tones, readable};
 pub use view::{
-    AbilityRow, AbilityView, AbilityViewPlugin, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin, EndingSection,
-    EndingView, EndingViewPlugin, FallsShort, GearLine, GearSlot, GearView, GearViewPlugin, GroundRow, GroundView, GroundViewPlugin, HotbarRow, HotbarView,
-    HotbarViewPlugin, InspectView, InspectViewPlugin, InventoryView, InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView,
+    AbilityRow, AbilityView, AbilityViewPlugin, AimAsk, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin,
+    EndingSection, EndingView, EndingViewPlugin, FallsShort, GearLine, GearSlot, GearView, GearViewPlugin, GroundRow, GroundView, GroundViewPlugin, HotbarRow,
+    HotbarView, HotbarViewPlugin, InspectView, InspectViewPlugin, InventoryView, InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView,
     NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin, OpenContainer, PartyView, PartyViewPlugin, Row, Seems, SheetView, SheetViewPlugin, TargetView,
     TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin, VitalsView, VitalsViewPlugin, WorkRow, target_modal,
 };
@@ -365,11 +365,11 @@ pub mod prelude {
 
     pub use crate::tone::{Palette, ToneId, Tones, readable};
     pub use crate::view::{
-        AbilityRow, AbilityView, AbilityViewPlugin, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin, EndingSection,
-        EndingView, FallsShort, GearView, GearViewPlugin, HotbarRow, HotbarView, HotbarViewPlugin, InspectView, InspectViewPlugin, InventoryView,
-        InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin, OpenContainer,
-        PartyView, PartyViewPlugin, Row, Seems, SheetView, SheetViewPlugin, TargetView, TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin, VitalsView,
-        VitalsViewPlugin, WorkRow, target_modal,
+        AbilityRow, AbilityView, AbilityViewPlugin, AimAsk, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin,
+        EndingSection, EndingView, FallsShort, GearView, GearViewPlugin, HotbarRow, HotbarView, HotbarViewPlugin, InspectView, InspectViewPlugin,
+        InventoryView, InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin,
+        OpenContainer, PartyView, PartyViewPlugin, Row, Seems, SheetView, SheetViewPlugin, TargetView, TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin,
+        VitalsView, VitalsViewPlugin, WorkRow, target_modal,
     };
 
     pub use crate::{UiPlugin, ViewSet};

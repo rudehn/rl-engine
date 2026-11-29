@@ -157,7 +157,7 @@ impl Plugin for AbilityPanel {
         app.add_modal(ABILITY_MODAL);
         app.add_message::<AimAt>();
         app.insert_resource(self.0.clone()).init_resource::<AbilityMenu>().init_resource::<AbilityKeys>().init_resource::<HotbarKeys>();
-        app.add_systems(Update, (ability_keys, menu_slot_keys, hotbar_keys).chain().in_set(EngineSet::Input))
+        app.add_systems(Update, (ability_keys, menu_slot_keys, hotbar_keys).chain().in_set(EngineSet::Input).in_set(crate::view::target::AimAsk))
             .add_systems(Update, draw_abilities.in_set(PresentSet::Overlay));
     }
 
@@ -497,6 +497,38 @@ mod tests {
         assert_eq!(said(&stage), vec!["Nothing on 9."], "and says so, with no turn spent");
         let controls = stage.app.world().resource::<crate::controls::Controls>();
         assert!(controls.find("Abilities", "use the abilities on a slot").is_some(), "listed on the controls screen");
+    }
+
+    /// A boon in a hotbar slot, pressed as a player would, opens the cursor
+    /// on an ally that is not hurt but lacks it: the foresight is made after
+    /// the key's request and before the cursor reads it.
+    #[test]
+    fn a_hotbar_key_for_a_boon_opens_the_cursor_on_an_ally_it_would_help() {
+        let mut stage = staged();
+        let bless = stage.app.world().resource::<atglyph_bevy::Abilities>().expect("bless");
+        let hearty = stage.app.world().resource::<atglyph_bevy::prelude::Registries>().statuses.expect("hearty");
+        let player = stage.player;
+        stage.app.world_mut().get_mut::<atglyph_bevy::Grants>(player).unwrap().0.push(bless);
+        stage.tick();
+        stage.tick();
+        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(bless, 2);
+        let ours = stage.app.world().get::<atglyph_bevy::Faction>(player).unwrap().0;
+        let friend = stage.actor("friend", 'a', 3, 0);
+        stage.app.world_mut().entity_mut(friend).insert(atglyph_bevy::Faction(ours));
+        stage.app.world_mut().write_message(atglyph_bevy::status::ApplyStatus {
+            target: player,
+            status: hearty,
+            turns: atglyph_rules::UNTIL_CURED,
+            by: None,
+            held_by: None,
+        });
+        stage.tick();
+        stage.tick();
+        let at = stage.at;
+        stage.press(KeyCode::Digit3);
+        let modals = stage.app.world().resource::<Modals>();
+        assert!(modals.is_open(crate::target_modal(modals)), "the cursor opened");
+        assert_eq!(stage.app.world().resource::<crate::TargetView>().cursor, at.offset(3, 0), "on the whole ally the boon would help");
     }
 
     #[test]
