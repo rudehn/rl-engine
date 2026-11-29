@@ -726,7 +726,6 @@ mod tests {
                 liquids: vec![LiquidKind { tile: r.water, edge: None, weight: 1 }],
                 over: LiquidsOver::Floor,
                 edge_opens_doors: false,
-                floor: None,
             };
             let chain = Chain::new()
                 .then(accrete(&base, 3))
