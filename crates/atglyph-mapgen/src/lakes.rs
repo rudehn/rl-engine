@@ -285,7 +285,7 @@ fn landings_barred(ctx: &BaseContext) -> BitGrid {
 
 /// Every cell of a painted piece with its entries, and every cell of an
 /// area behind a lock.
-fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
+pub(crate) fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
     let mut barred = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
     let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
     let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
