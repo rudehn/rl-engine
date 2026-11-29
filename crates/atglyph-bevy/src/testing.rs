@@ -98,6 +98,7 @@ pub fn ground_with(app: &mut App, tiles: TileRegistry) -> Point {
         terrain,
         entry: start,
         exit: None,
+        landings: Vec::new(),
         spots: Vec::new(),
         locks: Vec::new(),
         secrets: Vec::new(),

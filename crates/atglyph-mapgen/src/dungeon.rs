@@ -11,9 +11,13 @@
 //! system beside them: free, [`beyond`](RandomStart::beyond) it on opposite
 //! sides, or the way down [`within`](MarkedExit) it, on a cell its drawing
 //! marks.
+//!
+//! [`WallStairs`] lays the ways in and out as Brogue lays its stairs, set
+//! into a wall with the floor in front of them, and publishes where an
+//! arrival by each stands as a [`StairLanding`].
 
 use atglyph_core::{Direction, Grid2D, GridRect, Point};
-use atglyph_grid::{BitGrid, CostSource, DijkstraMap, PathRules, Terrain, TileId};
+use atglyph_grid::{BitGrid, CostSource, DijkstraMap, PathRules, Terrain, TileId, TileTables};
 use rand::Rng;
 
 use crate::accrete::{Landmark, Side};
@@ -22,6 +26,7 @@ use crate::context::BaseContext;
 use crate::lakes::Bridge;
 pub use crate::passes::StartPoint;
 use crate::prefab::Stamped;
+use crate::secrets::SecretCell;
 
 /// A room a pass carved, emitted once per room in placement order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -836,6 +841,235 @@ impl Pass for WayDown {
     }
 }
 
+/// How many separate runs of passable cells ring `at`: the eight cells
+/// round it walked in order, each change between passable and not
+/// counted, halved.
+///
+/// Brogue's measure of where a cell stands. Nought is open ground or
+/// solid rock all round, one is beside a wall, two is in a corridor or a
+/// doorway, three the middle of a T and four a crossing. So a cell under
+/// two stands beside a straight wall, where a stair may open onto it or a
+/// thing may stand without blocking a way. `passable` says what counts,
+/// and is asked of cells off the map too, which a caller answers as it
+/// likes; Brogue counts a hidden door as passable, since it is a way
+/// through once found.
+///
+/// ```
+/// use atglyph_core::Point;
+/// use atglyph_mapgen::dungeon::passable_arc_count;
+///
+/// // A corridor running east to west: open either side, wall above and below.
+/// let corridor = |p: Point| p.y == 0;
+/// assert_eq!(passable_arc_count(Point::new(0, 0), corridor), 2);
+/// // Floor along a wall to the north.
+/// let beside = |p: Point| p.y >= 0;
+/// assert_eq!(passable_arc_count(Point::new(0, 0), beside), 1);
+/// ```
+pub fn passable_arc_count(at: Point, passable: impl Fn(Point) -> bool) -> usize {
+    let ring = Direction::ALL.map(|d| passable(at + d.offset()));
+    (0..ring.len()).filter(|&i| ring[i] != ring[(i + ring.len() - 1) % ring.len()]).count() / 2
+}
+
+/// Where an arrival by a stair [`WallStairs`] laid stands: the open cell
+/// in front of a stair set into a wall, or the stair's own cell where it
+/// fell back to the floor. One for each stair laid, the exit's first, and
+/// carried by [`PlaceBuild::landings`](crate::place::PlaceBuild::landings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StairLanding {
+    /// The stair's cell, the [`StartPoint`] or the [`ExitPoint`].
+    pub stair: Point,
+    /// Where an arrival by it stands.
+    pub at: Point,
+}
+
+/// Lays the ways in and out as stairs set into walls, each opening onto
+/// the floor in front of it, as Brogue lays its stairs.
+///
+/// A cell qualifies when it is solid, that is opaque and not passable,
+/// stands off the map's edge, is no hidden cell and has none beside it,
+/// three of its four sides are solid, the open one is no pathing blocker
+/// (solid, or a liquid underfoot) and stands beside a straight wall, its
+/// [`passable_arc_count`] under two, and both corners behind it are
+/// solid. A hidden cell is solid here, as the wall it is laid as, and
+/// passable to the arc count, as a way through once found; no stair
+/// stands beside one, so a flank never paves one over.
+///
+/// The exit is laid first, then the entry, each in a qualifying cell
+/// nearest its target: the cells are searched in rings of growing
+/// Chebyshev distance, and one is drawn evenly from the first ring with
+/// any. A cell nearer the exit than [`apart`](Self::apart) never
+/// qualifies for the entry, and a stair or flank already laid is solid
+/// to it. Where no wall qualifies, the stair is the walkable floor
+/// nearest its target, never a liquid, with a straight wall along one of
+/// its sides, the three cells there solid, drawn the same way and its
+/// own landing, with no flanks, and kept off a stair laid and its landing
+/// but not [`apart`](Self::apart) from it; Brogue hopes this never happens. With
+/// none of that either the place fails, for
+/// [`Chain::run_retrying`](crate::Chain::run_retrying) to build again.
+///
+/// The stair's cell becomes [`stair`](Self::stair) and the two cells
+/// beside it along the wall [`flank`](Self::flank), Brogue's torches.
+/// It publishes [`StartPoint`] and [`ExitPoint`] at the stair cells, so a
+/// [`Ladder`](crate::place::Ladder) lays its stairs there, and a
+/// [`StairLanding`] for each. Brogue's making the wall round a stair
+/// impregnable has no counterpart, since nothing digs.
+#[derive(Debug, Clone, Copy)]
+pub struct WallStairs {
+    /// Where the way in should stand.
+    pub entry: Point,
+    /// Where the way out should stand; none lays only the way in.
+    pub exit: Option<Point>,
+    /// What a stair's cell becomes. Passable, so a traveller steps onto
+    /// it to go through.
+    pub stair: TileId,
+    /// What the two cells beside a stair along its wall become, if
+    /// anything.
+    pub flank: Option<TileId>,
+    /// How far, Chebyshev, the entry stands at least from the exit;
+    /// Brogue's is 5.
+    pub apart: i32,
+}
+
+/// The map as [`WallStairs`] reads it while it lays its stairs: every
+/// cell already laid, a stair or a flank, reads as solid.
+struct StairGround<'a> {
+    ctx: &'a BaseContext,
+    tables: &'a TileTables,
+    secrets: &'a BitGrid,
+    laid: &'a BitGrid,
+}
+
+impl StairGround<'_> {
+    /// Opaque and not passable, or laid, or beyond the map.
+    fn solid(&self, p: Point) -> bool {
+        self.laid.contains(p) || self.ctx.terrain().get(p).is_none_or(|t| self.tables.opaque[t.index()] && !self.tables.passable[t.index()])
+    }
+
+    /// Solid, or a liquid underfoot.
+    fn blocks(&self, p: Point) -> bool {
+        self.solid(p) || self.ctx.terrain().get(p).is_some_and(|t| self.tables.footing[t.index()].is_liquid())
+    }
+
+    /// Passable to [`passable_arc_count`]: on the map and no blocker, or
+    /// hidden.
+    fn passable(&self, p: Point) -> bool {
+        self.ctx.terrain().get(p).is_some() && !self.laid.contains(p) && (!self.blocks(p) || self.secrets.contains(p))
+    }
+
+    /// The landing of a stair set into the wall at `p`, when `p` qualifies.
+    fn in_wall(&self, p: Point) -> Option<Point> {
+        let (w, h) = (self.ctx.terrain().width(), self.ctx.terrain().height());
+        if p.x < 1 || p.x > w - 2 || p.y < 1 || p.y > h - 2 || !self.solid(p) || self.laid.contains(p) {
+            return None;
+        }
+        if self.secrets.contains(p) || Direction::ALL.iter().any(|d| self.secrets.contains(p + d.offset())) {
+            return None;
+        }
+        let mut open = Direction::CARDINALS.iter().map(|d| d.offset()).filter(|o| !self.solid(p + *o));
+        let (front, None) = (open.next()?, open.next()) else { return None };
+        let side = Point::new(front.y, front.x);
+        let at = p + front;
+        let behind = p - front;
+        let fits = !self.blocks(at) && passable_arc_count(at, |q| self.passable(q)) < 2 && self.solid(behind + side) && self.solid(behind - side);
+        fits.then_some(at)
+    }
+
+    /// Whether `p` is walkable floor, laid nowhere, with a straight wall
+    /// along one of its sides.
+    fn beside_wall(&self, p: Point, taken: &[StairLanding]) -> bool {
+        let floor = self.ctx.terrain().get(p).is_some_and(|t| self.tables.walkable[t.index()]) && !self.blocks(p);
+        let free = !self.laid.contains(p) && taken.iter().all(|l| l.at != p);
+        floor
+            && free
+            && Direction::CARDINALS.iter().any(|d| {
+                let (o, side) = (d.offset(), Point::new(d.offset().y, d.offset().x));
+                self.solid(p + o) && self.solid(p + o + side) && self.solid(p + o - side)
+            })
+    }
+}
+
+/// One of `cells`, each a stair and its landing, drawn evenly from those
+/// nearest `target`, Chebyshev, in the order given; `None` when there are
+/// none.
+fn nearest_ring(ctx: &mut BaseContext, cells: &[(Point, Point)], target: Point) -> Option<(Point, Point)> {
+    let ring = cells.iter().map(|(p, _)| atglyph_core::geometry::chebyshev(*p, target)).min()?;
+    let within: Vec<(Point, Point)> = cells.iter().copied().filter(|(p, _)| atglyph_core::geometry::chebyshev(*p, target) == ring).collect();
+    Some(within[ctx.rng().random_range(0..within.len())])
+}
+
+/// What [`WallStairs`] keeps while it lays its stairs: the hidden cells,
+/// every cell it laid, and the stairs laid so far, the exit's first.
+struct Laying {
+    secrets: BitGrid,
+    laid: BitGrid,
+    landings: Vec<StairLanding>,
+}
+
+impl WallStairs {
+    /// Lays one stair near `target`, the `which` of the place, kept
+    /// [`apart`](Self::apart) from a stair laid before it, and adds it to
+    /// what `state` has laid.
+    fn lay(&self, ctx: &mut BaseContext, state: &mut Laying, target: Point, which: &str) -> Result<StairLanding, BuildError> {
+        let tables = ctx.tiles().tables();
+        let exit = state.landings.first().map(|l| l.stair);
+        let (walls, floors) = {
+            let ground = StairGround { ctx, tables: &tables, secrets: &state.secrets, laid: &state.laid };
+            let far = |p: Point| exit.is_none_or(|e| atglyph_core::geometry::chebyshev(p, e) >= self.apart);
+            // Column by column, as Brogue scans.
+            let cells: Vec<Point> = (0..ctx.terrain().width()).flat_map(|x| (0..ctx.terrain().height()).map(move |y| Point::new(x, y))).collect();
+            let walls: Vec<(Point, Point)> = cells.iter().filter(|p| far(**p)).filter_map(|p| ground.in_wall(*p).map(|at| (*p, at))).collect();
+            let floors: Vec<(Point, Point)> =
+                if walls.is_empty() { cells.iter().filter(|p| ground.beside_wall(**p, &state.landings)).map(|p| (*p, *p)).collect() } else { Vec::new() };
+            (walls, floors)
+        };
+        let in_wall = !walls.is_empty();
+        let (stair, at) = nearest_ring(ctx, if in_wall { &walls } else { &floors }, target).ok_or_else(|| {
+            BuildError::new("wall_stairs", format!("no wall with an open side and no floor beside a straight wall for the {which} near {target:?}"))
+        })?;
+        ctx.terrain_mut().set(stair, self.stair);
+        state.laid.insert(stair);
+        if let (true, Some(flank)) = (in_wall, self.flank) {
+            let front = at - stair;
+            for beside in [stair + Point::new(front.y, front.x), stair - Point::new(front.y, front.x)] {
+                // A flank another stair laid already stays as it is.
+                if !state.laid.contains(beside) {
+                    state.laid.insert(beside);
+                    ctx.terrain_mut().set(beside, flank);
+                }
+            }
+        }
+        let landing = StairLanding { stair, at };
+        state.landings.push(landing);
+        Ok(landing)
+    }
+}
+
+impl Pass for WallStairs {
+    fn name(&self) -> &'static str {
+        "wall_stairs"
+    }
+    fn phase(&self) -> Phase {
+        Phase::Exits
+    }
+    fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
+        let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
+        let mut state = Laying { secrets: BitGrid::new(w, h), laid: BitGrid::new(w, h), landings: Vec::new() };
+        for s in ctx.outputs().iter::<SecretCell>() {
+            state.secrets.insert(s.at);
+        }
+        if let Some(target) = self.exit {
+            let exit = self.lay(ctx, &mut state, target, "exit")?;
+            ctx.emit(ExitPoint(exit.stair));
+        }
+        let entry = self.lay(ctx, &mut state, self.entry, "entry")?;
+        ctx.emit(StartPoint(entry.stair));
+        for l in state.landings {
+            ctx.emit(l);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1265,5 +1499,137 @@ mod tests {
         c.emit(Landmark { name: "hall".into(), bounds: GridRect::new(20, 2, 5, 3), sides: crate::accrete::Sides::WestEast });
         Chain::new().then(Stairs::Within('X').exit(FarExit::default())).run(&mut c, RunSeed(1)).unwrap();
         assert_eq!(c.outputs().first::<ExitPoint>().unwrap().0, Point::new(22, 3));
+    }
+
+    /// A registry with a stair, which is floor, and a flank, which is wall,
+    /// beside the standard wall, floor and a shut door: a blank context of
+    /// wall, and those tiles.
+    fn stairs_ctx(w: i32, h: i32) -> (BaseContext, [TileId; 5]) {
+        let mut tiles = TileRegistry::standard();
+        let stair = tiles.register(TileProps::floor("stair")).unwrap();
+        let flank = tiles.register(TileProps::wall("flank")).unwrap();
+        let door = tiles.register(TileProps::floor("door").opaque(true)).unwrap();
+        let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
+        (BaseContext::blank(w, h, tiles, wall), [wall, floor, door, stair, flank])
+    }
+
+    /// A map drawn from `rows`, `#` wall and `.` floor: the context, the
+    /// stair and the flank.
+    fn stairs_drawn(rows: &[&str]) -> (BaseContext, TileId, TileId) {
+        let (mut c, [_, floor, _, stair, flank]) = stairs_ctx(rows[0].len() as i32, rows.len() as i32);
+        for (y, row) in rows.iter().enumerate() {
+            for (x, ch) in row.chars().enumerate() {
+                if ch == '.' {
+                    c.terrain_mut().set(Point::new(x as i32, y as i32), floor);
+                }
+            }
+        }
+        (c, stair, flank)
+    }
+
+    /// A room of floor two cells in from the edge of a 12 by 7 map, its
+    /// walls of rock two thick.
+    const WALLED_ROOM: [&str; 7] = ["############", "############", "##........##", "##........##", "##........##", "############", "############"];
+
+    /// Over rooms joined by doors, each stair stands in a wall off the map's
+    /// edge with its one open side in front, which is its landing, the wall
+    /// behind it solid, the flanks beside it along the wall, and the landing
+    /// floor beside a straight wall rather than in a corridor.
+    #[test]
+    fn a_wall_stair_stands_in_a_wall_with_one_open_side_beside_a_straight_wall() {
+        use crate::testing::{par_seeds, seeds};
+        par_seeds(seeds(1..65), |seed| {
+            let (mut c, [_, floor, door, stair, flank]) = stairs_ctx(60, 40);
+            let stairs = WallStairs { entry: Point::new(1, 1), exit: Some(Point::new(58, 38)), stair, flank: Some(flank), apart: 5 };
+            Chain::new().then(Rooms { floor, ..Default::default() }).then(Doors { door }).then(stairs).run(&mut c, RunSeed(seed)).unwrap();
+            let landings: Vec<StairLanding> = c.outputs().iter::<StairLanding>().copied().collect();
+            let (start, exit) = (c.outputs().first::<StartPoint>().unwrap().0, c.outputs().first::<ExitPoint>().unwrap().0);
+            assert_eq!(landings.iter().map(|l| l.stair).collect::<Vec<_>>(), [exit, start], "the exit's landing first, then the entry's");
+            let tables = c.tiles().tables();
+            let t = |p: Point| c.terrain().get(p).unwrap();
+            let solid = |p: Point| tables.opaque[t(p).index()] && !tables.passable[t(p).index()];
+            for StairLanding { stair: s, at } in landings {
+                assert_eq!(t(s), stair, "{s:?} is the stair tile");
+                assert!((1..=58).contains(&s.x) && (1..=38).contains(&s.y), "{s:?} is off the map's edge");
+                let front = at - s;
+                assert!(Direction::CARDINALS.iter().any(|d| d.offset() == front), "{at:?} is beside {s:?}");
+                let side = Point::new(front.y, front.x);
+                assert_eq!([t(s + side), t(s - side)], [flank, flank], "{s:?} is flanked along its wall");
+                assert!(solid(s - front) && solid(s - front + side) && solid(s - front - side), "the wall behind {s:?} is solid");
+                assert!(tables.walkable[t(at).index()] && !tables.footing[t(at).index()].is_liquid(), "{at:?} is floor");
+                let open = |p: Point| p != s && c.terrain().get(p).is_some_and(|x| tables.passable[x.index()]);
+                assert!(passable_arc_count(at, open) < 2, "{at:?} is beside a straight wall, not in a corridor");
+            }
+        });
+    }
+
+    /// Of a room's walls, the stair stands in one of the two cells nearest
+    /// its target, two away from the corner it is aimed at, and each of the
+    /// two is drawn.
+    #[test]
+    fn a_wall_stair_is_the_qualifying_cell_nearest_its_target() {
+        let nearest = [Point::new(10, 4), Point::new(9, 5)];
+        let mut drawn = [false; 2];
+        // Forty seeds, so each of two even draws turns up.
+        for seed in 1..=40 {
+            let (mut c, stair, _) = stairs_drawn(&WALLED_ROOM);
+            let stairs = WallStairs { entry: Point::new(11, 6), exit: None, stair, flank: None, apart: 5 };
+            Chain::new().then(stairs).run(&mut c, RunSeed(seed)).unwrap();
+            let at = c.outputs().first::<StartPoint>().unwrap().0;
+            let i = nearest.iter().position(|p| *p == at).unwrap_or_else(|| panic!("seed {seed}: {at:?} is not among the nearest"));
+            drawn[i] = true;
+            assert!(c.outputs().first::<ExitPoint>().is_none(), "no exit is laid without a target");
+        }
+        assert_eq!(drawn, [true, true], "both of the nearest are drawn");
+    }
+
+    /// Both targets at one spot, the entry stands at least `apart` from the
+    /// exit, and with nothing kept apart it stands nearer.
+    #[test]
+    fn the_entry_stair_stands_at_least_apart_from_the_exit() {
+        for seed in 1..=20 {
+            let distance = |apart: i32| {
+                let (mut c, stair, flank) = stairs_drawn(&WALLED_ROOM);
+                let stairs = WallStairs { entry: Point::new(5, 0), exit: Some(Point::new(5, 0)), stair, flank: Some(flank), apart };
+                Chain::new().then(stairs).run(&mut c, RunSeed(seed)).unwrap();
+                let (start, exit) = (c.outputs().first::<StartPoint>().unwrap().0, c.outputs().first::<ExitPoint>().unwrap().0);
+                assert_eq!(exit.y, 1, "seed {seed}: the exit is laid first, nearest the target");
+                atglyph_core::geometry::chebyshev(start, exit)
+            };
+            assert!(distance(5) >= 5, "seed {seed}: {}", distance(5));
+            assert!(distance(0) < 5, "seed {seed}: kept apart with nothing asking");
+        }
+    }
+
+    /// In a room whose walls are all the map's edge, no wall qualifies, so
+    /// each stair is the floor nearest its target with a straight wall
+    /// along one side, its own landing, with no flank laid.
+    #[test]
+    fn with_no_qualifying_wall_a_stair_falls_back_to_floor_beside_a_straight_wall() {
+        let room = ["#########", "#.......#", "#.......#", "#.......#", "#.......#", "#.......#", "#########"];
+        let beside_wall: Vec<Point> = (2..=6).flat_map(|x| [Point::new(x, 1), Point::new(x, 5)]).collect();
+        for seed in 1..=10 {
+            let (mut c, stair, flank) = stairs_drawn(&room);
+            let target = Point::new(4, 3);
+            Chain::new().then(WallStairs { entry: target, exit: Some(target), stair, flank: Some(flank), apart: 5 }).run(&mut c, RunSeed(seed)).unwrap();
+            let landings: Vec<StairLanding> = c.outputs().iter::<StairLanding>().copied().collect();
+            assert_eq!(landings.len(), 2);
+            assert_ne!(landings[0].stair, landings[1].stair, "seed {seed}: two stairs on one cell");
+            for StairLanding { stair: s, at } in landings {
+                assert!(beside_wall.contains(&s), "seed {seed}: {s:?} is not the nearest floor beside a straight wall");
+                assert_eq!((at, c.terrain().get(s)), (s, Some(stair)), "seed {seed}: the stair is its own landing");
+            }
+            assert_eq!(c.terrain().count(flank), 0, "seed {seed}: a stair on the floor has no flanks");
+        }
+    }
+
+    /// Solid wall everywhere has neither a wall with an open side nor floor
+    /// to fall back to, and the pass says so by name.
+    #[test]
+    fn with_nowhere_at_all_the_pass_fails_by_name() {
+        let (mut c, [_, _, _, stair, _]) = stairs_ctx(9, 7);
+        let e = Chain::new().then(WallStairs { entry: Point::new(4, 3), exit: None, stair, flank: None, apart: 5 }).run(&mut c, RunSeed(1)).unwrap_err();
+        assert_eq!(e.pass, "wall_stairs", "{e}");
+        assert!(e.reason.contains("entry"), "{e}");
     }
 }

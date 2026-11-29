@@ -2825,6 +2825,7 @@ mod spotting {
                 terrain,
                 entry: START,
                 exit: None,
+                landings: Vec::new(),
                 spots: Vec::new(),
                 locks: Vec::new(),
                 secrets,

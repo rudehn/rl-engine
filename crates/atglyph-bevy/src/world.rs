@@ -33,10 +33,14 @@ pub struct PlaceMap {
     /// What lies on them. Kept beside the ground rather than in it, so a
     /// streamed place keeps it whichever chunks are loaded.
     surface: SurfaceLayer,
-    /// Where an arrival from above stands.
+    /// The way in: where an arrival from above stands, or the stair it
+    /// arrives by when [`landings`](Self::landings) names one.
     pub entry: Point,
-    /// Where an arrival from below stands, if it goes deeper.
+    /// The way out, if it goes deeper, read as the entry is.
     pub exit: Option<Point>,
+    /// Each stair set into a wall and the open cell in front of it, where
+    /// an arrival by it stands, as its builder said.
+    pub landings: Vec<(Point, Point)>,
     /// The builder's points of interest.
     pub spots: Vec<Spot>,
     /// Every lock and seal not yet opened or lifted.
@@ -61,6 +65,13 @@ pub struct PlaceMap {
 }
 
 impl PlaceMap {
+    /// Where an arrival by the way in or out at `stair` stands: its
+    /// landing, when its builder set it into a wall, and the stair itself
+    /// otherwise.
+    pub fn landing(&self, stair: Point) -> Point {
+        self.landings.iter().find(|(s, _)| *s == stair).map_or(stair, |(_, at)| *at)
+    }
+
     /// The whole place, in its own coordinates, loaded or not.
     pub fn bounds(&self) -> GridRect {
         self.ground.bounds()
@@ -309,6 +320,7 @@ impl WorldMap {
             surface: build.surface,
             entry: build.entry,
             exit: build.exit,
+            landings: build.landings,
             spots: build.spots,
             locks: build.locks,
             secrets,
@@ -428,6 +440,7 @@ impl WorldMap {
             surface: SurfaceLayer::default(),
             entry: layout.entry,
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -762,6 +775,7 @@ impl WorldMap {
                         streamed,
                         entry: p.entry,
                         exit: p.exit,
+                        landings: p.landings.clone(),
                         spots: p.spots.clone(),
                         locks: p.locks.clone(),
                         secrets: p.secrets.clone(),
@@ -796,6 +810,7 @@ impl WorldMap {
                     surface: p.surface,
                     entry: p.entry,
                     exit: p.exit,
+                    landings: p.landings,
                     spots: p.spots,
                     locks: p.locks,
                     secrets,
@@ -865,6 +880,10 @@ pub struct PlaceSave {
     pub entry: Point,
     /// The exit.
     pub exit: Option<Point>,
+    /// Each stair set into a wall and its landing; none in a save written
+    /// before stairs had landings, and left out of a save where none does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landings: Vec<(Point, Point)>,
     /// The builder's spots.
     pub spots: Vec<Spot>,
     /// Every lock and seal still shut; none in a save written before
@@ -1013,6 +1032,7 @@ mod tests {
             terrain: Terrain::filled(9, 3, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: locks.to_vec(),
             secrets: Vec::new(),
@@ -1055,6 +1075,7 @@ mod tests {
             terrain: Terrain::filled(4, 4, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1087,6 +1108,7 @@ mod tests {
             terrain: Terrain::filled(8, 4, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1165,6 +1187,7 @@ mod tests {
             terrain,
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1261,6 +1284,7 @@ mod tests {
             terrain: Terrain::filled(4, 4, floor),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),

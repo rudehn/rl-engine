@@ -687,6 +687,7 @@ mod tests {
             terrain: atglyph_grid::Terrain::filled(48, 48, TileId(floor as u16)),
             entry: rig.start,
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),

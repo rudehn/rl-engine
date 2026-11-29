@@ -72,6 +72,11 @@
 //! a place to grow round, and published as a [`Landmark`] whose
 //! [`Sides`] the way in and the way down may keep to, as
 //! [`Stairs`](dungeon::Stairs) says.
+//! [`WallStairs`](dungeon::WallStairs) sets the way in and the way down
+//! into walls nearest their targets, as Brogue sets its stairs, each with
+//! the [`StairLanding`](dungeon::StairLanding) in front of it that an
+//! arrival stands on, a cell beside a straight wall by
+//! [`passable_arc_count`](dungeon::passable_arc_count).
 //! A place may instead be carved out of solid rock a cell at a time:
 //! [`DrunkardsWalk`] opens a broad hall with rock standing in it, and
 //! [`Aggregate`] grows branching tunnels, both in one piece by their
