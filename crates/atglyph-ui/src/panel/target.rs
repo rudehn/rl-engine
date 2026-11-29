@@ -107,6 +107,18 @@ pub(crate) fn pulsed(tone: ToneId, index: usize, t: f32, palette: &Palette) -> C
     palette.get(tone).mix(&palette.get(Tones::SURFACE), PULSE_DEPTH * (1.0 - pulse(index, t)))
 }
 
+/// Paints the line from `from` out to `to` on the map, each cell's
+/// background on the aim's pulse in `tone`, leaving both ends alone: the
+/// one at `from` keeps its own look and the one at `to` its mark. The
+/// look cursor and the rail's pick draw the one line, so a player learns
+/// one way of reading where a thing is.
+pub(crate) fn draw_line(terminal: &mut Terminal, map: &MapView, (from, to): (Point, Point), tone: ToneId, t: f32, palette: &Palette) {
+    let cells: Vec<Point> = atglyph_core::geometry::line(from, to).collect();
+    for (i, cell) in cells.iter().skip(1).take(cells.len().saturating_sub(2)).enumerate() {
+        map.wash(terminal, *cell, pulsed(tone, i, t, palette));
+    }
+}
+
 /// Paints the footprint and the box.
 pub(crate) fn draw_target(
     mut terminal: ResMut<Terminal>,
