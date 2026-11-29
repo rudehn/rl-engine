@@ -13,6 +13,7 @@ use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::{DoorWalk, ExitPoint};
 use crate::passes::StartPoint;
+use crate::secrets::SecretCell;
 use crate::walk::{UNREACHED, steps_from};
 
 /// What the survey found out about one area.
@@ -62,6 +63,11 @@ pub struct Surveyed {
 /// door included, and never through an [`Opening`] joined locked or
 /// sealed, so the route it measures is the one the exit was drawn by and
 /// an area behind a lock is as secluded as nothing can reach.
+///
+/// It describes the place with every secret published before it found: a
+/// cell a [`SecretCell`] names is read as the tile it [`is`](SecretCell::is),
+/// so a room whose only door [`FinishDoors`](crate::FinishDoors) hid is
+/// surveyed as the room it is, never as floor nobody reaches.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Survey;
 
@@ -86,9 +92,14 @@ impl Pass for Survey {
         // through a lock. Read as walkable, a door game's route stopped at
         // the first door it met.
         let rule = DoorWalk::new(ctx, true);
-        let bounds = ctx.terrain().bounds();
+        // The place with every secret found, read in its place throughout.
+        let mut found = ctx.terrain().clone();
+        for s in ctx.outputs().iter::<SecretCell>() {
+            found.set(s.at, s.is);
+        }
+        let bounds = found.bounds();
         let (w, h) = (bounds.width, bounds.height);
-        let open = |p: Point| rule.open(ctx.terrain(), p);
+        let open = |p: Point| rule.open(&found, p);
 
         // The shortest route, walked down from the start to the exit.
         let mut route_cells = vec![start];
@@ -131,7 +142,7 @@ impl Pass for Survey {
         // by the route's rule: a shut door is not floor, and a lock is
         // counted by its tile as every other cell is.
         let walkable = ctx.tiles().tables().walkable;
-        let open_cells = bounds.cells().filter(|p| ctx.terrain().get(*p).is_some_and(|t| walkable[t.index()])).count() as u32;
+        let open_cells = bounds.cells().filter(|p| found.get(*p).is_some_and(|t| walkable[t.index()])).count() as u32;
         let loops = (openings.len() as u32 + 1).saturating_sub(areas.len() as u32);
         let surveyed = Surveyed { areas: facts, loops, open_pct: open_cells * 100 / (w * h) as u32, route };
         ctx.emit(surveyed);
@@ -432,5 +443,29 @@ mod tests {
             assert_eq!(surveyed.areas.len(), with.outputs().iter::<Area>().count());
             assert!(surveyed.route.is_some_and(|r| r > 0), "seed {s}");
         }
+    }
+
+    /// Every door of the drawing hidden by `FinishDoors`, the room below
+    /// the middle's only way in among them, is walked through as the door
+    /// it is, so the place surveys as it did with none hidden.
+    #[test]
+    fn a_place_surveys_with_every_secret_published_before_it_found() {
+        let doors = [Point::new(4, 1), Point::new(8, 1), Point::new(5, 3)];
+        let doored = || {
+            let mut ctx = drawn(&LINE, Point::new(1, 1), Some(Point::new(11, 1)));
+            let door = ctx.tiles().expect("door_closed");
+            for at in doors {
+                ctx.terrain_mut().set(at, door);
+            }
+            ctx
+        };
+        let open = surveyed(doored());
+        let mut ctx = doored();
+        let tiles = ctx.tiles();
+        let (door, floor, wall) = (tiles.expect("door_closed"), tiles.expect("floor"), tiles.expect("wall"));
+        let hide = crate::finish::FinishDoors { door, floor, wall, keep_pct: 100, secret_pct: 100, spot: 5 };
+        Chain::new().then(hide).then(Survey).run(&mut ctx, RunSeed(0)).unwrap();
+        assert!(doors.iter().all(|at| ctx.terrain().get(*at) == Some(wall)), "every door was hidden");
+        assert_eq!(ctx.outputs().first::<Surveyed>(), Some(&open));
     }
 }

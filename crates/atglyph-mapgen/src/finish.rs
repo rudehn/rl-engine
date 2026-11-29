@@ -10,7 +10,7 @@
 //! [`FinishDoors`] opens the doors that guard nothing and keeps and hides
 //! the rest at a share.
 
-use atglyph_core::{Grid2D, Point, Steps};
+use atglyph_core::{Grid2D, GridRect, Point, Steps};
 use atglyph_grid::{BitGrid, TileId};
 use rand::Rng;
 
@@ -18,6 +18,7 @@ use crate::accrete::Opening;
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::lakes::take_out_of_areas;
+use crate::prefab::Stamped;
 use crate::secrets::SecretCell;
 
 /// Faces rock with wall: rock beside open ground becomes wall, and wall
@@ -212,7 +213,9 @@ impl Pass for MergeLiquids {
 /// its doors and later finishes them.
 ///
 /// Each cell whose ground is [`door`](Self::door), row by row, takes the
-/// first of these that holds:
+/// first of these that holds, but for a door inside a [`Stamped`] piece's
+/// bounds, which was drawn by hand and is left as it was, as Brogue leaves
+/// its machines' doors:
 ///
 /// 1. Open both across and down, a cell either side across and a cell
 ///    either side down being neither opaque nor impassable: it stands at
@@ -237,12 +240,13 @@ impl Pass for MergeLiquids {
 /// Unlike [`HideOpenings`](crate::HideOpenings), it makes no promise that
 /// a secret door is not the only way on, as Brogue makes none; a game
 /// that wants that promise keeps `secret_pct` at nought and hides with
-/// `HideOpenings`.
+/// `HideOpenings`. [`Survey`](crate::Survey) reads every secret as found,
+/// so a room behind one is measured as the room it is.
 /// Only the ground is read and changed, and every [`Opening`] is left as
 /// it was published.
 #[derive(Debug, Clone, Copy)]
 pub struct FinishDoors {
-    /// The door tile; no other cell is touched.
+    /// The door tile; no other cell is touched, nor a door a stamp drew.
     pub door: TileId,
     /// What a door opened or not kept becomes.
     pub floor: TileId,
@@ -270,12 +274,13 @@ impl Pass for FinishDoors {
         let solid = |t: TileId| tables.opaque[t.index()] && !tables.passable[t.index()];
         let blocks = |t: Option<TileId>| t.is_none_or(|t| solid(t) || tables.footing[t.index()].is_liquid());
         let openings: Vec<Opening> = ctx.outputs().iter::<Opening>().cloned().collect();
+        let stamps: Vec<GridRect> = ctx.outputs().iter::<Stamped>().map(|s| s.bounds).collect();
         let mut group = ctx.outputs().iter::<SecretCell>().map(|s| s.group + 1).max().unwrap_or(0);
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         for y in 0..h {
             for x in 0..w {
                 let p = Point::new(x, y);
-                if ctx.terrain().get(p) != Some(self.door) {
+                if ctx.terrain().get(p) != Some(self.door) || stamps.iter().any(|b| b.contains(p)) {
                     continue;
                 }
                 let at = |dx: i32, dy: i32| ctx.terrain().get(Point::new(x + dx, y + dy));
@@ -572,5 +577,20 @@ mod tests {
         for s in &secrets {
             assert_eq!(rig.ctx.terrain().get(s.at), Some(rig.wall), "{:?} is laid as wall", s.at);
         }
+    }
+
+    #[test]
+    fn a_door_inside_a_stamped_piece_is_left_as_it_was_drawn() {
+        let rig = finished(&DOORS, 0, 100, 1, |rig| {
+            // A piece stamped over the second door.
+            let bounds = atglyph_core::GridRect::new(2, 0, 3, 3);
+            rig.ctx.emit(crate::prefab::Stamped { bounds, marks: Vec::new(), prefab: None });
+        });
+        assert_eq!(picture(&rig.ctx, &rig)[1], "#.#+#.#.#", "only the stamped door is a door still");
+        // An orphan inside a stamp is left too.
+        let rig = finished(&["#.#", "#+.", "###"], 100, 0, 1, |rig| {
+            rig.ctx.emit(crate::prefab::Stamped { bounds: atglyph_core::GridRect::new(0, 0, 3, 3), marks: Vec::new(), prefab: None });
+        });
+        assert_eq!(picture(&rig.ctx, &rig), pictured(&["#.#", "#+.", "###"]));
     }
 }
