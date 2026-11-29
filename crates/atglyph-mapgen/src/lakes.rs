@@ -163,8 +163,9 @@ pub struct Lake {
 /// draws a ratio across and a ratio down from their ranges, tries the bank
 /// cells column by column and row by row in an order drawn afresh, west to
 /// east before north to south from each, and lays the first crossing whose
-/// walk round, in moves eight ways between its banks and never past a
-/// corner that is not a way, is more than the ratio's hundredths of its
+/// walk round, in moves eight ways between its banks, slipping past a
+/// liquid's corner and never a wall's as the engine's movers do, is more
+/// than the ratio's hundredths of its
 /// length from bank to bank, the far bank counted; it goes round again
 /// until a round lays nothing. No walk round, or one longer than 30000
 /// moves, counts as 30000, so what a lake parted is joined by the same
@@ -803,7 +804,8 @@ impl Bridges {
     /// Bridges by [`BridgeWorth::Ratio`], a round at a time until a round
     /// lays nothing. Each round lays at most one bridge, over liquid no
     /// later round crosses, so there are never more rounds than cells.
-    fn by_ratio(&self, ctx: &mut BaseContext, barred: &BitGrid, solid: &[bool], across: (u32, u32), down: (u32, u32)) {
+    /// `past` is, by tile, what a diagonal move slips past the corner of.
+    fn by_ratio(&self, ctx: &mut BaseContext, barred: &BitGrid, solid: &[bool], past: &[bool], (across, down): ((u32, u32), (u32, u32))) {
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         for _ in 0..ctx.terrain().len() {
             let ratios = (ctx.rng().random_range(across.0..=across.1), ctx.rng().random_range(down.0..=down.1));
@@ -828,7 +830,8 @@ impl Bridges {
                 // 100 * walk / length, rounded down, is past the ratio
                 // exactly when the walk is at least this many moves.
                 let fewest = ((ratio + 1) * length).div_ceil(100);
-                fewest <= NO_WALK && !moves_under(w, h, |p| open.contains(p), c.from, c.to(), fewest as u32)
+                let corner = |p: Point| ctx.terrain().get(p).is_some_and(|t| past[t.index()]);
+                fewest <= NO_WALK && !moves_under(w, h, |p| open.contains(p), corner, c.from, c.to(), fewest as u32)
             };
             let Some(c) = crossings.into_iter().find(worth) else { break };
             let detour = steps_between(w, h, |p| open.contains(p), c.from, c.to());
@@ -852,9 +855,11 @@ impl Pass for Bridges {
         let barred = landings_barred(ctx);
         let tables = ctx.tiles().tables();
         let solid: Vec<bool> = tables.opaque.iter().zip(&tables.passable).map(|(o, p)| *o && !*p).collect();
+        // The movers' corner rule, `WorldMap::lets_diagonal_past`.
+        let past: Vec<bool> = tables.walkable.iter().zip(&tables.footing).map(|(w, f)| *w || f.is_liquid()).collect();
         match self.worth {
             BridgeWorth::Detour => self.by_detour(ctx, &barred, &solid),
-            BridgeWorth::Ratio { across, down } => self.by_ratio(ctx, &barred, &solid, across, down),
+            BridgeWorth::Ratio { across, down } => self.by_ratio(ctx, &barred, &solid, &past, (across, down)),
         }
 
         // Every lock open, the place must be one: whatever a lake parted
@@ -905,7 +910,7 @@ mod tests {
     use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::testing::{first_seeds, par_seeds, seeds};
     use atglyph_core::{GridRect, RunSeed};
-    use atglyph_grid::{Terrain, TileProps, TileRegistry};
+    use atglyph_grid::{Footing, Terrain, TileProps, TileRegistry};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     /// The accretion rig's tiles with a liquid that stops a body, a shore
@@ -923,7 +928,7 @@ mod tests {
     fn rig_with_water() -> Rig {
         let base = rig();
         let mut tiles = base.tiles.clone();
-        let water = tiles.register(TileProps::named("still")).unwrap();
+        let water = tiles.register(TileProps::named("still").footing(Footing::Deep)).unwrap();
         let shore = tiles.register(TileProps::floor("shallow")).unwrap();
         let bridge = tiles.register(TileProps::floor("span")).unwrap();
         let pool = tiles.register(TileProps::named("pool")).unwrap();
@@ -1609,12 +1614,23 @@ mod tests {
         }
         assert_eq!(bridged_over(&r, &apart, ratio(&r, 599_999, 0)).unwrap().len(), 1, "no walk round is 30000 moves");
         assert!(bridged_over(&r, &apart, ratio(&r, 600_000, 0)).is_err(), "not past 600000, so the place is left in parts");
+        // A pond in the middle of a room, walked round past its corners,
+        // which a move slips past as a mover does: from (1, 3) up to
+        // (1, 2), diagonally to (2, 1), along to (5, 1) and diagonally down
+        // to (6, 2) and (6, 3), seven moves where refusing a liquid's
+        // corner would take nine, so 100 * 7 / 5 = 140. The columns down
+        // the middle are flanked too and are kept out by their ratio.
+        let pond = art(&["##########", "#........#", "#.~~~~...#", "#.~~~~...#", "#.~~~~...#", "#........#", "##########"]);
+        let laid = bridged_over(&r, &pond, ratio(&r, 139, 1_000_000)).unwrap();
+        assert_eq!(laid.len(), 1, "140 is past 139");
+        assert_eq!(laid[0].cells, (2..6).map(|x| Point::new(x, 3)).collect::<Vec<_>>());
+        assert!(bridged_over(&r, &pond, ratio(&r, 140, 1_000_000)).unwrap().is_empty(), "140 is not past 140");
 
         // Over grown places, each bridge laid was past the lowest ratio its
         // range could draw when it was laid, measured eight ways.
         let (lo, hi) = (211, 322);
         let pass = Bridges { longest: 40, worth: BridgeWorth::Ratio { across: (lo, hi), down: (lo, hi) }, ..bridges(&r) };
-        let passable = r.tiles.tables().passable;
+        let tables = r.tiles.tables();
         let count = AtomicUsize::new(0);
         par_seeds(seeds(0..120), |s| {
             let wet = grown(s, SIZES[0], false, |c, r| c.then(lakes(r)));
@@ -1625,9 +1641,10 @@ mod tests {
                 let (from, to) = (b.cells[0].offset(-step.x, -step.y), b.cells[b.cells.len() - 1].offset(step.x, step.y));
                 let span = b.cells.len() as u32 + 1;
                 let fewest = ((lo + 1) * span).div_ceil(100);
-                let open = |p: Point| terrain.get(p).is_some_and(|t| passable[t.index()]);
+                let open = |p: Point| terrain.get(p).is_some_and(|t| tables.passable[t.index()]);
+                let past = |p: Point| terrain.get(p).is_some_and(|t| tables.walkable[t.index()] || tables.footing[t.index()].is_liquid());
                 assert!(
-                    !moves_under(SIZES[0].0, SIZES[0].1, open, from, to, fewest),
+                    !moves_under(SIZES[0].0, SIZES[0].1, open, past, from, to, fewest),
                     "seed {s}: a bridge spanning {span} where the walk round was under {fewest}"
                 );
                 for p in &b.cells {
