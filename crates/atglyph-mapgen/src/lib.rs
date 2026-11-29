@@ -52,7 +52,9 @@
 //! included. [`Lakes`] lays water or anything else over the
 //! floor without ever parting it, and [`Bridges`] crosses it where
 //! walking round is long. [`Liquids`] lays water, chasms and lava as
-//! Brogue does, across rock and rooms and never parting the floor. A [`Cave`] is a shape not built of rectangles,
+//! Brogue does, across rock and rooms and never parting the floor, over
+//! the floor alone or, by its [`LiquidsOver`], over anything, and
+//! [`MergeLiquids`] joins its bodies a thin wall parts. A [`Cave`] is a shape not built of rectangles,
 //! drawn by the cellular automaton, grown and joined like any other;
 //! [`Circle`](accrete::Circle), [`Chunky`](accrete::Chunky) and
 //! [`Blob`](accrete::Blob) are Brogue's round room, its chunky room and
@@ -150,9 +152,9 @@ pub use cave::Cave;
 pub use chain::{BuildError, Chain, Pass, Phase};
 pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
-pub use finish::{ExposeWalls, OpenDiagonals};
+pub use finish::{ExposeWalls, MergeLiquids, OpenDiagonals};
 pub use lakes::{Bridge, Bridges, Lake, Lakes};
-pub use liquids::{LiquidKind, Liquids, Veins};
+pub use liquids::{LiquidKind, Liquids, LiquidsOver, Veins};
 pub use loops::{LoopOrder, LoopPairs, OpenLoops};
 pub use patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};

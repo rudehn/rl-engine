@@ -582,7 +582,7 @@ mod tests {
     use super::*;
     use crate::accrete::tests::{accrete, rig};
     use crate::chain::Chain;
-    use crate::liquids::{LiquidKind, Liquids};
+    use crate::liquids::{LiquidKind, Liquids, LiquidsOver};
     use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::prefab::Stamped;
     use crate::testing::{par_seeds, seeds};
@@ -720,8 +720,14 @@ mod tests {
         let r = rigged();
         let lake = |seed: u64, wades: bool| {
             let base = rig();
-            let liquids =
-                Liquids { name: "liquids", canvases: vec![(30, 26), (28, 24), (26, 22)], liquids: vec![LiquidKind { tile: r.water, edge: None, weight: 1 }] };
+            let liquids = Liquids {
+                name: "liquids",
+                canvases: vec![(30, 26), (28, 24), (26, 22)],
+                liquids: vec![LiquidKind { tile: r.water, edge: None, weight: 1 }],
+                over: LiquidsOver::Floor,
+                edge_opens_doors: false,
+                floor: None,
+            };
             let chain = Chain::new()
                 .then(accrete(&base, 3))
                 .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
