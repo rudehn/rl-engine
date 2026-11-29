@@ -19,13 +19,15 @@ use crate::context::BaseContext;
 ///
 /// A neighbour is open ground unless it blocks both sight and movement,
 /// that is, unless it is opaque and not passable (the registry's
-/// `passable`, walkable now or once opened). A door is opaque but passable,
-/// so it exposes; deep water or a chasm is not opaque, so it exposes too. Brogue runs it once after carving, with
-/// `diagonals` off, and once at the very end with it on, so its
-/// [`phase`](Self::phase) is a field.
+/// `passable`, walkable now or once opened).
+/// A door is opaque but passable, so it exposes; deep water or a chasm is
+/// not opaque, so it exposes too.
+/// Brogue runs it once after carving, with `diagonals` off, and once at
+/// the very end with it on, so its [`phase`](Self::phase) is a field.
 #[derive(Debug, Clone, Copy)]
 pub struct ExposeWalls {
-    /// A stable name, so two in one chain draw different streams.
+    /// A stable name, needed because the pass runs twice in one chain,
+    /// where no two passes may share one.
     pub name: &'static str,
     /// The unseen solid tile, which becomes `wall` beside open ground.
     pub rock: TileId,
@@ -138,12 +140,14 @@ mod tests {
 
     /// A registry whose rock and wall are both solid, plus floor, and
     /// a map drawn from `rows`: `.` floor, `#` rock, `W` wall, `+` a shut
-    /// door, `~` deep water (walkable here and not opaque, so it exposes).
+    /// door, `~` shallow water (walkable and not opaque), `:` a chasm
+    /// (neither opaque nor passable).
     fn drawn(rows: &[&str]) -> Rig {
         use atglyph_grid::TileProps;
         let mut tiles = TileRegistry::standard();
         let rock = tiles.register(TileProps::wall("rock")).unwrap();
-        let water = tiles.register(TileProps::floor("water")).unwrap();
+        let shallows = tiles.register(TileProps::floor("shallows")).unwrap();
+        let chasm = tiles.register(TileProps::named("chasm")).unwrap();
         let (wall, floor, door) = (tiles.expect("wall"), tiles.expect("floor"), tiles.expect("door_closed"));
         let mut ctx = BaseContext::blank(rows[0].len() as i32, rows.len() as i32, tiles, rock);
         for (y, row) in rows.iter().enumerate() {
@@ -153,7 +157,8 @@ mod tests {
                     '#' => rock,
                     'W' => wall,
                     '+' => door,
-                    '~' => water,
+                    '~' => shallows,
+                    ':' => chasm,
                     _ => panic!("unknown {c}"),
                 };
                 ctx.terrain_mut().set(Point::new(x as i32, y as i32), t);
@@ -204,10 +209,14 @@ mod tests {
 
     #[test]
     fn a_door_or_a_cell_that_does_not_block_sight_exposes_the_rock_beside_it() {
-        let mut rig = drawn(&["###", "#+#", "###", "#~#", "###"]);
+        // A door, shallows and a chasm, each with rock above and below it
+        // that touches nothing else.
+        let mut rig = drawn(&["#######", "#+#~#:#", "#######"]);
         expose(&mut rig, false);
         let p = picture(&rig.ctx, &rig);
-        assert_eq!([&p[0][1..2], &p[2][1..2], &p[4][1..2]], ["W", "W", "W"]);
+        for row in [0, 2] {
+            assert_eq!([&p[row][1..2], &p[row][3..4], &p[row][5..6]], ["W", "W", "W"], "row {row}");
+        }
     }
 
     #[test]
