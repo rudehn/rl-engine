@@ -774,7 +774,7 @@ mod tests {
     use crate::chain::Chain;
     use crate::context::BaseContext;
     use crate::dungeon::Rooms;
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::testing::{first_seeds, par_seeds, seeds};
     use atglyph_core::{GridRect, RunSeed};
     use atglyph_grid::{Terrain, TileProps, TileRegistry};
@@ -828,7 +828,10 @@ mod tests {
     fn attempt(seed: u64, (w, h): (i32, i32), owed: bool, attempts: u32, more: impl FnOnce(Chain, &Rig) -> Chain) -> Result<BaseContext, BuildError> {
         let r = rig_with_water();
         let growth = if owed { owing(&rig(), Join::Locked(7)) } else { accrete(&rig(), 3) };
-        let chain = more(Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }), &r);
+        let chain = more(
+            Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair }),
+            &r,
+        );
         chain.run_retrying(|| BaseContext::blank(w, h, r.tiles.clone(), r.wall), RunSeed(seed), attempts)
     }
 
@@ -856,6 +859,16 @@ mod tests {
         for p in &lake.wreath {
             terrain.set(*p, r.shore);
         }
+    }
+
+    /// A regression guard: a loop through an area's own wall names it
+    /// twice, and leads from it only back into it, so it frees nothing a
+    /// lock keeps, which is what a lake and a bridge are kept off.
+    #[test]
+    fn a_loop_through_an_areas_own_wall_frees_nothing_behind_a_lock() {
+        let way = |areas: (usize, usize), join: Join| Opening { cells: vec![Point::new(1, 1)], facing: Direction::East, areas, join };
+        let openings = [way((0, 1), Join::Locked(1)), way((1, 1), Join::Door), way((0, 0), Join::Door)];
+        assert_eq!(behind_locks(2, &openings.iter().collect::<Vec<_>>()), vec![false, true]);
     }
 
     #[test]
@@ -1168,7 +1181,12 @@ mod tests {
         // or so locks an area away, and ten of them are asked for below.
         let span = first_seeds(0..80, 30);
         par_seeds(span.clone(), |s| {
-            let chain = Chain::new().then(vaulted()).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(Record).then(islands(&r)).then(bridges(&r));
+            let chain = Chain::new()
+                .then(vaulted())
+                .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                .then(Record)
+                .then(islands(&r))
+                .then(bridges(&r));
             let ctx = chain.run_retrying(|| BaseContext::blank(84, 48, r.tiles.clone(), r.wall), RunSeed(s), 40).unwrap_or_else(|e| panic!("seed {s}: {e}"));
             let before = &ctx.outputs().first::<Before>().unwrap().0;
             let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();

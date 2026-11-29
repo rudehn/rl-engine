@@ -583,7 +583,7 @@ mod tests {
     use crate::accrete::tests::{accrete, rig};
     use crate::chain::Chain;
     use crate::liquids::{LiquidKind, Liquids};
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::prefab::Stamped;
     use crate::testing::{par_seeds, seeds};
     use atglyph_core::RunSeed;
@@ -623,7 +623,10 @@ mod tests {
 
     fn grown(seed: u64, r: &Rig, share_pct: u32) -> BaseContext {
         let base = rig();
-        let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(ruins(r, share_pct, false));
+        let chain = Chain::new()
+            .then(accrete(&base, 3))
+            .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+            .then(ruins(r, share_pct, false));
         chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap_or_else(|e| panic!("seed {seed}: {e}"))
     }
 
@@ -648,7 +651,13 @@ mod tests {
         par_seeds(seeds(0..48), |seed| {
             let before = {
                 let base = rig();
-                let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 });
+                let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops {
+                    door: r.door,
+                    min_detour: 20,
+                    max: 6,
+                    order: LoopOrder::LongestFirst,
+                    pairs: LoopPairs::OnePerPair,
+                });
                 let ctx = chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap();
                 passable_cells(&ctx).count()
             };
@@ -713,7 +722,11 @@ mod tests {
             let base = rig();
             let liquids =
                 Liquids { name: "liquids", canvases: vec![(30, 26), (28, 24), (26, 22)], liquids: vec![LiquidKind { tile: r.water, edge: None, weight: 1 }] };
-            let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(liquids).then(ruins(&r, 35, wades));
+            let chain = Chain::new()
+                .then(accrete(&base, 3))
+                .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                .then(liquids)
+                .then(ruins(&r, 35, wades));
             chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap()
         };
         let mut flooded = 0;

@@ -18,7 +18,8 @@ use crate::walk::{UNREACHED, steps_from};
 /// What the survey found out about one area.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AreaFacts {
-    /// How many openings lead into it.
+    /// How many openings lead into it from another area; a loop through
+    /// its own wall is none of them.
     pub openings: u32,
     /// One way in: somewhere a player went on purpose.
     pub dead_end: bool,
@@ -41,7 +42,7 @@ pub struct Surveyed {
     /// One per [`Area`], at the area's index.
     pub areas: Vec<AreaFacts>,
     /// The independent loops among areas and openings: openings less
-    /// areas plus one.
+    /// areas plus one, a loop through an area's own wall among them.
     pub loops: u32,
     /// The share of the map that can be walked on as it stands, in a
     /// hundred: floor, read as `walkable`, so a shut door is not counted
@@ -111,7 +112,9 @@ impl Pass for Survey {
         }
         let off_route = steps_from(w, h, open, route_cells);
 
-        let joins = |o: &Opening, i: usize| o.areas.0 == i || o.areas.1 == i;
+        // A loop through an area's own wall is a way round inside it, and
+        // no way in: it is counted among the loops and not as an opening.
+        let joins = |o: &Opening, i: usize| o.areas.0 != o.areas.1 && (o.areas.0 == i || o.areas.1 == i);
         let chokepoints = articulations(areas.len(), &openings);
         let facts = (0..areas.len())
             .map(|i| {
@@ -330,6 +333,19 @@ mod tests {
         assert!(s.areas.iter().all(|a| !a.chokepoint && !a.dead_end));
     }
 
+    /// A loop cut through an area's own wall, as a cave that curls round
+    /// is cut, is a way round inside it and no way in: the area is still a
+    /// dead end with one opening, and the place has one loop.
+    #[test]
+    fn a_loop_through_an_areas_own_wall_is_a_loop_and_no_way_in() {
+        let curled = ["##########", "#0000+111#", "#0##+#####", "#0000#####", "##########"];
+        let s = surveyed(drawn(&curled, Point::new(1, 1), Some(Point::new(8, 1))));
+        assert_eq!(s.loops, 1);
+        assert_eq!(s.areas.iter().map(|a| a.openings).collect::<Vec<_>>(), vec![1, 1]);
+        assert_eq!(s.areas.iter().map(|a| a.dead_end).collect::<Vec<_>>(), vec![true, true]);
+        assert!(s.areas.iter().all(|a| !a.chokepoint && !a.junction));
+    }
+
     #[test]
     fn with_no_exit_seclusion_is_the_walk_from_the_start() {
         let s = surveyed(drawn(&LINE, Point::new(1, 1), None));
@@ -398,11 +414,17 @@ mod tests {
     fn a_grown_place_surveys_and_adding_the_survey_changes_no_cell() {
         use crate::accrete::tests::{accrete, rig};
         use crate::dungeon::{FarthestExit, RandomStart};
-        use crate::loops::OpenLoops;
+        use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
         let rig = rig();
         for s in 0..20 {
             let make = || BaseContext::blank(84, 48, rig.tiles.clone(), rig.wall);
-            let base = || Chain::new().then(accrete(&rig, 3)).then(OpenLoops { door: rig.door, min_detour: 20, max: 6 }).then(RandomStart).then(FarthestExit);
+            let base = || {
+                Chain::new()
+                    .then(accrete(&rig, 3))
+                    .then(OpenLoops { door: rig.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                    .then(RandomStart)
+                    .then(FarthestExit)
+            };
             let without = base().run_retrying(make, RunSeed(s), 1).unwrap();
             let with = base().then(Survey).run_retrying(make, RunSeed(s), 1).unwrap();
             assert_eq!(without.terrain(), with.terrain(), "seed {s}");

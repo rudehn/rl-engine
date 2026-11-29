@@ -521,7 +521,8 @@ pub struct Opening {
     pub cells: Vec<Point>,
     /// The direction that leads from the first area to the second.
     pub facing: Direction,
-    /// The two areas, by [`Area::index`].
+    /// The two areas, by [`Area::index`]: one area twice for a loop
+    /// [`OpenLoops`](crate::OpenLoops) cut through its own wall.
     pub areas: (usize, usize),
     /// How they were joined.
     pub join: Join,
@@ -2492,7 +2493,13 @@ pub(crate) mod tests {
         let facings = Orient::TurnedOrMirrored.facings(&hall(rig.wall, rig.floor));
         let mut seen = [false; 8];
         for s in 0..80 {
-            let chain = Chain::new().then(owing(&rig, Join::Mouth(3))).then(crate::OpenLoops { door: rig.door, min_detour: 10, max: 8 });
+            let chain = Chain::new().then(owing(&rig, Join::Mouth(3))).then(crate::OpenLoops {
+                door: rig.door,
+                min_detour: 10,
+                max: 8,
+                order: crate::LoopOrder::LongestFirst,
+                pairs: crate::LoopPairs::OnePerPair,
+            });
             let ctx =
                 chain.run_retrying(|| BaseContext::blank(84, 48, rig.tiles.clone(), rig.wall), RunSeed(s), 20).unwrap_or_else(|e| panic!("seed {s}: {e}"));
             let halls: Vec<&Area> = ctx.outputs().iter::<Area>().filter(|a| a.shape == "hall").collect();
@@ -2613,7 +2620,13 @@ pub(crate) mod tests {
             for s in 0..40 {
                 let chain = Chain::new()
                     .then(owing(&rig, join))
-                    .then(crate::OpenLoops { door: rig.door, min_detour: 10, max: 8 })
+                    .then(crate::OpenLoops {
+                        door: rig.door,
+                        min_detour: 10,
+                        max: 8,
+                        order: crate::LoopOrder::LongestFirst,
+                        pairs: crate::LoopPairs::OnePerPair,
+                    })
                     .then(crate::dungeon::RandomStart)
                     .then(crate::dungeon::FarthestExit);
                 let ctx = chain
@@ -2839,7 +2852,7 @@ pub(crate) mod tests {
     }
 
     /// Folds one value into a running FNV-1a hash.
-    fn fold(hash: &mut u64, value: i64) {
+    pub(crate) fn fold(hash: &mut u64, value: i64) {
         for byte in value.to_le_bytes() {
             *hash ^= u64::from(byte);
             *hash = hash.wrapping_mul(0x0000_0100_0000_01b3);

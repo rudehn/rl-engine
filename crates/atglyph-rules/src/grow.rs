@@ -16,7 +16,7 @@ use atglyph_grid::TileId;
 use atglyph_mapgen::accrete::{Accrete, Cross, District, DoorSites, FirstPiece, GrowthBudget, Join, OpeningAt, Passage, Rectangle, Shape};
 use atglyph_mapgen::dungeon::Stairs;
 use atglyph_mapgen::prefab::Orient;
-use atglyph_mapgen::{BuildError, Cave, DistrictDressings, Dress, Lay, OpenLoops, PoolPick, Require, StampPicks, Winding};
+use atglyph_mapgen::{BuildError, Cave, DistrictDressings, Dress, Lay, LoopOrder, LoopPairs, OpenLoops, PoolPick, Require, StampPicks, Winding};
 
 /// The passes one recipe asks for, and the size of the map to run them on.
 ///
@@ -134,7 +134,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
             reserve: r.reserve,
             hallway: None,
         },
-        loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max },
+        loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair },
         require: Require {
             open_pct: r.require.open_pct,
             areas: r.require.areas.iter().map(|(i, n)| (def.shapes[*i].name.clone(), *n)).collect(),

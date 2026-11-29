@@ -917,7 +917,7 @@ mod tests {
     use crate::context::BaseContext;
     use crate::dungeon::{FarthestExit, RandomStart};
     use crate::lakes::{Bridge, Bridges, Lakes};
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::secrets::HideOpenings;
     use crate::survey::Survey;
     use crate::testing::{first_seeds, par_seeds, seeds};
@@ -1645,7 +1645,13 @@ mod tests {
             [(84, 48, first_seeds(0..200, 30), false), (160, 90, 0..30, false), (84, 48, first_seeds(0..60, 30), true), (160, 90, 0..8, true)]
         {
             par_seeds(range, |s| {
-                let chain = Chain::new().then(grow(&r)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 });
+                let chain = Chain::new().then(grow(&r)).then(OpenLoops {
+                    door: r.door,
+                    min_detour: 20,
+                    max: 6,
+                    order: LoopOrder::LongestFirst,
+                    pairs: LoopPairs::OnePerPair,
+                });
                 let chain = if wet { chain.then(ponds.clone()).then(bridges) } else { chain };
                 let chain = chain.then(RandomStart).then(FarthestExit).then(Survey).then(hide).then(pass.clone());
                 let tiles = if wet { &wet_tiles } else { &r.tiles };
@@ -1799,7 +1805,13 @@ mod tests {
         let laid: Vec<AtomicUsize> = (0..7).map(|_| AtomicUsize::new(0)).collect();
         let order = ['H', 'T', 'h', 'C', 'S', 'n', 'b'];
         par_seeds(seeds(0..120), |s| {
-            let chain = Chain::new().then(grow(&r)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 });
+            let chain = Chain::new().then(grow(&r)).then(OpenLoops {
+                door: r.door,
+                min_detour: 20,
+                max: 6,
+                order: LoopOrder::LongestFirst,
+                pairs: LoopPairs::OnePerPair,
+            });
             let chain = chain.then(RandomStart).then(FarthestExit).then(Survey).then(hide).then(pass.clone());
             let ctx = chain.run_retrying(|| BaseContext::blank(84, 48, r.tiles.clone(), r.wall), RunSeed(s), 20).unwrap_or_else(|e| panic!("seed {s}: {e}"));
             let got = slots(&ctx);

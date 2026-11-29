@@ -362,7 +362,7 @@ mod tests {
     use crate::accrete::Opening;
     use crate::accrete::tests::{accrete, rig};
     use crate::chain::Chain;
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::testing::{first_seeds, par_seeds, seeds};
     use atglyph_core::RunSeed;
     use atglyph_grid::{Footing, TileProps, TileRegistry};
@@ -401,7 +401,13 @@ mod tests {
     /// A floor grown at `seed`, with `liquids` laid over it if any.
     fn laid(seed: u64, r: &Rig, liquids: Option<Vec<LiquidKind>>) -> BaseContext {
         let base = rig();
-        let mut chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 });
+        let mut chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops {
+            door: r.door,
+            min_detour: 20,
+            max: 6,
+            order: LoopOrder::LongestFirst,
+            pairs: LoopPairs::OnePerPair,
+        });
         if let Some(liquids) = liquids {
             chain = chain.then(Liquids { name: "liquids", canvases: CANVASES.to_vec(), liquids });
         }
@@ -550,7 +556,10 @@ mod tests {
         for seed in 0..32 {
             let base = rig();
             let veins = Veins { name: "veins", walks: 2, blob_w: (6, 14), blob_h: (4, 9), every: (6, 10), liquid: lava };
-            let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(veins);
+            let chain = Chain::new()
+                .then(accrete(&base, 3))
+                .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                .then(veins);
             let ctx = chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap();
             laid += ctx.terrain().iter().filter(|(_, t)| *t == r.chasm).count();
             assert_eq!(dry_parts(&ctx), 1, "seed {seed}: the veins parted the floor");

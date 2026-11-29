@@ -32,10 +32,12 @@ use crate::survey::Surveyed;
 ///
 /// Every cell of one opening shares a [`group`](Self::group), so a mouth
 /// wider than a cell is found whole rather than a cell at a time. A
-/// hidden room is the one of [`joins`](Self::joins) whose
-/// [`AreaFacts::dead_end`](crate::AreaFacts::dead_end) is set; a loop's
+/// hidden room is the one of two different [`joins`](Self::joins) whose
+/// [`AreaFacts::dead_end`](crate::AreaFacts::dead_end) is set. A loop's
 /// shortcut joins two areas neither of which is, since a dead end's one
-/// door is never part of a loop.
+/// door is never part of a loop, or names one area twice when the loop
+/// runs through that area's own wall, which hides no room even in a dead
+/// end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SecretCell {
     /// Where.
@@ -80,8 +82,8 @@ pub struct SecretCell {
 /// all of them opened. A loop's opening is kept when neither walk loses a
 /// cell but its own, the areas stay as joined as they were, and the walk
 /// to the way down costs what it did. A dead end's door is kept when both
-/// walks lose exactly its floor, which also keeps any room behind a lock
-/// from being hidden twice over.
+/// walks lose exactly its floor, a loop through its own wall with it,
+/// which also keeps any room behind a lock from being hidden twice over.
 ///
 /// A walled cell takes the tile of the wall its opening stands in: the
 /// first cell beside it, square to the way through, that blocks both
@@ -248,7 +250,9 @@ impl Pass for HideOpenings {
             .iter()
             .filter(|a| dead_ends.get(a.index) == Some(&true) && a.entries.is_none() && is_room(a) && !a.cells.iter().any(|c| ways.contains(c)))
             .filter_map(|a| {
-                let mut its = openings.iter().enumerate().filter(|(_, o)| o.areas.0 == a.index || o.areas.1 == a.index);
+                // Its ways to other areas: a loop through its own wall
+                // leaves it a dead end, and is no door to hide it by.
+                let mut its = openings.iter().enumerate().filter(|(_, o)| o.areas.0 != o.areas.1 && (o.areas.0 == a.index || o.areas.1 == a.index));
                 match (its.next(), its.next()) {
                     (Some((i, _)), None) if walls[i].is_some() => Some((i, a)),
                     _ => None,
@@ -268,8 +272,10 @@ impl Pass for HideOpenings {
             let o = &openings[i];
             let was = wall_over(ctx, &o.cells, walls[i].expect("only hideable openings are candidates"));
             let after = Walks::of(ctx, start, exit);
+            // Its floor, and any loop through its own wall, which is lost
+            // with it.
             let mut mine = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
-            for c in &room.cells {
+            for c in room.cells.iter().chain(openings.iter().filter(|o| o.areas == (room.index, room.index)).flat_map(|o| &o.cells)) {
                 mine.insert(*c);
             }
             let floor = |reached: &BitGrid| reached.iter().filter(|c| mine.contains(*c)).collect::<Vec<Point>>();
@@ -333,7 +339,7 @@ mod tests {
     use crate::chain::Chain;
     use crate::context::BaseContext;
     use crate::dungeon::{FarthestExit, RandomStart};
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::survey::Survey;
     use atglyph_core::{Direction, RunSeed};
     use atglyph_grid::TileRegistry;
@@ -359,7 +365,12 @@ mod tests {
             pass.locked = r.tiles.id("locked").expect("registered by the rig");
             pass
         };
-        let chain = Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(RandomStart).then(FarthestExit).then(Survey);
+        let chain = Chain::new()
+            .then(growth)
+            .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+            .then(RandomStart)
+            .then(FarthestExit)
+            .then(Survey);
         let chain = match hide {
             Some(h) => chain.then(h),
             None => chain,
@@ -383,6 +394,9 @@ mod tests {
 
     fn hidden_room(ctx: &BaseContext, s: &SecretCell) -> Option<usize> {
         let surveyed = ctx.outputs().first::<Surveyed>().unwrap();
+        if s.joins.0 == s.joins.1 {
+            return None;
+        }
         [s.joins.0, s.joins.1].into_iter().find(|a| surveyed.areas[*a].dead_end)
     }
 
@@ -547,6 +561,46 @@ mod tests {
             Chain::new().then(Survey).then(HideOpenings { loops: (0, 0), rooms: (2, 2), ..ASKED }).run(&mut ctx, RunSeed(seed)).unwrap();
             let found = secrets(&ctx);
             assert_eq!(found.iter().map(|s| (s.at, s.joins, s.spot)).collect::<Vec<_>>(), vec![(Point::new(10, 2), (1, 3), 5)], "seed {seed}");
+        }
+    }
+
+    /// Two rooms holding the ways, and below the second a dead-end room
+    /// that curls round to itself: its top row and bottom row joined down
+    /// its left side, with a loop cut through its own wall between them.
+    fn curled() -> BaseContext {
+        let pieces = [(atglyph_core::GridRect::new(1, 1, 4, 3), true), (atglyph_core::GridRect::new(6, 1, 4, 3), true)];
+        let mut ctx = drawn(11, 9, &pieces, &[(Point::new(5, 2), Direction::East, (0, 1))]);
+        let floor = ctx.tiles().expect("floor");
+        let bounds = atglyph_core::GridRect::new(6, 5, 4, 3);
+        let cells: Vec<Point> = bounds.cells().filter(|p| p.y != 6 || p.x == 6).collect();
+        for c in &cells {
+            ctx.terrain_mut().set(*c, floor);
+        }
+        let inner = atglyph_core::GridRect::new(6, 5, 4, 1);
+        ctx.emit(Room(inner));
+        ctx.emit(Area { index: 2, shape: "s".into(), district: "d".into(), inner, bounds, cells, entries: None });
+        for (at, areas) in [(Point::new(7, 4), (1, 2)), (Point::new(8, 6), (2, 2))] {
+            ctx.terrain_mut().set(at, floor);
+            ctx.emit(Opening { cells: vec![at], facing: Direction::South, areas, join: Join::Door });
+        }
+        ctx
+    }
+
+    /// A loop through a room's own wall leaves it a dead end: its one way
+    /// in is a hidden room's door, and its own loop a loop's shortcut,
+    /// never taken for the door of a hidden room.
+    #[test]
+    fn a_dead_end_room_curled_round_to_itself_hides_its_one_door_and_its_own_loop_is_a_shortcut() {
+        let found = |ctx: &BaseContext| secrets(ctx).iter().map(|s| (s.at, s.joins, s.spot)).collect::<Vec<_>>();
+        for seed in 0..8 {
+            let mut ctx = curled();
+            Chain::new().then(Survey).then(HideOpenings { loops: (0, 0), rooms: (1, 1), ..ASKED }).run(&mut ctx, RunSeed(seed)).unwrap();
+            assert_eq!(found(&ctx), vec![(Point::new(7, 4), (1, 2), 5)], "seed {seed}: the room's one way in");
+
+            let mut ctx = curled();
+            Chain::new().then(Survey).then(HideOpenings { loops: (1, 1), rooms: (0, 0), ..ASKED }).run(&mut ctx, RunSeed(seed)).unwrap();
+            assert_eq!(found(&ctx), vec![(Point::new(8, 6), (2, 2), 6)], "seed {seed}: the room's own loop");
+            assert_eq!(hidden_room(&ctx, &secrets(&ctx)[0]), None, "seed {seed}: a loop's shortcut hides no room");
         }
     }
 

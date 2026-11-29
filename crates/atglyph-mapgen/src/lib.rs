@@ -47,7 +47,9 @@
 //! round any [`Barrier`] present, and publishes an [`Area`] per piece and
 //! an [`Opening`] per [`Join`];
 //! [`OpenLoops`] then cuts the longest detours through, so there is more
-//! than one way round. [`Lakes`] lays water or anything else over the
+//! than one way round, or, by its [`LoopOrder`] and [`LoopPairs`], every
+//! long one in a shuffled order as Brogue does, an area's own wall
+//! included. [`Lakes`] lays water or anything else over the
 //! floor without ever parting it, and [`Bridges`] crosses it where
 //! walking round is long. [`Liquids`] lays water, chasms and lava as
 //! Brogue does, across rock and rooms and never parting the floor. A [`Cave`] is a shape not built of rectangles,
@@ -149,7 +151,7 @@ pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
 pub use lakes::{Bridge, Bridges, Lake, Lakes};
 pub use liquids::{LiquidKind, Liquids, Veins};
-pub use loops::OpenLoops;
+pub use loops::{LoopOrder, LoopPairs, OpenLoops};
 pub use patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
 pub use pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};
