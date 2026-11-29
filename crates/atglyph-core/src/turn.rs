@@ -62,15 +62,19 @@ pub const fn scaled_cost(base: u32, speed_percent: u32) -> u32 {
 /// nothing. A game that splits them times a step and a change of places
 /// at the actor's movement speed, a blow, a shot or a throw actually made
 /// at its attack speed, and everything else, a wait, a use, a door, a
-/// failed attack, at the common pace only haste and slowness move. A rule
-/// of the turn loop's rather than content, so a closed set: a game's own
-/// action is timed at one of the three.
+/// failed attack, at the common pace only haste and slowness move, and a
+/// game that gives casting bounds times an ability's use at the caster's
+/// own cast speed. A rule of the turn loop's rather than content, so a
+/// closed set: a game's own action is timed at one of the four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub enum Pace {
     /// A step under the actor's own power, or a change of places.
     Move,
     /// A blow struck, a shot fired or a thing thrown.
     Attack,
+    /// An ability used. Only a game that has asked for it with
+    /// `TurnRules::casting` tells it from [`Other`](Self::Other).
+    Cast,
     /// Anything else.
     #[default]
     Other,

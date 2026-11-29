@@ -42,7 +42,7 @@ use bevy::prelude::*;
 use crate::ability::Grants;
 use crate::ammo::Ammo;
 use crate::combat::{Armor, AttackSpeed, BenchedAttack, Faction, Health, MeleeAttack, RangedAttack, Resists};
-use crate::components::Speed;
+use crate::components::{CastSpeed, Speed};
 use crate::consumable::{Attuned, Consumable};
 use crate::effects::{EffectBonus, TriggerKindId, TriggerKinds, Triggers};
 use crate::items::{Bestows, Equipped, Item, LitWhenWorn, Stack, StackLimit, Tagged, Wearable, WornStatuses, WornTimer};
@@ -647,6 +647,11 @@ pub struct ActorParts<I: Send + Sync + 'static> {
     /// Percent of normal speed; absent, the hundred every [`Actor`](crate::components::Actor) is
     /// spawned with.
     pub speed: Option<u32>,
+    /// Percent of normal speed at which it casts, its [`CastSpeed`], read
+    /// when the game has called
+    /// [`TurnRules::casting`](crate::turn::TurnRules::casting); absent, a
+    /// hundred.
+    pub cast_speed: Option<u32>,
     /// How far it sees, in tiles; absent, [`DEFAULT_PERCEPTION`](crate::minds::DEFAULT_PERCEPTION).
     pub perception: Option<i32>,
     /// Percent health at or below which it runs: what a brain's
@@ -704,6 +709,7 @@ impl<I: Send + Sync + 'static> Default for ActorParts<I> {
             armor: None,
             faction: None,
             speed: None,
+            cast_speed: None,
             perception: None,
             flee_at: None,
             wits: None,
@@ -734,6 +740,7 @@ impl<I: Send + Sync + 'static> Clone for ActorParts<I> {
             armor: self.armor,
             faction: self.faction,
             speed: self.speed,
+            cast_speed: self.cast_speed,
             perception: self.perception,
             flee_at: self.flee_at,
             wits: self.wits,
@@ -766,6 +773,7 @@ impl<I: Send + Sync + 'static> std::fmt::Debug for ActorParts<I> {
             .field("armor", &self.armor)
             .field("faction", &self.faction)
             .field("speed", &self.speed)
+            .field("cast_speed", &self.cast_speed)
             .field("perception", &self.perception)
             .field("flee_at", &self.flee_at)
             .field("wits", &self.wits)
@@ -817,6 +825,7 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
             armor: self.armor.or(under.armor),
             faction: self.faction.or(under.faction),
             speed: self.speed.or(under.speed),
+            cast_speed: self.cast_speed.or(under.cast_speed),
             perception: self.perception.or(under.perception),
             flee_at: self.flee_at.or(under.flee_at),
             wits: self.wits.or(under.wits),
@@ -881,6 +890,9 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
         if self.speed == Some(0) {
             wrong.push("speed: a speed of nothing never acts".to_string());
         }
+        if self.cast_speed == Some(0) {
+            wrong.push("cast_speed: a cast speed of nothing never finishes a cast".to_string());
+        }
         if let Some(pct) = self.flee_at.filter(|pct| !(0..=100).contains(pct)) {
             wrong.push(format!("flee_at: {pct} is not a share of health, which runs from 0 to 100"));
         }
@@ -921,6 +933,9 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
         }
         if let Some(speed) = self.speed {
             e.insert(Speed(speed));
+        }
+        if let Some(speed) = self.cast_speed {
+            e.insert(CastSpeed(speed));
         }
         if let Some(cells) = self.perception {
             e.insert(Perception(cells));

@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- **Breaking:** `Pace::Cast`, an ability's use timed at the actor's `CastSpeed` under `TurnRules::casting(bounds)`, and at `Pace::Other` without it; a game that matches on `Pace` adds the arm, one that writes a `PaceBounds` literal adds `casting: None`, and `ActorParts::cast_speed` gives an actor its `CastSpeed`.
 - A status may take a share of its holder's turns, `falters: pct`, each lost turn told as `StatusEvent::Faltered`.
 - While the bag is up the map behind it is dimmed towards the surface, every glyph kept, and nothing past the map is touched; `RailScreen::pack(list_width, detail_width, height)` gives the bag's two rectangles, the list a cell in from the map's top right corner and the detail box flush to its left.
 - The look cursor draws a line from the player to the cell it is on, its cells' backgrounds pulsing outward on the aim's pulse, both ends left alone, in a tone `InspectPanel::line` sets (`Tones::MUTED` by default) or turns off with `None`; `InspectView::from` says where the player stands while the cursor is up. **Breaking:** a game that writes an `InspectView` literal adds `from: None`.

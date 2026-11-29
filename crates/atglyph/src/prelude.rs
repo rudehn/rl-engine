@@ -141,6 +141,7 @@ pub mod minds {
 /// model beyond the core, the turn loop's sets and actions, the run's
 /// state, the grid's searches and fields, and the primitives under them.
 pub mod world {
+    pub use atglyph_bevy::components::CastSpeed;
     pub use atglyph_bevy::cycles::TileCycles;
     pub use atglyph_bevy::doors::{Close, DoorEvent, DoorRules, Open};
     pub use atglyph_bevy::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};

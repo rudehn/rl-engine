@@ -719,14 +719,14 @@ pub(crate) fn resolve_abilities(
             }
             match airborne.launched(&mut cue_wait, landing) {
                 None => {
-                    resolution.done(user, def.time);
+                    resolution.done_as(user, def.time, crate::turn::Pace::Cast);
                     continue;
                 }
                 Some(landing) => landing,
             }
         };
         land(landing, &abilities, &mut world, &mut reports);
-        resolution.done(user, def.time);
+        resolution.done_as(user, def.time, crate::turn::Pace::Cast);
     }
 }
 
@@ -1474,6 +1474,67 @@ mod tests {
         assert_eq!(app.world().get::<Pools>(me).unwrap().get(StatId::from_raw(0)), 15, "five mana spent");
         assert!(app.world().get::<MyTurn>(me).is_some(), "the turn came back round");
         assert_eq!(app.world().resource::<Turns>().now(), 100, "and it cost one step");
+    }
+
+    /// A bolt cast by an actor of `cast_speed`, under `rules`, with the
+    /// haste stat held at a `MulPct(200)` when `hasted`: the time the use
+    /// took on the turn clock.
+    fn cast_time(rules: Option<crate::turn::TurnRules>, cast_speed: u32, hasted: bool) -> u32 {
+        use crate::status::ApplyStatus;
+        use atglyph_rules::Op;
+        let (mut app, start) = app();
+        let (haste, hasted_id) = {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.stats = Registry::from_defs(vec![StatDef::new("mana", 20), StatDef::new("nerve", 5), StatDef::new("haste", 0)]).unwrap();
+            registries.statuses = Registry::from_defs(vec![StatusDef::new("hasted").modifies(registries.stats.expect("haste"), Op::MulPct(200))]).unwrap();
+            (registries.stats.expect("haste"), registries.statuses.expect("hasted"))
+        };
+        if let Some(rules) = rules {
+            app.insert_resource(rules.speed_stat(haste));
+        }
+        let bolt = ability(&app, "bolt");
+        let me = caster(&mut app, start, 20, &[bolt]);
+        app.world_mut().entity_mut(me).insert(crate::components::CastSpeed(cast_speed));
+        let _them = foe(&mut app, start.offset(3, 0));
+        settle(&mut app);
+        if hasted {
+            app.world_mut().write_message(ApplyStatus { target: me, status: hasted_id, turns: atglyph_rules::UNTIL_CURED, by: None, held_by: None });
+            app.update();
+        }
+        let before = app.world().resource::<Turns>().now();
+        app.world_mut().write_message(Intent::new(me, Use { ability: bolt, aim: start.offset(3, 0) }));
+        app.update();
+        assert!(app.world().get::<MyTurn>(me).is_some(), "the cast was spent and the turn came back round");
+        app.world().resource::<Turns>().now() - before
+    }
+
+    /// With casting given bounds, a cast is timed at its caster's own
+    /// `CastSpeed`: a use of a hundred by an actor of 33 costs what any
+    /// action of a hundred does at a speed of 33.
+    #[test]
+    fn a_cast_takes_its_time_at_the_casters_cast_speed() {
+        let rules = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400);
+        assert_eq!(cast_time(Some(rules), 33, false), atglyph_core::turn::scaled_cost(100, 33));
+    }
+
+    /// Haste, the speed stat, quickens a cast as it does every pace: a
+    /// `MulPct(200)` on it doubles a speed of 33 to 66.
+    #[test]
+    fn a_hasted_caster_casts_faster() {
+        let rules = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400);
+        let slow = cast_time(Some(rules.clone()), 33, false);
+        let fast = cast_time(Some(rules), 33, true);
+        assert_eq!(fast, atglyph_core::turn::scaled_cost(100, 66));
+        assert!(fast.abs_diff(slow / 2) <= 1, "{fast} is half of {slow}, give or take a rounded step");
+    }
+
+    /// A game that never calls `casting` keeps timing a use as any other
+    /// action, whatever `CastSpeed` an actor has.
+    #[test]
+    fn without_casting_a_cast_is_timed_as_any_other_action() {
+        let split = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400);
+        assert_eq!(cast_time(Some(split), 33, false), 100);
+        assert_eq!(cast_time(None, 33, false), 100);
     }
 
     /// A blast aimed at the ground hits whoever is standing in it; a bolt

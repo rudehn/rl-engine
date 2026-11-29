@@ -58,6 +58,25 @@ impl Default for Speed {
     }
 }
 
+/// How quickly the actor casts, in percent with a hundred ordinary: what
+/// an ability's use is timed at, as [`Speed`] times a step, when the game
+/// has called [`TurnRules::casting`](crate::turn::TurnRules::casting), so
+/// a caster of 33 spends three times as long on a use of a hundred.
+///
+/// Read through [`Speeds`](crate::turn::Speeds) at
+/// [`Pace::Cast`](crate::turn::Pace::Cast), with the haste stat
+/// [`TurnRules`](crate::turn::TurnRules) names added on top and the total
+/// held to the bounds `casting` was given. Without `casting` it changes
+/// nothing: a use is timed at the common pace.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CastSpeed(pub u32);
+
+impl Default for CastSpeed {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
 /// Worn by the actor whose turn it is. While an actor wears this it is out
 /// of the queue; the scheduler puts it back when its action is done.
 #[derive(Component, Debug, Clone, Copy, Default)]

@@ -23,7 +23,7 @@ use bevy::prelude::*;
 use std::ops::RangeInclusive;
 
 use crate::combat::AttackSpeed;
-use crate::components::{Actor, Blocks, MyTurn, Player, Position, Speed, Viewshed};
+use crate::components::{Actor, Blocks, CastSpeed, MyTurn, Player, Position, Speed, Viewshed};
 use crate::cue::CueWait;
 use crate::items::Equipped;
 use crate::places::{MapId, OnMap};
@@ -801,6 +801,9 @@ pub struct PaceBounds {
     pub moving: RangeInclusive<u32>,
     /// The attack pace's bounds.
     pub attacking: RangeInclusive<u32>,
+    /// The cast pace's bounds, set by [`TurnRules::casting`]; `None` times
+    /// a cast at the common pace.
+    pub casting: Option<RangeInclusive<u32>>,
 }
 
 impl TurnRules {
@@ -823,6 +826,9 @@ impl TurnRules {
     ///   [`attack_speed_stat`](Self::attack_speed_stat) and the haste, held
     ///   to `attacking`; so two rings of 80 make 60 where multiplied they
     ///   made 64, and a blow is scaled once, by this.
+    /// - [`Pace::Cast`], an ability's use, when [`casting`](Self::casting)
+    ///   gave it bounds: the actor's own [`CastSpeed`] plus the haste, held
+    ///   to them. Without them it is [`Pace::Other`].
     /// - [`Pace::Other`], everything else: a hundred plus the haste, at
     ///   least one, so `Speed` makes no use of a thing quicker.
     ///
@@ -838,7 +844,23 @@ impl TurnRules {
         for (what, bounds) in [("moving", &moving), ("attacking", &attacking)] {
             assert!(!bounds.is_empty() && *bounds.start() >= 1, "the {what} pace's bounds {bounds:?} must hold a speed of one or more");
         }
-        self.paces = Some(PaceBounds { moving, attacking });
+        self.paces = Some(PaceBounds { moving, attacking, casting: None });
+        self
+    }
+
+    /// Times an ability's use at [`Pace::Cast`] when paces are split: the
+    /// caster's own [`CastSpeed`] plus the haste
+    /// [`speed_stat`](Self::speed_stat), the sum scaled by the stat's
+    /// multipliers, held to `bounds`. Without it a use is timed at
+    /// [`Pace::Other`], as it always was, and a [`CastSpeed`] changes
+    /// nothing.
+    ///
+    /// Panics on bounds that hold nothing or reach nought, and when paces
+    /// are not split yet, since the bounds would have no pace to join.
+    pub fn casting(mut self, bounds: RangeInclusive<u32>) -> Self {
+        assert!(!bounds.is_empty() && *bounds.start() >= 1, "the casting pace's bounds {bounds:?} must hold a speed of one or more");
+        let paces = self.paces.as_mut().expect("casting is a split pace: call split_paces first");
+        paces.casting = Some(bounds);
         self
     }
 
@@ -891,6 +913,8 @@ pub struct Speeds<'w, 's> {
     actors: Query<'w, 's, (Option<&'static Speed>, Option<&'static StatBlock>)>,
     /// What each actor and each thing it wears adds to its attack pace.
     attack_speeds: Query<'w, 's, &'static AttackSpeed>,
+    /// What each actor casts at, when casting has a pace of its own.
+    cast_speeds: Query<'w, 's, &'static CastSpeed>,
     worn: Query<'w, 's, &'static Equipped>,
 }
 
@@ -931,6 +955,13 @@ impl Speeds<'_, '_> {
                 let gear = AttackSpeed::added(self.attack_speeds.get(who).ok().into_iter().chain(worn).copied());
                 at(gear, self.change(who, rules.attack_speed).and(haste), bounds.attacking.clone())
             }
+            Pace::Cast => match &bounds.casting {
+                Some(casting) => {
+                    let own = self.cast_speeds.get(who).ok().copied().unwrap_or_default().0;
+                    at(i64::from(own), haste, casting.clone())
+                }
+                None => self.pace(who, Pace::Other),
+            },
             Pace::Other => at(i64::from(BASE_ACTION_COST), haste, 1..=u32::MAX),
         }
     }
