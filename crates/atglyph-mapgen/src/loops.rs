@@ -416,6 +416,24 @@ mod tests {
         }
     }
 
+    /// The ring's two ends are fourteen steps apart round it. Longest first
+    /// cuts a detour of at least its threshold and shuffled one of more,
+    /// so at fourteen only longest first cuts, at thirteen both do, and a
+    /// detour no longer than the threshold is left whole.
+    #[test]
+    fn shuffled_loops_cut_only_a_detour_longer_than_the_threshold_and_longest_first_one_as_long() {
+        let cuts = |order: LoopOrder, min_detour: u32| {
+            let mut ctx = ring();
+            Chain::new().then(OpenLoops { min_detour, order, pairs: LoopPairs::Any, ..pass() }).run(&mut ctx, RunSeed(0)).unwrap();
+            ctx.outputs().iter::<Opening>().count()
+        };
+        assert_eq!(cuts(LoopOrder::LongestFirst, 14), 1, "longest first cuts a detour as long as its threshold");
+        assert_eq!(cuts(LoopOrder::Shuffled, 14), 0, "shuffled leaves a detour no longer than its threshold whole");
+        for order in [LoopOrder::LongestFirst, LoopOrder::Shuffled] {
+            assert_eq!(cuts(order, 13), 1, "{order:?} cuts a detour longer than its threshold");
+        }
+    }
+
     /// Floor only a lock parts is kept apart by it, not out of reach: in
     /// either order, a walker who never opens a lock reaches no cell after
     /// the loops that was not reached before them.
