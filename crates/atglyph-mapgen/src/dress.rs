@@ -1636,7 +1636,16 @@ mod tests {
         let shore = wet_tiles.register(TileProps::floor("shore")).unwrap();
         let span = wet_tiles.register(TileProps::floor("span")).unwrap();
         let ponds = Lakes { name: "ponds", tile: water, count: (2, 5), size: (20, 70), wreath: Some((shore, 60)), cut: false, within: Vec::new() };
-        let bridges = Bridges { name: "bridges", across: water, tile: span, longest: 6, detour: 20 };
+        let bridges = Bridges {
+            name: "bridges",
+            across: water,
+            tile: span,
+            shortest: 1,
+            longest: 6,
+            worth: crate::lakes::BridgeWorth::Detour,
+            detour: 20,
+            flanks: crate::lakes::BridgeFlanks::Liquid,
+        };
         let (caves, crosses, secrets, lakes, spans) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
         // Thirty seeds of the small maps every day, not `seeds`' eight: the
         // counts asserted below need that many dressed beside a way before

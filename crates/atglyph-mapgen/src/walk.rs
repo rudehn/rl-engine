@@ -3,11 +3,13 @@
 //!
 //! Orthogonal steps and no costs: the strictest reading of "can be walked
 //! to", and a generator comparing two routes wants their lengths, not how
-//! long a particular mover takes over them.
+//! long a particular mover takes over them. A pass that measures a walk as
+//! Brogue does counts moves instead, eight ways, a diagonal costing what a
+//! step does.
 
 use std::collections::VecDeque;
 
-use atglyph_core::{Direction, Grid, Point};
+use atglyph_core::{Direction, Grid, Point, Steps};
 
 /// The count at a cell no source reaches.
 pub(crate) const UNREACHED: u32 = u32::MAX;
@@ -40,18 +42,25 @@ pub(crate) fn steps_from(width: i32, height: i32, open: impl Fn(Point) -> bool, 
 /// The flood stops where it arrives, so asking about two cells close
 /// together costs what lies between them and not the whole map.
 pub(crate) fn steps_between(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Point, to: Point) -> u32 {
-    steps_up_to(width, height, open, from, to, UNREACHED)
+    steps_up_to(width, height, open, from, to, UNREACHED, Steps::Four)
 }
 
 /// Whether `to` can be walked to from `from` in fewer than `under` steps.
 /// The flood stops at `under`, so a pass ruling out short walks among
 /// many spends only the cells near each and never the whole map.
 pub(crate) fn walks_under(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Point, to: Point, under: u32) -> bool {
-    under > 0 && steps_up_to(width, height, open, from, to, under - 1) != UNREACHED
+    under > 0 && steps_up_to(width, height, open, from, to, under - 1, Steps::Four) != UNREACHED
 }
 
-/// [`steps_between`], counting no further than `limit` steps.
-fn steps_up_to(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Point, to: Point, limit: u32) -> u32 {
+/// [`walks_under`] counting moves eight ways, a diagonal one move, and
+/// never a diagonal past a corner that is not open, as the engine's movers
+/// never squeeze between two corners.
+pub(crate) fn moves_under(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Point, to: Point, under: u32) -> bool {
+    under > 0 && steps_up_to(width, height, open, from, to, under - 1, Steps::Eight) != UNREACHED
+}
+
+/// [`steps_between`], counting no further than `limit` steps of `steps`.
+fn steps_up_to(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Point, to: Point, limit: u32, steps_by: Steps) -> u32 {
     let mut steps = Grid::filled(width, height, UNREACHED);
     if !open(from) || !steps.set(from, 0) {
         return UNREACHED;
@@ -65,9 +74,11 @@ fn steps_up_to(width: i32, height: i32, open: impl Fn(Point) -> bool, from: Poin
         if here >= limit {
             continue;
         }
-        for d in Direction::CARDINALS {
+        for d in steps_by.directions() {
             let n = p + d.offset();
-            if steps.get(n).copied() == Some(UNREACHED) && open(n) {
+            let (dx, dy) = d.delta();
+            let squeezes = d.is_diagonal() && !(open(p.offset(dx, 0)) && open(p.offset(0, dy)));
+            if !squeezes && steps.get(n).copied() == Some(UNREACHED) && open(n) {
                 steps.set(n, here + 1);
                 queue.push_back(n);
             }
@@ -115,5 +126,20 @@ mod tests {
         assert!(!walks_under(5, 3, open, from, to, 7), "seven steps is not under seven");
         assert!(!walks_under(5, 3, open, from, from, 0), "nothing is under nought");
         assert!(!walks_under(5, 3, |p| p.x != 2, Point::new(0, 0), Point::new(4, 0), 100), "no walk at all");
+    }
+
+    #[test]
+    fn moves_go_eight_ways_but_never_past_a_corner_that_is_not_open() {
+        let (from, to) = (Point::new(0, 0), Point::new(3, 0));
+        // Open all round, three moves across and two along the diagonal.
+        assert!(moves_under(5, 3, |_| true, from, Point::new(2, 2), 3), "two diagonal moves");
+        assert!(!moves_under(5, 3, |_| true, from, Point::new(2, 2), 2));
+        // Round the wall's foot at (2, 1), which no diagonal squeezes past
+        // on either side: to (1, 2), (2, 2) and (3, 2), then up to (3, 0),
+        // six moves against seven steps, and not four.
+        let open = |p: Point| !(p.x == 2 && p.y < 2);
+        assert!(moves_under(5, 3, open, from, to, 7), "six moves");
+        assert!(!moves_under(5, 3, open, from, to, 6), "not five, past the wall's foot");
+        assert!(!moves_under(5, 3, |p| p.x != 2, from, Point::new(4, 0), 100), "no walk at all");
     }
 }
