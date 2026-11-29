@@ -1260,6 +1260,12 @@ mod tests {
         effects: [(kind: "Mend", args: (roll: "5"))],
     ),
     (
+        name: "spark",
+        aim: Anyone,
+        mode: Ray(range: 6),
+        effects: [(kind: "Harm", args: (kind: "fire", roll: "4")), (kind: "Paint", args: ())],
+    ),
+    (
         name: "hush",
         mode: Bolt(range: 6),
         shown: false,
@@ -1454,6 +1460,31 @@ mod tests {
         app.world_mut().resource_mut::<CueWait>().release();
         app.update();
         assert!(app.world().get::<MyTurn>(me).is_some(), "then the turn comes round");
+    }
+
+    /// A ray strikes whoever stands on its line, friend and foe alike and
+    /// whoever stands in front of another, and goes no further than a wall:
+    /// the one past it and the one who cast it are left alone.
+    #[test]
+    fn a_ray_strikes_every_creature_along_its_line_and_stops_at_a_wall() {
+        let (mut app, start) = app();
+        let spark = ability(&app, "spark");
+        let me = caster(&mut app, start, 20, &[spark]);
+        let near = foe(&mut app, start.offset(2, 0));
+        let friend = friend(&mut app, start.offset(3, 0));
+        let far = foe(&mut app, start.offset(5, 0));
+        let behind = foe(&mut app, start.offset(8, 0));
+        app.world_mut().resource_mut::<WorldMap>().set_tile(start.offset(6, 0), TileId(1));
+        settle(&mut app);
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: spark, aim: start.offset(5, 0) }));
+        app.update();
+        assert_eq!([near, friend, far].map(|who| hp(&app, who)), [16, 16, 16], "all three along the line, each struck once");
+        assert_eq!(hp(&app, behind), 20, "and not the one past the wall");
+        assert_eq!(hp(&app, me), 30, "nor the one who cast it");
+        let painted = app.world().resource::<Painted>();
+        assert_eq!(painted.targets.len(), 3, "the three struck, no more");
+        assert!(painted.cells.contains(&start.offset(5, 0)) && !painted.cells.contains(&start.offset(6, 0)), "up to the wall and not into it");
     }
 
     /// The whole loop in one test: a bolt is paid for out of a pool, flies

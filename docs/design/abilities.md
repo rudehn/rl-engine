@@ -254,7 +254,7 @@ So adding an ability is editing one file, and a game may ship five hundred witho
 //   name:      unique, referred to by items' `grants`, by affixes and by monsters
 //   aim:       what it wants under it: Foe (default) | Ally | SelfOnly | Ground | Anyone
 //   mode:      the shape: Own | Adjacent | Bolt(range) | Ball(range, radius) |
-//              Beam(range) | Cone(length)
+//              Beam(range) | Ray(range) | Cone(length)
 //   sight:     optional; whether the aim must be a cell the user can see (default true)
 //   requires:  optional; Has(status) | Lacks(status) | Wielding(tag) |
 //              InSlot(slot, tag) | Above(stat, n)

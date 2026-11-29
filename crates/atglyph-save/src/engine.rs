@@ -6,8 +6,8 @@
 //! only keep entries whose ids were bound.
 
 use atglyph_bevy::{
-    Consumable, Cooldowns, Fire, Gases, Hotbar, HotbarLoaded, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, SavedField, Seed, Triggers, Turns,
-    WorldMap, WorldMapSave, WornTimer,
+    Consumable, Cooldowns, Fire, Gases, Hotbar, HotbarLoaded, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, PulseTimer, SavedField, Seed, Triggers,
+    Turns, WorldMap, WorldMapSave, WornTimer,
 };
 use atglyph_core::RunSeed;
 use atglyph_rules::ability::AbilityId;
@@ -126,7 +126,7 @@ impl AbilityState {
 pub struct EffectState {
     /// Charges left and progress to the next, for a consumable.
     pub consumable: Option<(u16, u32)>,
-    /// Progress towards the next pulse, for a worn thing with a clock.
+    /// Progress towards the next pulse, for a worn thing or an actor with a clock.
     #[serde(default)]
     pub pulse: Option<u32>,
     /// Each trigger's firings left, in list order; `None` for every time.
@@ -138,7 +138,7 @@ impl EffectState {
     /// consumable, no pulse, and no trigger that counts its firings.
     fn of(world: &World, entity: Entity) -> Option<Self> {
         let consumable = world.get::<Consumable>(entity).map(|c| (c.left, c.recharge.map_or(0, |r| r.progress)));
-        let pulse = world.get::<WornTimer>(entity).map(|p| p.progress);
+        let pulse = world.get::<WornTimer>(entity).map(|p| p.progress).or_else(|| world.get::<PulseTimer>(entity).map(|p| p.progress));
         let fires: Vec<Option<u32>> = match (world.get::<Triggers>(entity), world.get::<PropKind>(entity)) {
             (Some(triggers), None) if triggers.0.iter().any(|t| t.fires.is_some()) => triggers.0.iter().map(|t| t.fires).collect(),
             _ => Vec::new(),
@@ -158,6 +158,9 @@ impl EffectState {
             }
         }
         if let (Some(progress), Some(mut p)) = (self.pulse, target.get_mut::<WornTimer>()) {
+            p.progress = progress.min(p.every.saturating_sub(1));
+        }
+        if let (Some(progress), Some(mut p)) = (self.pulse, target.get_mut::<PulseTimer>()) {
             p.progress = progress.min(p.every.saturating_sub(1));
         }
         if let Some(mut triggers) = target.get_mut::<Triggers>() {
@@ -617,6 +620,28 @@ mod tests {
         remap2.bind(p_id, plate2);
         back.restore(app2.world_mut(), &remap2);
         assert_eq!(app2.world().get::<WornTimer>(plate2).map(|p| p.progress), Some(700));
+    }
+
+    /// An actor's own pulse comes back with the progress it had, as a worn
+    /// thing's does, its period from what the game respawned.
+    #[test]
+    fn an_actors_pulse_comes_back_with_its_progress() {
+        let (mut app, _) = fresh();
+        let walker = app.world_mut().spawn(PulseTimer { every: 300, progress: 200 }).id();
+        let mut remap = EntityRemap::new();
+        let w_id = remap.save_id(walker);
+        let save = {
+            app.insert_resource(Seed(RunSeed(5)));
+            EngineSave::capture(app.world_mut(), &mut remap)
+        };
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _) = fresh();
+        let walker2 = app2.world_mut().spawn(PulseTimer::every(300)).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(w_id, walker2);
+        back.restore(app2.world_mut(), &remap2);
+        assert_eq!(app2.world().get::<PulseTimer>(walker2).map(|p| p.progress), Some(200));
     }
 
     /// A vent keeps nothing of its own in a save: whether it is on is the

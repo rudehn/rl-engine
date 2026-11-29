@@ -24,7 +24,7 @@ You get a screech that hurts every rat in a small burst, and ratlings learn to e
 //   look:        optional; (glyph:, color: (r:, g:, b:)), what flies and bursts
 //   aim:         Foe (default) | Ally | SelfOnly | Ground | Anyone
 //   mode:        Own | Adjacent | Bolt(range:) | Ball(range:, radius:) |
-//                Beam(range:) | Cone(length:)
+//                Beam(range:) | Ray(range:) | Cone(length:)
 //   costs:       optional; this one costs no pool, only the wait
 //   cooldown:    optional; hundredths of a step before it may be used again
 //   effects:     each (kind:, chance:, args:); "Harm" takes a damage kind

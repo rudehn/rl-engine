@@ -89,7 +89,8 @@ pub mod combat {
         FreeStrike, FreeStrikes, Heal, Healed, Invulnerable, Loadout, RangedAttack, Resists, Struck, Undying, line_of_fire, shot,
     };
     pub use atglyph_bevy::effects::{
-        Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, PredictCtx, Steadfast, TriggerKinds, Triggers,
+        Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, PredictCtx, PulseTimer, Steadfast, TriggerKinds,
+        Triggers,
     };
     pub use atglyph_bevy::hotbar::{Hotbar, HotbarLoaded};
     pub use atglyph_bevy::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};

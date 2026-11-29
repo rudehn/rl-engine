@@ -1526,7 +1526,7 @@ impl Plugin for ItemsPlugin {
             // After a use aimed somewhere lands, which may move the clock a
             // pulse counts by, and so after the remnants report too: the
             // moments of one pass reach `land_triggers` in one order.
-            .add_systems(Turn, pulse_worn.in_set(ResolveSet::Triggers).after(crate::effects::land_aimed_uses).before(crate::effects::land_triggers))
+            .add_systems(Turn, pulse_worn.in_set(ResolveSet::Triggers).after(crate::effects::pulse_actors).before(crate::effects::land_triggers))
             // What ending a held status writes, registered here as well as
             // by the status plugin, since a game may have items and no
             // statuses, and then nobody is afflicted and nothing is written.

@@ -42,6 +42,13 @@ pub enum TargetMode {
         /// Furthest cell it reaches.
         range: i32,
     },
+    /// A line from the user towards the aim to `range`, struck through
+    /// everyone on it: stopped by a wall and by nothing else, so a body
+    /// in its way neither shields the cells past it nor is passed by.
+    Ray {
+        /// Furthest cell it reaches.
+        range: i32,
+    },
     /// A cone from the user towards the aim.
     Cone {
         /// How far it reaches.
@@ -127,6 +134,22 @@ pub fn footprint(mode: TargetMode, origin: Point, aim: Point, bounds: GridRect, 
             // placed where it landed is placed on open ground.
             let reached = path.last().copied();
             let landing = reached.map(|end| if walls(end) { path.iter().rev().nth(1).copied().unwrap_or(origin) } else { end });
+            Footprint { cells: path.clone(), path, reached, landing }
+        }
+        TargetMode::Ray { range } => {
+            let far = extend(origin, aim, range);
+            let mut path = Vec::new();
+            for p in geometry::line(origin, far).skip(1) {
+                if !inside(p) || geometry::chebyshev(origin, p) > range || walls(p) {
+                    break;
+                }
+                path.push(p);
+            }
+            // It got to where it was aimed when that is on its line, and
+            // otherwise as far as it went, so a resolver that asks whether
+            // a shape reached its aim is answered as it is for a projectile.
+            let reached = if path.contains(&aim) { Some(aim) } else { path.last().copied() };
+            let landing = path.last().copied();
             Footprint { cells: path.clone(), path, reached, landing }
         }
         TargetMode::Cone { length } => {
@@ -307,6 +330,34 @@ mod tests {
         assert_eq!((struck.reached, struck.landing), (Some(Point::new(5, 5)), Some(Point::new(5, 5))), "on the body");
         let close = footprint(TargetMode::Bolt { range: 10 }, Point::new(6, 5), Point::new(9, 5), bounds(), wall, wall);
         assert_eq!((close.landing, close.path.len(), close.cells.len()), (Some(Point::new(6, 5)), 0, 0), "at its sender's feet");
+    }
+
+    /// A ray runs through whoever stands on its line, which a beam and a
+    /// bolt stop at, and ends in front of the first wall: it covers nothing
+    /// of the wall, and never the cell it started from.
+    #[test]
+    fn a_ray_runs_through_bodies_and_stops_before_a_wall() {
+        let o = Point::new(2, 2);
+        let body = |p: Point| p == Point::new(4, 2) || p == Point::new(6, 2);
+        let wall = |p: Point| p == Point::new(8, 2);
+        let ray = footprint(TargetMode::Ray { range: 10 }, o, Point::new(6, 2), bounds(), |p| body(p) || wall(p), wall);
+        let line: Vec<Point> = (3..=7).map(|x| Point::new(x, 2)).collect();
+        assert_eq!(ray.cells, line, "every cell up to the wall, the bodies among them");
+        assert_eq!(ray.path, line, "and it is flown as far");
+        assert_eq!(ray.reached, Some(Point::new(6, 2)), "it got to where it was aimed, which is on its line");
+        assert_eq!(ray.landing, Some(Point::new(7, 2)), "and comes to rest in front of the wall");
+        let short = footprint(TargetMode::Ray { range: 3 }, o, Point::new(6, 2), bounds(), wall, wall);
+        assert_eq!(short.cells.len(), 3, "to its range");
+        assert_ne!(short.reached, Some(Point::new(6, 2)), "and not past it");
+        let none = footprint(TargetMode::Ray { range: 5 }, o, o, bounds(), wall, wall);
+        assert!(none.cells.is_empty(), "aimed at its own cell it covers nothing");
+    }
+
+    /// A ray is written in a content file as its name and a range.
+    #[test]
+    fn a_ray_is_read_from_ron_as_ray_with_a_range() {
+        let mode: TargetMode = ron::from_str("Ray(range: 7)").expect("a ray reads");
+        assert_eq!(mode, TargetMode::Ray { range: 7 });
     }
 
     #[test]

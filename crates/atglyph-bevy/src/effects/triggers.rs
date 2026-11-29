@@ -298,6 +298,71 @@ impl Triggers {
     }
 }
 
+/// An actor's own clock: its `pulse` trigger comes round every `every`
+/// hundredths of a step it is alive and on the current map, with `progress`
+/// counted towards the next.
+///
+/// What a pulse does is the actor's `pulse` trigger, landed over its cell
+/// from the actor as its source, so an aura that lights the cells round it
+/// is a pulse, and the actor itself is passed by as it is by any of its own
+/// triggers. Written when the actor is made from [`ActorParts`], from the
+/// period of its first `pulse` trigger, or by hand with [`PulseTimer::every`].
+/// A worn thing's clock is [`WornTimer`](crate::items::WornTimer).
+///
+/// The count starts at the first pass the actor stands in, as a
+/// worn thing's starts when it is put on, so nobody is owed time from
+/// before they were there and a new arrival's first period is a whole one.
+///
+/// [`ActorParts`]: crate::parts::ActorParts
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PulseTimer {
+    /// Hundredths of a step between pulses.
+    pub every: u32,
+    /// Hundredths counted towards the next.
+    pub progress: u32,
+}
+
+impl PulseTimer {
+    /// A clock coming round every `every` hundredths, with nothing counted yet.
+    pub fn every(every: u32) -> Self {
+        Self { every, progress: 0 }
+    }
+}
+
+/// Counts each living actor's [`PulseTimer`] on by the time that passed
+/// since the last pass, and reports its `pulse` moment for each full
+/// period, on the actor, by the actor, at its cell.
+///
+/// In [`ResolveSet::Triggers`](crate::plugin::ResolveSet::Triggers) before
+/// the triggers land, as a worn thing's pulses are, so a pulse lands in the
+/// pass whose clock brought it. Reads the clock rather than counting passes,
+/// and a clock that went backwards, a new run, counts as no time. Only actors
+/// on the current map, since a moment lands on whoever stands on its cell
+/// here, and not the dead, who are about to leave. An actor added this pass
+/// is not counted in it, so its first period starts here.
+pub(crate) fn pulse_actors(
+    turns: Res<Turns>,
+    mut last: Local<Option<u32>>,
+    map: Res<WorldMap>,
+    mut actors: Query<(Entity, &crate::components::Position, Option<&crate::places::OnMap>, &mut PulseTimer), Without<crate::combat::Dead>>,
+    mut fired: MessageWriter<Fired>,
+) {
+    let now = turns.now();
+    let passed = now.saturating_sub(last.unwrap_or(now));
+    *last = Some(now);
+    let here = map.current();
+    for (actor, pos, on, mut clock) in &mut actors {
+        if clock.is_added() || passed == 0 || on.map_or(crate::places::MapId::ZERO, |m| m.0) != here {
+            continue;
+        }
+        let (times, rest) = atglyph_rules::charges::periods(clock.progress, clock.every, passed);
+        clock.progress = rest;
+        for _ in 0..times {
+            fired.write(Fired { on: actor, moment: TriggerKinds::PULSE, by: Some(actor), at: pos.0 });
+        }
+    }
+}
+
 /// Something happened to a carrier at a moment.
 ///
 /// The one thing a subsystem that owns a moment writes. What lands is

@@ -2600,6 +2600,39 @@ mod tests {
         assert_eq!(aim, Point::new(3, 8), "one ally caught outweighs one enemy hit");
     }
 
+    /// A ray runs through everyone on its line, so a mind that casts one
+    /// counts a friend standing on it as harm, as it does one in a ground
+    /// burst: with a friend in the line the lone foe off it is the better
+    /// aim, and with none the pair on the line is.
+    #[test]
+    fn a_mind_casting_a_ray_weighs_the_friend_on_its_line_as_harm() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let can_step = |_: Point| true;
+        let aimed = |friend: bool, rng: &mut StdRng| {
+            let mut s = Snapshot::alone(view(1, 0, 5, 10));
+            s.enemies = vec![view(2, 4, 5, 10), view(3, 6, 5, 10), view(4, 3, 8, 10)];
+            if friend {
+                s.allies = vec![view(9, 2, 5, 10)];
+            }
+            s.usable = vec![usable(0, Aim::Anyone, atglyph_grid::TargetMode::Ray { range: 8 })];
+            s.sort();
+            let mut ctx = TacticCtx {
+                snapshot: &s,
+                fields: &mut NoFields,
+                can_step: &can_step,
+                blocks_shot: &|p: Point| [Point::new(2, 5), Point::new(4, 5), Point::new(6, 5)].contains(&p),
+                blocks_burst: &|_| false,
+                bounds: arena(),
+                rng,
+            };
+            UseAbility::default().evaluate(&mut ctx)
+        };
+        let Some(Decision::Ability { aim, .. }) = aimed(false, &mut rng) else { panic!("expected an ability") };
+        assert!(aim == Point::new(4, 5) || aim == Point::new(6, 5), "the two foes on one line, though one stands in front of the other: {aim:?}");
+        let Some(Decision::Ability { aim, .. }) = aimed(true, &mut rng) else { panic!("expected an ability") };
+        assert_eq!(aim, Point::new(3, 8), "the friend on the line costs more than the second foe is worth");
+    }
+
     /// A mind weighs a footprint by who the resolver would hit: a foe-aimed
     /// burst passes an ally by and costs nothing for it, and a spray aimed
     /// at allies is pointed at the hurt user itself.

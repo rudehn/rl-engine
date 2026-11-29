@@ -58,6 +58,8 @@ A cooldown is an absolute time on the turn queue's clock rather than a countdown
 `resolve_abilities` lands the aim first and then gates on the union of what the user cannot do and what the aim refuses, so one refusal carries both; then it pays, sets the cooldown and hands the ability's `Effects` the `Landing` to run over, and reports `AbilityEvent::Used` or `Refused`.
 A refusal costs the player nothing and keeps the turn, and costs anyone else the turn, which is what stops a monster retrying forever what it cannot pay for.
 A `Ball` flies as a bolt and bursts where it lands with `atglyph::grid::burst`, which stops at walls and not at whoever stands in the way, and bursts on the near side of a wall it flew into.
+A `Ray` is the line a `Beam` draws that nothing stops but a wall: it covers every cell from the user towards the aim to its range, stopping in front of the first wall, and strikes everyone standing on them, friend and foe, whoever stands in front of another, never its user, whose cell it starts from.
+Its footprint is those cells, so a mind weighing a use counts a friend on the line as harm as it does in any shape, and the aim is reached when it lies on the line, so a ray is pointed at anyone on it rather than only at the last cell.
 `Bystanders::land` is the one answer to where a use goes, handed an `Aimed`: who, a `Source`, a `Targeting`, from where and at what, which `Aimed::ability` builds for an ability and the effects subsystem builds for a thing's aimed use, so nothing past it can tell the two apart.
 Whoever the user spares, by `CombatRules::spares` and asked through `Bystanders::spares`, is not there to it: a projectile flies past one, and nothing lands on one but what is aimed at allies or at the user alone, since an ally's aim is the one a landing can be sure is help; the cursor's preview flies past one the same way, and its Tab passes over one for any aim that is not an ally's.
 A body carrying `Reflects { percent }` turns an aimed use or an ability back on whoever aimed it at that chance, 50 by default, rolled on `ReflectRng`, a stream of its own.
@@ -118,7 +120,7 @@ An ability is a line of RON naming its aim, its shape, what it costs, how long i
 //   look:        optional; (glyph:, color: (r:, g:, b:)), what flies and bursts
 //   aim:         Foe (default) | Ally | SelfOnly | Ground | Anyone
 //   mode:        Own | Adjacent | Bolt(range:) | Ball(range:, radius:) |
-//                Beam(range:) | Cone(length:)
+//                Beam(range:) | Ray(range:) | Cone(length:)
 //   costs:       optional; this one costs no pool, only the wait
 //   cooldown:    optional; hundredths of a step before it may be used again
 //   effects:     each (kind:, chance:, args:); "Harm" takes a damage kind

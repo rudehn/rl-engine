@@ -564,6 +564,59 @@ mod tests {
         assert_eq!(health(&app, player), 10, "five of its pulses came round, and none of them landed on the player standing here");
     }
 
+    /// A creature made from parts that carry a pulse trigger of `every`
+    /// hundredths, which harms by one whoever stands round it, standing
+    /// at `at` with ten health.
+    fn pulsing_creature(app: &mut App, at: atglyph_core::Point, every: u32) -> Entity {
+        use bevy::ecs::world::CommandQueue;
+        let spec = format!(r#"[(on: "pulse", every: {every}, area: Burst(radius: 1), effects: [(kind: "Harm", args: (kind: "kinetic", roll: "1"))])]"#);
+        let parts = crate::parts::ActorParts::<()> { triggers: triggers_of(app, &spec), ..Default::default() };
+        let mut queue = CommandQueue::default();
+        let creature = {
+            let mut commands = Commands::new(&mut queue, app.world());
+            let mut e = commands.spawn((Actor, Blocks, Position(at), Health::full(10)));
+            parts.insert(&mut e, app.world().resource::<Registries>());
+            e.id()
+        };
+        queue.apply(app.world_mut());
+        creature
+    }
+
+    /// A creature's own pulse trigger comes round on its period as a worn
+    /// thing's does, here on the player beside it, three times in three
+    /// turns, and stops with its life.
+    #[test]
+    fn a_creatures_own_pulse_fires_on_its_period() {
+        let (mut app, player, _) = rig(None, None, MEND_ON_USE);
+        let at = app.world().get::<Position>(player).unwrap().0;
+        let creature = pulsing_creature(&mut app, at.offset(1, 0), 100);
+        let now = app.world().resource::<Turns>().now();
+        wait_until(&mut app, player, now + 100);
+        let before = health(&app, player);
+        wait_until(&mut app, player, now + 400);
+        assert_eq!(before - health(&app, player), 3, "once a turn for three turns");
+        app.world_mut().entity_mut(creature).insert(crate::combat::Dead);
+        let before = health(&app, player);
+        wait_until(&mut app, player, now + 700);
+        assert_eq!(health(&app, player), before, "and not at all once dead");
+    }
+
+    /// A creature that appears with the clock mid-count counts its own
+    /// period from where it appeared, not from the clock's nought nor from
+    /// whenever the clock last came round to a multiple of it.
+    #[test]
+    fn a_creature_spawned_mid_count_waits_its_own_period() {
+        let (mut app, player, _) = rig(None, None, MEND_ON_USE);
+        let at = app.world().get::<Position>(player).unwrap().0;
+        let dummy = app.world_mut().spawn((Actor, Blocks, Position(at.offset(0, 6)), Health::full(10))).id();
+        wait_until(&mut app, player, 200);
+        pulsing_creature(&mut app, at.offset(1, 6), 300);
+        wait_until(&mut app, player, 400);
+        assert_eq!(health(&app, dummy), 10, "not at the 300 the clock came round to, nor before a period was up");
+        wait_until(&mut app, player, 500);
+        assert_eq!(health(&app, dummy), 9, "a whole period after it appeared");
+    }
+
     /// A carrier's `EffectBonus` reaches what it lands: a mend of four
     /// with an amount of six mends ten.
     #[test]

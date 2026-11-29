@@ -5,7 +5,7 @@
 //   name:      unique across every set, since all five load into one registry
 //   aim:       Foe (default) | Ally | SelfOnly | Ground | Anyone
 //   mode:      Own | Adjacent | Bolt(range:) | Ball(range:, radius:) |
-//              Beam(range:) | Cone(length:)
+//              Beam(range:) | Ray(range:) | Cone(length:)
 //   sight:     optional; whether the aim must be a cell the user can see (default true)
 //   requires:  optional; Has(status) | Lacks(status) | Wielding(tag) |
 //              InSlot(slot, tag) | Above(stat, n)

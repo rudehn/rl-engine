@@ -8,6 +8,8 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- A creature's own `pulse` triggers fire on their period, as a worn item's do: an actor made from `ActorParts` with a `pulse` trigger carries a `PulseTimer`, counted from the first pass it stands in, that reports `pulse` from the actor over its own cell while it is alive and on the current map.
+- **Breaking:** `TargetMode::Ray`, a line struck through every creature on it to its range, stopping at a wall, `Ray(range: n)` in a content file; a game that matches on `TargetMode` adds the arm.
 - **Breaking:** `Pace::Cast`, an ability's use timed at the actor's `CastSpeed` under `TurnRules::casting(bounds)`, and at `Pace::Other` without it; a game that matches on `Pace` adds the arm, one that writes a `PaceBounds` literal adds `casting: None`, and `ActorParts::cast_speed` gives an actor its `CastSpeed`.
 - A status may take a share of its holder's turns, `falters: pct`, each lost turn told as `StatusEvent::Faltered`.
 - While the bag is up the map behind it is dimmed towards the surface, every glyph kept, and nothing past the map is touched; `RailScreen::pack(list_width, detail_width, height)` gives the bag's two rectangles, the list a cell in from the map's top right corner and the detail box flush to its left.

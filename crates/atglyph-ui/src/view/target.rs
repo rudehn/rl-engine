@@ -890,7 +890,7 @@ fn preview(view: &mut TargetView, reach: &TargetReach, aimed: Aimed, gate: &[Blo
     let max = match targeting.mode {
         TargetMode::Own => 0,
         TargetMode::Adjacent => 1,
-        TargetMode::Bolt { range } | TargetMode::Ball { range, .. } | TargetMode::Beam { range } => range,
+        TargetMode::Bolt { range } | TargetMode::Ball { range, .. } | TargetMode::Beam { range } | TargetMode::Ray { range } => range,
         TargetMode::Cone { length } => length,
     };
     view.span = Some(AimRange { distance: atglyph_core::geometry::chebyshev(from, view.cursor), effective: max, max });
@@ -926,7 +926,7 @@ pub(crate) fn shape_at(mode: TargetMode, aim: Point) -> Vec<Point> {
     match mode {
         TargetMode::Ball { radius, .. } => atglyph_core::geometry::disc(aim, radius).collect(),
         TargetMode::Bolt { .. } | TargetMode::Adjacent => vec![aim],
-        TargetMode::Own | TargetMode::Beam { .. } | TargetMode::Cone { .. } => Vec::new(),
+        TargetMode::Own | TargetMode::Beam { .. } | TargetMode::Ray { .. } | TargetMode::Cone { .. } => Vec::new(),
     }
 }
 

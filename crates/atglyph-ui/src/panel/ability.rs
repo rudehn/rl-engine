@@ -278,6 +278,7 @@ pub(crate) fn reach(aim: Aim, mode: TargetMode) -> String {
         TargetMode::Bolt { range } => format!("a bolt up to {range} away"),
         TargetMode::Ball { range, radius } => format!("a burst of {radius} around a point up to {range} away"),
         TargetMode::Beam { range } => format!("a line out to {range}"),
+        TargetMode::Ray { range } => format!("a line through all in its way out to {range}"),
         TargetMode::Cone { length } => format!("a cone {length} long"),
     };
     if shape.is_empty() { at.to_string() } else { format!("{at}, {shape}") }
@@ -523,6 +524,7 @@ mod tests {
     #[test]
     fn an_aim_and_a_shape_read_as_one_phrase() {
         assert_eq!(reach(Aim::Foe, TargetMode::Ball { range: 8, radius: 2 }), "at a foe, a burst of 2 around a point up to 8 away");
+        assert_eq!(reach(Aim::Anyone, TargetMode::Ray { range: 6 }), "at anyone, a line through all in its way out to 6");
         assert_eq!(reach(Aim::SelfOnly, TargetMode::Own), "on yourself");
         assert_eq!(reach(Aim::Ground, TargetMode::Bolt { range: 7 }), "at the ground, a bolt up to 7 away");
         assert_eq!(reach(Aim::Foe, TargetMode::Adjacent), "at a foe, beside you");
