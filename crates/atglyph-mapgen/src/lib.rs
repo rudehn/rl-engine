@@ -61,7 +61,8 @@
 //! It grows for its [`GrowthBudget`], to a share of the map or for Brogue's
 //! number of attempts, and may open with a piece laid where an
 //! [`OpeningAt`] says, anywhere or centred, and a piece may be joined at
-//! any of its sites or at one a side, as its [`DoorSites`] says.
+//! any of its sites or at one a side, as its [`DoorSites`] says, and
+//! reached down a straight [`Hallway`] it comes with.
 //! A [`FirstPiece`] is one laid before anything grows, at a placement, for
 //! a place to grow round, and published as a [`Landmark`] whose
 //! [`Sides`] the way in and the way down may keep to, as
@@ -136,8 +137,8 @@ mod walk;
 pub mod winding;
 
 pub use accrete::{
-    Accrete, Area, Barrier, District, DoorSites, FirstPiece, GrowthBudget, Join, LaidBarrier, Landmark, Opening, OpeningAt, Piece, Reserve, Reserved, Shape,
-    Side, Sides,
+    Accrete, Area, Barrier, District, DoorSites, FirstPiece, GrowthBudget, Hallway, Join, LaidBarrier, Landmark, Opening, OpeningAt, Piece, Reserve, Reserved,
+    Shape, Side, Sides,
 };
 pub use basin::{Basin, Spit};
 pub use blob::{BlobRule, grow_blob};

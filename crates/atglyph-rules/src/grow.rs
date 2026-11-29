@@ -132,6 +132,7 @@ pub fn passes(def: &LayoutDef, recipe: &str, tiles: &LayoutTiles) -> Result<Layo
             opening_at: OpeningAt::Anywhere,
             doors: DoorSites::Any,
             reserve: r.reserve,
+            hallway: None,
         },
         loops: OpenLoops { door, min_detour: r.loops.min_detour, max: r.loops.max },
         require: Require {

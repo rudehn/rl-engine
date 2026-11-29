@@ -253,6 +253,7 @@ mod tests {
             opening_at: OpeningAt::Anywhere,
             doors: DoorSites::Any,
             reserve: None,
+            hallway: None,
         }
     }
 

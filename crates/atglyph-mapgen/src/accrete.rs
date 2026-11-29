@@ -7,7 +7,8 @@
 //! that it is. A [`Barrier`] is rock growth goes round, so a place bends
 //! round it rather than running straight across. What it laid it
 //! publishes: an [`Area`] per piece, an [`Opening`] per join and a
-//! [`LaidBarrier`] per barrier present.
+//! [`LaidBarrier`] per barrier present. A piece may come with a straight
+//! [`Hallway`] it is reached through, an area of its own.
 //!
 //! The first piece may instead be a [`FirstPiece`], a drawn piece laid at
 //! a [`Placement`] before anything grows, for the place to grow out from
@@ -814,6 +815,8 @@ impl Landmark {
 /// Which of a drawn piece's own sites may meet a frontier site is its
 /// [`DoorSites`]: any, or one a side chosen by a ray, as Brogue chooses a
 /// room's doors; every site of a laid piece goes on the frontier either way.
+/// Under [`GrowthBudget::Attempts`] a piece may come with a [`Hallway`] it
+/// is reached through, laid as an area of its own that is not a room.
 ///
 /// A [`Barrier`] present on this build is drawn before anything else and
 /// kept clear as the border is, and further: a ring may stand on the
@@ -868,6 +871,61 @@ pub struct Accrete {
     /// Rock held out of growth at the middle of the map, published as
     /// [`Reserved`]; `None` for a place grown wherever it can.
     pub reserve: Option<Reserve>,
+    /// The straight hallway a drawn piece may come with, rolled only under
+    /// [`GrowthBudget::Attempts`]; `None` for pieces joined where they
+    /// stand.
+    pub hallway: Option<Hallway>,
+}
+
+/// A straight hallway a drawn piece is reached through, as Brogue bolts one
+/// onto a room it designs, so rooms stand apart down short corridors
+/// rather than wall to wall.
+///
+/// Each attempt of [`GrowthBudget::Attempts`] rolls one at `chance_pct`,
+/// once its piece's joining sites are chosen. It leaves the piece from one
+/// of those sites: the four directions are shuffled and the first is taken
+/// that has a site whose `reach` straight out stays on the map, with the
+/// piece's bounds centred on it as Brogue designs a room at the middle of
+/// its map, and whose longest hallway keeps a wall from the piece all the
+/// way, so it never runs into or along the piece it leaves; with none
+/// there is no hallway. Its length is drawn from `across` east or west and
+/// `down` north or south, and that many cells of floor run straight out
+/// from the site: the site itself, opened as a [`Join::Arch`] between the
+/// piece and the hallway, and the rest an [`Area`] named `name` that is
+/// not a room. The pair is then joined to the place only at the hallway's
+/// far end, the cell straight past its last, and also either side of that
+/// last cell when the `oblique_pct` roll succeeds, by the piece's own
+/// join, while every site of both still goes on the frontier for what
+/// grows on later. A hallway always has those two ways, so it is never
+/// taken back for leading nowhere.
+///
+/// A piece painted from a prefab is entered only by its own join at its
+/// entries, so it never takes a hallway.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hallway {
+    /// The shape name a hallway's [`Area`] carries.
+    pub name: String,
+    /// The chance, in a hundred, that an attempt rolls one.
+    pub chance_pct: u32,
+    /// The least and most cells long, the arch included, running east or
+    /// west; Brogue's are 5 and 15.
+    pub across: (i32, i32),
+    /// The least and most cells long, the arch included, running north or
+    /// south; Brogue's are 2 and 9.
+    pub down: (i32, i32),
+    /// How many cells out from its site, east or west and north or south,
+    /// must still be on the map for a hallway to leave that way; Brogue's
+    /// are 15 and 9.
+    pub reach: (i32, i32),
+    /// The chance, in a hundred, that the far end may also be joined from
+    /// either side; Brogue's is 15.
+    pub oblique_pct: u32,
+    /// How many attempts at the end roll none: an attempt rolls one only
+    /// while its number, counted from nought as Brogue counts, is at most
+    /// the attempts less this. Brogue's is 5, which of 35 attempts leaves
+    /// the last four without, so a place's last pieces are laid where they
+    /// stand.
+    pub none_in_last: u32,
 }
 
 /// How long [`Accrete`] grows.
@@ -1008,6 +1066,19 @@ pub(crate) struct Candidate {
     /// The sites, piece-local, that may meet a frontier site, each with
     /// the direction that leads out of the piece through it.
     pub(crate) joining: Vec<(Point, Direction)>,
+    /// The hallway it is reached through, in the same frame as the piece;
+    /// `None` for a piece joined where it stands.
+    pub(crate) hallway: Option<DrawnHallway>,
+}
+
+/// A hallway drawn for a [`Candidate`], in the candidate's frame.
+pub(crate) struct DrawnHallway {
+    /// Its floor past the arch, laid as an area of its own.
+    pub(crate) piece: Piece,
+    /// The piece's site it leaves by, opened as an arch between the two.
+    pub(crate) arch: Point,
+    /// The direction it runs, out of the piece.
+    pub(crate) out: Direction,
 }
 
 impl Candidate {
@@ -1015,7 +1086,90 @@ impl Candidate {
     fn draw(shape: &dyn Shape, doors: DoorSites, rng: &mut dyn RngCore) -> Self {
         let piece = shape.draw(rng);
         let joining = doors.joining(&piece, rng);
-        Candidate { piece, joining }
+        Candidate { piece, joining, hallway: None }
+    }
+
+    /// Whether the piece and its hallway, moved by `by`, both fit.
+    fn fits(&self, terrain: &Terrain, walkable: &[bool], ground: &Ground, by: Point) -> bool {
+        fits(terrain, walkable, ground, &self.piece, by) && self.hallway.as_ref().is_none_or(|h| fits(terrain, walkable, ground, &h.piece, by))
+    }
+}
+
+/// `p` moved `k` cells toward `d`.
+fn along(p: Point, d: Direction, k: i32) -> Point {
+    let step = d.offset();
+    p.offset(step.x * k, step.y * k)
+}
+
+impl Hallway {
+    /// The lengths a hallway running toward `d` is drawn from, and how far
+    /// out from its site must stay on the map.
+    fn axis(&self, d: Direction) -> ((i32, i32), i32) {
+        match d {
+            Direction::East | Direction::West => (self.across, self.reach.0),
+            _ => (self.down, self.reach.1),
+        }
+    }
+
+    /// Whether attempt `attempt`, counted from nought, of `attempts` rolls
+    /// a hallway. One past the window draws nothing.
+    fn rolls(&self, attempt: u32, attempts: u32, rng: &mut dyn RngCore) -> bool {
+        attempts.checked_sub(self.none_in_last).is_some_and(|last| attempt <= last) && rng.random_range(0..100) < self.chance_pct
+    }
+
+    /// `drawn` with a hallway out of one of its joining sites, then joined
+    /// only at the hallway's far end; `drawn` as it was when it is painted
+    /// or no site may take one. `map` is the place's bounds. The pair is
+    /// moved together so no cell of either is negative.
+    fn lead(&self, mut drawn: Candidate, map: GridRect, rng: &mut dyn RngCore) -> Candidate {
+        if drawn.piece.drawn.is_some() {
+            return drawn;
+        }
+        let room = &drawn.piece;
+        let body = |q: Point| room.cells.binary_search_by_key(&(q.y, q.x), |c| (c.y, c.x)).is_ok();
+        let extent = bounds_of(&room.cells);
+        let centred = Point::new(map.x + (map.width - extent.width) / 2 - extent.x, map.y + (map.height - extent.height) / 2 - extent.y);
+        // Its reach on the map, and its longest hallway a wall from the
+        // piece all the way, so a site in a notch never runs one along the
+        // piece's own side.
+        let leads = |q: Point, d: Direction| {
+            let ((_, longest), reach) = self.axis(d);
+            map.contains(along(q, d, reach) + centred) && (1..longest).all(|k| (-1..=1).all(|dy| (-1..=1).all(|dx| !body(along(q, d, k).offset(dx, dy)))))
+        };
+        let mut dirs = Direction::CARDINALS;
+        dirs.shuffle(rng);
+        let Some((site, out)) = dirs.iter().find_map(|d| {
+            let sites: Vec<Point> = drawn.joining.iter().filter(|(q, f)| f == d && leads(*q, *d)).map(|(q, _)| *q).collect();
+            match sites.len() {
+                0 => None,
+                1 => Some((sites[0], *d)),
+                n => Some((sites[rng.random_range(0..n)], *d)),
+            }
+        }) else {
+            return drawn;
+        };
+        let ((lo, hi), _) = self.axis(out);
+        let length = rng.random_range(lo..=hi);
+        let oblique = rng.random_range(0..100) < self.oblique_pct;
+        // The site is the hallway's first cell of floor, opened as the arch.
+        let cells: Vec<Point> = (1..length).map(|k| along(site, out, k)).collect();
+        let last = along(site, out, length - 1);
+        let mut ends = vec![(along(last, out, 1), out)];
+        if oblique {
+            ends.extend(out.perpendicular().map(|p| (along(last, p, 1), p)));
+        }
+        ends.retain(|(q, _)| !body(*q) && !cells.contains(q));
+        let (x0, y0) = cells.iter().fold((0, 0), |(x, y), c| (c.x.min(x), c.y.min(y)));
+        let shift = Point::new(-x0, -y0);
+        for c in &mut drawn.piece.cells {
+            *c += shift;
+        }
+        for (q, _) in &mut drawn.piece.sites {
+            *q += shift;
+        }
+        drawn.joining = ends.into_iter().map(|(q, d)| (q + shift, d)).collect();
+        drawn.hallway = Some(DrawnHallway { piece: Piece::from_cells(cells.iter().map(|c| *c + shift).collect()), arch: site + shift, out });
+        drawn
     }
 }
 
@@ -1165,6 +1319,14 @@ impl Accrete {
         if self.late_pct > stops_at {
             return Err(Self::err(format!("its pieces wait for {}% open, past the {stops_at}% growth stops at", self.late_pct)));
         }
+        if let Some(hallway) = &self.hallway {
+            if matches!(self.budget, GrowthBudget::Open { .. }) {
+                return Err(Self::err("its hallway is rolled only by an attempt of GrowthBudget::Attempts, and it grows to an open share"));
+            }
+            if [hallway.across, hallway.down].iter().any(|(lo, hi)| *lo < 2 || lo > hi) {
+                return Err(Self::err("its hallway's lengths must be at least 2, the arch and a cell past it, the least no more than the most"));
+            }
+        }
         Ok(())
     }
 
@@ -1179,9 +1341,9 @@ impl Accrete {
     }
 
     /// Carves `piece` moved by `by`, or paints it when it was drawn, and
-    /// records it as `laying` says, with every site but the one it was
-    /// joined at added to the frontier. Returns its index.
-    fn lay(&self, ctx: &mut BaseContext, grown: &mut Grown, piece: &Piece, by: Point, laying: Laying<'_>, joined: Option<Point>) -> usize {
+    /// records it as `laying` says, with every site but those it was
+    /// `joined` at added to the frontier. Returns its index.
+    fn lay(&self, ctx: &mut BaseContext, grown: &mut Grown, piece: &Piece, by: Point, laying: Laying<'_>, joined: &[Point]) -> usize {
         let index = grown.areas.len();
         let body: Vec<Point> = piece.cells.iter().map(|c| *c + by).collect();
         let before: Vec<TileId> = body.iter().map(|c| ctx.terrain().get(*c).expect("a piece that fits is on the map")).collect();
@@ -1221,9 +1383,9 @@ impl Accrete {
         // its spare entries stay wall, so all a lock keeps is the piece,
         // never a part of the place the way on runs through. The first
         // piece is joined to nothing and keeps its sites, or nothing grows.
-        let shut = joined.is_some() && matches!(laying.join, Some(Join::Locked(_) | Join::Sealed));
+        let shut = !joined.is_empty() && matches!(laying.join, Some(Join::Locked(_) | Join::Sealed));
         if !shut {
-            grown.frontier.extend(piece.sites.iter().map(|(q, d)| (*q + by, *d, index)).filter(|(q, _, _)| Some(*q) != joined));
+            grown.frontier.extend(piece.sites.iter().map(|(q, d)| (*q + by, *d, index)).filter(|(q, _, _)| !joined.contains(q)));
         }
         let bounds = bounds_of(&cells);
         grown.areas.push(Area {
@@ -1271,8 +1433,7 @@ impl Accrete {
                 let drawn = Candidate::draw(shape, self.doors, ctx.rng());
                 let mut meets: Vec<Point> = drawn.joining.iter().filter(|(_, d)| *d == facing.opposite()).map(|(q, _)| *q).collect();
                 meets.shuffle(ctx.rng());
-                let piece = &drawn.piece;
-                let Some(by) = meets.iter().map(|q| site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, piece, *by)) else {
+                let Some(by) = meets.iter().map(|q| site - *q).find(|by| drawn.fits(ctx.terrain(), &grown.walkable, &grown.ground, *by)) else {
                     spent += 1;
                     continue;
                 };
@@ -1280,7 +1441,7 @@ impl Accrete {
                 if let Some(k) = owed {
                     pending.remove(k);
                 }
-                self.attach(ctx, grown, (i, by), shape, piece, Laying::of(shape, piece, district, owed.is_some()));
+                self.attach(ctx, grown, (i, by), shape, &drawn, Laying::of(shape, &drawn.piece, district, owed.is_some()));
             }
             // What was grown to fill the share may itself lead nowhere, so
             // the last round's trim always stands.
@@ -1302,8 +1463,9 @@ impl Accrete {
         attempts: u32,
         most: u32,
     ) {
-        let total = (ctx.terrain().bounds().width * ctx.terrain().bounds().height) as u32;
-        for _ in 0..attempts {
+        let map = ctx.terrain().bounds();
+        let total = (map.width * map.height) as u32;
+        for attempt in 0..attempts {
             if grown.areas.len() >= most as usize {
                 break;
             }
@@ -1319,21 +1481,25 @@ impl Accrete {
             let district = district_at(grown.frontier[0].0);
             let owed = (!pending.is_empty() && grown.open * 100 >= self.late_pct * total).then(|| ctx.rng().random_range(0..pending.len()));
             let shape = self.shape_for(owed.map(|k| pending[k]), district, ctx.rng());
-            // Its joining sites are chosen here, once; anything that
-            // reshapes the piece before it is tried does so next.
+            // Its joining sites are chosen here, once, and a hallway it
+            // comes with leaves by one of them and takes their place.
             let mut drawn = Candidate::draw(shape, self.doors, ctx.rng());
+            if let Some(hallway) = &self.hallway
+                && hallway.rolls(attempt, attempts, ctx.rng())
+            {
+                drawn = hallway.lead(drawn, map, ctx.rng());
+            }
             drawn.joining.shuffle(ctx.rng());
-            let piece = &drawn.piece;
             let found = grown.frontier.iter().enumerate().find_map(|(i, (site, facing, _))| {
                 let back = drawn.joining.iter().filter(|(_, d)| *d == facing.opposite());
-                back.map(|(q, _)| *site - *q).find(|by| fits(ctx.terrain(), &grown.walkable, &grown.ground, piece, *by)).map(|by| (i, by))
+                back.map(|(q, _)| *site - *q).find(|by| drawn.fits(ctx.terrain(), &grown.walkable, &grown.ground, *by)).map(|by| (i, by))
             });
             // Nowhere took it: the attempt is spent and the piece thrown away.
             let Some((i, by)) = found else { continue };
             if let Some(k) = owed {
                 pending.remove(k);
             }
-            self.attach(ctx, grown, (i, by), shape, piece, Laying::of(shape, piece, district, owed.is_some()));
+            self.attach(ctx, grown, (i, by), shape, &drawn, Laying::of(shape, &drawn.piece, district, owed.is_some()));
         }
     }
 
@@ -1346,18 +1512,37 @@ impl Accrete {
         }
     }
 
-    /// Lays `piece`, drawn by `shape`, where `at` says: moved by its
-    /// offset to meet the frontier site at its index. Opens the wall
-    /// between it and the area the site belongs to by the join one of the
-    /// two calls for.
-    fn attach(&self, ctx: &mut BaseContext, grown: &mut Grown, at: (usize, Point), shape: &dyn Shape, piece: &Piece, laying: Laying<'_>) {
+    /// Lays `drawn`, its piece drawn by `shape`, where `at` says: moved by
+    /// its offset to meet the frontier site at its index. Opens the wall
+    /// between what meets the site and the area the site belongs to by the
+    /// join one of the two calls for. With a hallway, that is the hallway,
+    /// laid first, and the piece is laid after it, joined to it by an arch
+    /// at the site it leaves by.
+    fn attach(&self, ctx: &mut BaseContext, grown: &mut Grown, at: (usize, Point), shape: &dyn Shape, drawn: &Candidate, laying: Laying<'_>) {
         let (i, by) = at;
         let (site, facing, from) = grown.frontier.swap_remove(i);
-        let to = self.lay(ctx, grown, piece, by, laying, Some(site));
+        let Some(hall) = &drawn.hallway else {
+            let to = self.lay(ctx, grown, &drawn.piece, by, laying, &[site]);
+            self.open(ctx, grown, (from, to), site, facing, shape.join());
+            return;
+        };
+        let arch = hall.arch + by;
+        let name = &self.hallway.as_ref().expect("only a pass with a hallway draws one").name;
+        let corridor = Laying { name, room: false, join: None, district: laying.district, stays: laying.stays };
+        let led = self.lay(ctx, grown, &hall.piece, by, corridor, &[site, arch]);
+        self.open(ctx, grown, (from, led), site, facing, shape.join());
+        let to = self.lay(ctx, grown, &drawn.piece, by, laying, &[arch]);
+        self.open(ctx, grown, (led, to), arch, hall.out.opposite(), Join::Arch);
+    }
 
+    /// Opens the wall cell `site` between `areas`, `facing` leading from
+    /// the first to the second, by `join`, unless a painted one of the two
+    /// is entered by its own, and records the opening.
+    fn open(&self, ctx: &mut BaseContext, grown: &mut Grown, areas: (usize, usize), site: Point, facing: Direction, join: Join) {
+        let (from, to) = areas;
         // A painted piece is entered by its own join, whichever of
         // the two was attached to the other.
-        let join = grown.joins[to].or(grown.joins[from]).unwrap_or(shape.join());
+        let join = grown.joins[to].or(grown.joins[from]).unwrap_or(join);
         // Only an entry of a painted piece is ever opened into it.
         let entry = |q: Point| [from, to].iter().all(|a| grown.areas[*a].entries.as_ref().is_none_or(|e| e.contains(&q)));
         let mut cells = vec![site];
@@ -1559,7 +1744,7 @@ impl Pass for Accrete {
                 if fits(ctx.terrain(), &grown.walkable, &grown.ground, piece, origin) {
                     let placed = GridRect::new(origin.x, origin.y, *w, *h);
                     let laying = Laying { name: &first.name, room: false, join: None, district: district_at(placed.center()), stays: true };
-                    self.lay(ctx, &mut grown, piece, origin, laying, None);
+                    self.lay(ctx, &mut grown, piece, origin, laying, &[]);
                     landmark = Some(Landmark { name: first.name.clone(), bounds: placed, sides });
                     break;
                 }
@@ -1594,7 +1779,7 @@ impl Pass for Accrete {
                 };
                 if fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, at) {
                     let district = district_at(at + extent.center() - extent.origin());
-                    self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), None);
+                    self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), &[]);
                     break;
                 }
             }
@@ -1606,7 +1791,7 @@ impl Pass for Accrete {
                 let shape = draw_weighted(&self.districts[district].shapes, ctx.rng()).expect("checked");
                 let piece = self.shapes[shape].draw(ctx.rng());
                 if fits(ctx.terrain(), &grown.walkable, &grown.ground, &piece, at) {
-                    self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), None);
+                    self.lay(ctx, &mut grown, &piece, at, Laying::of(self.shapes[shape].as_ref(), &piece, district, false), &[]);
                     break;
                 }
             }
@@ -1890,6 +2075,7 @@ pub(crate) mod tests {
             opening_at: OpeningAt::Anywhere,
             doors: DoorSites::Any,
             reserve: None,
+            hallway: None,
         }
     }
 
@@ -1923,27 +2109,23 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn no_two_areas_share_a_cell_and_no_two_touch_except_through_an_opening() {
-        let rig = rig();
-        for (w, h, seeds) in sizes() {
-            for s in seeds {
-                let ctx = build(accrete(&rig, 3), &rig, w, h, s).unwrap();
-                let mut owner = Grid::<u32>::filled(w, h, 0);
-                for a in ctx.outputs().iter::<Area>() {
-                    for c in &a.cells {
-                        assert_eq!(*owner.get(*c).unwrap(), 0, "{w}x{h} seed {s}: {c:?} is in two areas");
-                        owner.set(*c, a.index as u32 + 1);
-                    }
-                }
-                for a in ctx.outputs().iter::<Area>() {
-                    for c in &a.cells {
-                        for dy in -1..=1 {
-                            for dx in -1..=1 {
-                                let o = owner.get(c.offset(dx, dy)).copied().unwrap_or(0);
-                                assert!(o == 0 || o == a.index as u32 + 1, "{w}x{h} seed {s}: area {} touches area {} at {c:?}", a.index, o - 1);
-                            }
-                        }
+    /// No two of `ctx`'s areas share a cell or touch, a diagonal included,
+    /// but through an opening's cell, which is no area's.
+    fn assert_apart(ctx: &BaseContext, what: &str) {
+        let b = ctx.terrain().bounds();
+        let mut owner = Grid::<u32>::filled(b.width, b.height, 0);
+        for a in ctx.outputs().iter::<Area>() {
+            for c in &a.cells {
+                assert_eq!(*owner.get(*c).unwrap(), 0, "{what}: {c:?} is in two areas");
+                owner.set(*c, a.index as u32 + 1);
+            }
+        }
+        for a in ctx.outputs().iter::<Area>() {
+            for c in &a.cells {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        let o = owner.get(c.offset(dx, dy)).copied().unwrap_or(0);
+                        assert!(o == 0 || o == a.index as u32 + 1, "{what}: area {} touches area {} at {c:?}", a.index, o - 1);
                     }
                 }
             }
@@ -1951,26 +2133,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn no_two_areas_share_a_cell_and_no_two_touch_except_through_an_opening() {
+        let rig = rig();
+        for (w, h, seeds) in sizes() {
+            for s in seeds {
+                assert_apart(&build(accrete(&rig, 3), &rig, w, h, s).unwrap(), &format!("{w}x{h} seed {s}"));
+            }
+        }
+        for doors in [DoorSites::Any, DoorSites::OnePerSide { ray: 10 }] {
+            par_seeds(seeds(0..40), |s| {
+                let ctx = build(hallways(&rig, 100, 5, doors), &rig, 79, 29, s).unwrap_or_else(|e| panic!("{doors:?} seed {s}: {e}"));
+                assert_apart(&ctx, &format!("hallways by {doors:?}, seed {s}"));
+            });
+        }
+    }
+
+    /// Every opening of `ctx` is floor with its first area's floor behind
+    /// it and its second's ahead, no wider than its join, and growth alone
+    /// opened one fewer than it laid areas.
+    fn assert_opened_between(ctx: &BaseContext, what: &str) {
+        let areas: Vec<&Area> = ctx.outputs().iter::<Area>().collect();
+        for o in ctx.outputs().iter::<Opening>() {
+            for c in &o.cells {
+                assert!(walkable(ctx, *c), "{what}: opening cell {c:?} is solid");
+                let (back, on) = (*c - o.facing.offset(), *c + o.facing.offset());
+                assert!(areas[o.areas.0].cells.contains(&back), "{what}: {back:?} is not in area {}", o.areas.0);
+                assert!(areas[o.areas.1].cells.contains(&on), "{what}: {on:?} is not in area {}", o.areas.1);
+            }
+            let limit = match o.join {
+                Join::Mouth(n) => n as usize,
+                _ => 1,
+            };
+            assert!(!o.cells.is_empty() && o.cells.len() <= limit, "{what}: {:?} is {} wide", o.join, o.cells.len());
+        }
+        assert_eq!(ctx.outputs().iter::<Opening>().count(), areas.len() - 1, "{what}: growth alone is a tree");
+    }
+
+    #[test]
     fn every_opening_has_floor_of_its_two_areas_on_either_side_of_the_way_through() {
         let rig = rig();
         for s in 0..60 {
-            let ctx = build(accrete(&rig, 3), &rig, 84, 48, s).unwrap();
-            let areas: Vec<&Area> = ctx.outputs().iter::<Area>().collect();
-            for o in ctx.outputs().iter::<Opening>() {
-                for c in &o.cells {
-                    assert!(walkable(&ctx, *c), "seed {s}: opening cell {c:?} is solid");
-                    let (back, on) = (*c - o.facing.offset(), *c + o.facing.offset());
-                    assert!(areas[o.areas.0].cells.contains(&back), "seed {s}: {back:?} is not in area {}", o.areas.0);
-                    assert!(areas[o.areas.1].cells.contains(&on), "seed {s}: {on:?} is not in area {}", o.areas.1);
-                }
-                let limit = match o.join {
-                    Join::Mouth(n) => n as usize,
-                    _ => 1,
-                };
-                assert!(!o.cells.is_empty() && o.cells.len() <= limit, "seed {s}: {:?} is {} wide", o.join, o.cells.len());
-            }
-            assert_eq!(ctx.outputs().iter::<Opening>().count(), areas.len() - 1, "seed {s}: growth alone is a tree");
+            assert_opened_between(&build(accrete(&rig, 3), &rig, 84, 48, s).unwrap(), &format!("seed {s}"));
         }
+        par_seeds(seeds(0..40), |s| {
+            let ctx = build(hallways(&rig, 100, 5, DoorSites::OnePerSide { ray: 10 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            assert_opened_between(&ctx, &format!("hallways, seed {s}"));
+        });
     }
 
     #[test]
@@ -2805,5 +3013,174 @@ pub(crate) mod tests {
             out.iter().enumerate().any(|(i, way)| out[i + 1..].contains(way))
         });
         assert!(twice, "no area was left twice the same way in 40 seeds");
+    }
+
+    /// Brogue's map of small rooms and crosses grown for Brogue's attempts,
+    /// each attempt rolling a hallway of Brogue's lengths and reach at
+    /// `chance_pct`, none in the last attempts as `none_in_last` says.
+    fn hallways(rig: &Rig, chance_pct: u32, none_in_last: u32, doors: DoorSites) -> Accrete {
+        let mut pass = small_rooms(rig, GrowthBudget::Attempts { attempts: 35, most: 36 });
+        pass.shapes.push(Box::new(Cross { name: "cross".into(), long: (7, 11), short: (3, 4), join: Join::Door }));
+        pass.districts[0].shapes.push((1, 1));
+        pass.doors = doors;
+        pass.hallway = Some(Hallway { name: "hallway".into(), chance_pct, across: (5, 15), down: (2, 9), reach: (15, 9), oblique_pct: 15, none_in_last });
+        pass
+    }
+
+    /// Every hallway of `ctx`: its area, the arch it leaves its room by,
+    /// the room's index and the direction it runs away from the room.
+    fn hallways_of(ctx: &BaseContext) -> Vec<(&Area, &Opening, usize, Direction)> {
+        let halls = ctx.outputs().iter::<Area>().filter(|a| a.shape == "hallway");
+        halls
+            .map(|hall| {
+                let mut arches = ctx.outputs().iter::<Opening>().filter(|o| o.join == Join::Arch && (o.areas.0 == hall.index || o.areas.1 == hall.index));
+                let arch = arches.next().expect("a hallway leaves its room by an arch");
+                assert!(arches.next().is_none(), "a hallway has one arch");
+                // An opening's facing leads from its first area to its second.
+                let (room, away) = if arch.areas.0 == hall.index { (arch.areas.1, arch.facing.opposite()) } else { (arch.areas.0, arch.facing) };
+                (hall, arch, room, away)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hallway_is_straight_and_as_long_as_its_axis_allows() {
+        let rig = rig();
+        let mut ran = [false; 2];
+        for s in seeds(0..40) {
+            let ctx = build(hallways(&rig, 100, 5, DoorSites::OnePerSide { ray: 10 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            for (hall, arch, _, away) in hallways_of(&ctx) {
+                // The arch is its first cell of floor.
+                let length = hall.cells.len() as i32 + 1;
+                let across = matches!(away, Direction::East | Direction::West);
+                let (lo, hi) = if across { (5, 15) } else { (2, 9) };
+                assert!((lo..=hi).contains(&length), "seed {s}: a hallway running {away:?} is {length} long");
+                let mut run: Vec<Point> = (1..length).map(|k| along(arch.cells[0], away, k)).collect();
+                run.sort_by_key(|p| (p.y, p.x));
+                assert_eq!(hall.cells, run, "seed {s}: the hallway is not one straight run from its arch");
+                ran[usize::from(across)] = true;
+            }
+        }
+        assert_eq!(ran, [true, true], "hallways ran both down and across");
+    }
+
+    /// Each area's parent toward the first area, and the opening between,
+    /// over a place whose openings are a tree.
+    fn parents(ctx: &BaseContext) -> Vec<Option<(usize, Opening)>> {
+        let n = ctx.outputs().iter::<Area>().count();
+        let mut parent = vec![None; n];
+        let mut seen = vec![false; n];
+        seen[0] = true;
+        let mut queue = vec![0];
+        while let Some(a) = queue.pop() {
+            for o in ctx.outputs().iter::<Opening>() {
+                let next = match o.areas {
+                    (x, y) if x == a => y,
+                    (x, y) if y == a => x,
+                    _ => continue,
+                };
+                if !seen[next] {
+                    seen[next] = true;
+                    parent[next] = Some((a, o.clone()));
+                    queue.push(next);
+                }
+            }
+        }
+        parent
+    }
+
+    #[test]
+    fn a_room_with_a_hallway_is_reached_only_through_it() {
+        let rig = rig();
+        let mut oblique = false;
+        for s in seeds(0..40) {
+            let ctx = build(hallways(&rig, 100, 5, DoorSites::OnePerSide { ray: 10 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            let parent = parents(&ctx);
+            for (hall, arch, room, away) in hallways_of(&ctx) {
+                // Every way from the first area to the room ends at the arch.
+                assert_eq!(parent[room].as_ref().map(|(p, o)| (*p, o)), Some((hall.index, arch)), "seed {s}: room {room} is reached past its hallway");
+                // And the hallway is reached at its far end alone.
+                let (_, way_in) = parent[hall.index].as_ref().expect("a hallway is reached");
+                let last = along(arch.cells[0], away, hall.cells.len() as i32);
+                let ahead = along(last, away, 1);
+                let sides = away.perpendicular().map(|p| along(last, p, 1));
+                let at = way_in.cells[0];
+                assert!(at == ahead || sides.contains(&at), "seed {s}: hallway {} is entered at {at:?}, not past its end {last:?}", hall.index);
+                oblique |= sides.contains(&at);
+            }
+        }
+        assert!(oblique, "an oblique hallway was entered from the side");
+    }
+
+    #[test]
+    fn no_hallway_is_rolled_in_the_last_attempts() {
+        let rig = rig();
+        let doors = DoorSites::OnePerSide { ray: 10 };
+        let count = |none_in_last: u32, s: u64| {
+            let ctx = build(hallways(&rig, 100, none_in_last, doors), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            ctx.outputs().iter::<Area>().filter(|a| a.shape == "hallway").count()
+        };
+        par_seeds(seeds(0..40), |s| {
+            // Past all 35 attempts none rolls; 33 leaves attempts 0 to 2.
+            assert_eq!(count(36, s), 0, "seed {s}");
+            assert!(count(33, s) <= 3, "seed {s}: a hallway was rolled past attempt 2");
+        });
+        assert!((0..40).any(|s| count(33, s) == 3), "attempt 2 never laid a hallway");
+    }
+
+    #[test]
+    fn a_hallway_is_published_as_an_area_that_is_not_a_room() {
+        let rig = rig();
+        par_seeds(seeds(0..40), |s| {
+            let ctx = build(hallways(&rig, 100, 5, DoorSites::OnePerSide { ray: 10 }), &rig, 79, 29, s).unwrap_or_else(|e| panic!("seed {s}: {e}"));
+            let areas: Vec<&Area> = ctx.outputs().iter::<Area>().collect();
+            let halls = hallways_of(&ctx);
+            assert!(!halls.is_empty(), "seed {s}: no hallway was laid");
+            assert_eq!(ctx.outputs().iter::<Room>().count(), areas.len() - halls.len(), "seed {s}: a room for every area but a hallway");
+            for (hall, _, room, _) in halls {
+                let ways = ctx.outputs().iter::<Opening>().filter(|o| o.areas.0 == hall.index || o.areas.1 == hall.index).count();
+                // Its far end and its arch, and whatever grew on along it.
+                assert!(ways >= 2, "seed {s}: hallway {} has {ways} way, so trimming could take it", hall.index);
+                assert!(!ctx.outputs().iter::<Room>().any(|r| hall.cells.contains(&r.0.origin())), "seed {s}: a room lies in hallway {}", hall.index);
+                assert_eq!(hall.district, areas[room].district, "seed {s}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_hallway_under_an_open_share_or_shorter_than_its_arch_and_a_cell_is_an_error_by_name() {
+        let rig = rig();
+        let mut open = hallways(&rig, 100, 5, DoorSites::Any);
+        open.budget = GrowthBudget::Open { open_pct: 20, patience: 300 };
+        assert!(build(open, &rig, 79, 29, 1).unwrap_err().reason.contains("hallway"));
+        for (across, down) in [((1, 15), (2, 9)), ((5, 15), (9, 2))] {
+            let mut short = hallways(&rig, 100, 5, DoorSites::Any);
+            short.hallway.as_mut().expect("it has one").across = across;
+            short.hallway.as_mut().expect("it has one").down = down;
+            assert!(build(short, &rig, 79, 29, 1).unwrap_err().reason.contains("hallway"), "{across:?} and {down:?}");
+        }
+    }
+
+    #[test]
+    fn a_hallway_leaves_only_by_a_side_whose_reach_stays_on_the_map() {
+        let map = GridRect::new(0, 0, 79, 29);
+        let hallway = Hallway { name: "hallway".into(), chance_pct: 100, across: (5, 15), down: (2, 9), reach: (15, 9), oblique_pct: 15, none_in_last: 5 };
+        // Twenty tall, centred on a map of 29: nine past its top or bottom
+        // is off the map, and fifteen past either side is on it.
+        let tall = Piece::from_cells(GridRect::new(0, 0, 3, 20).cells().collect());
+        let small = Piece::from_cells(GridRect::new(0, 0, 3, 3).cells().collect());
+        let mut down = false;
+        for s in 0..200 {
+            let mut rng = stream(s);
+            for (piece, may_run_down) in [(&tall, false), (&small, true)] {
+                let joining = DoorSites::OnePerSide { ray: 10 }.joining(piece, &mut rng);
+                let drawn = hallway.lead(Candidate { piece: piece.clone(), joining, hallway: None }, map, &mut rng);
+                let out = drawn.hallway.expect("a side always has its reach").out;
+                let runs_down = matches!(out, Direction::North | Direction::South);
+                assert!(may_run_down || !runs_down, "seed {s}: a hallway runs {out:?} out of a piece twenty tall");
+                down |= runs_down;
+            }
+        }
+        assert!(down, "a small piece's hallway never ran down");
     }
 }
