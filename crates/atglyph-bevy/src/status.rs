@@ -321,18 +321,32 @@ pub(crate) fn pass_held_turns(
     mut acting: ResMut<Acting>,
     mut spent: MessageWriter<ActionDone>,
     registries: Option<Res<Registries>>,
-    mut events: MessageWriter<StatusEvent>,
-    mut rng: Option<ResMut<FalterRng>>,
-    holders: Query<(Entity, &ActiveStatuses), With<MyTurn>>,
+    mut falter: Faltering,
+    holders: Query<(Entity, &ActiveStatuses, Has<Steadied>), With<MyTurn>>,
 ) {
+    let Faltering { events, rng, commands, ended } = &mut falter;
     let Some(registries) = registries.as_deref() else { return };
-    for (actor, statuses) in &holders {
+    // A turn that ended forgets its roll, whatever its holder holds now.
+    let ended: Vec<Entity> = ended.read().collect();
+    for actor in &ended {
+        if let Ok(mut forgotten) = commands.get_entity(*actor) {
+            forgotten.remove::<Steadied>();
+        }
+    }
+    for (actor, statuses, steadied) in &holders {
         let mut lost = None;
         if statuses.taking_turns(&registries.statuses).is_none() {
             let Some((status, pct)) = statuses.falters(&registries.statuses) else { continue };
+            // A turn held across frames, a player's waiting for a key, is
+            // rolled for once: the roll that kept it is remembered until
+            // the turn that held it is over.
+            if steadied && !ended.contains(&actor) {
+                continue;
+            }
             if pct < 100 {
                 let rng = &mut rng.as_deref_mut().expect("a status that stumbles or falters draws from the run's seed, which CorePlugin asks for").0;
                 if rng.random_range(0..100) >= pct {
+                    commands.entity(actor).insert(Steadied);
                     continue;
                 }
             }
@@ -341,12 +355,29 @@ pub(crate) fn pass_held_turns(
         acting.claim_decision(actor);
         if acting.claim_action(actor) {
             spent.write(ActionDone { actor, cost: BASE_ACTION_COST, pace: crate::turn::Pace::Other });
-        }
-        if let Some(status) = lost {
-            events.write(StatusEvent::Faltered { target: actor, status });
+            if let Some(status) = lost {
+                events.write(StatusEvent::Faltered { target: actor, status });
+            }
         }
     }
 }
+
+/// What a holder's lost turns are rolled and told with: the stream, the
+/// event, and the memory of a turn already rolled for.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Faltering<'w, 's> {
+    events: MessageWriter<'w, StatusEvent>,
+    rng: Option<ResMut<'w, FalterRng>>,
+    commands: Commands<'w, 's>,
+    ended: RemovedComponents<'w, 's, MyTurn>,
+}
+
+/// Marks a holder of a [`falters`](atglyph_rules::StatusDef::falters)
+/// status whose roll for the turn it holds came up kept, until that turn is
+/// over, so a player waiting for a key is rolled for once a turn rather
+/// than once a frame. Not saved: a turn loaded mid-wait is rolled again.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct Steadied;
 
 /// Who is asleep: holding a status that [`sleeps`](atglyph_rules::StatusDef::sleeps).
 ///
@@ -1322,6 +1353,83 @@ mod tests {
         }
         assert!((70..=130).contains(&lost), "{lost} of 400 turns lost");
         assert!(asked.load(Ordering::Relaxed) > 0, "and the turns it kept were its own");
+    }
+
+    /// The player holding `queasy`, a status that falters `pct` percent, in
+    /// a seeded run.
+    fn faltering_player(pct: u32) -> (App, Point, Entity) {
+        let (mut app, start, player, _) = held_arena(|app| {
+            app.insert_resource(crate::seed::Seed(RunSeed(7)));
+        });
+        let statuses = Registry::from_defs(vec![StatusDef::new("queasy").falters(pct), StatusDef::new("snared").skips_turns()]).unwrap();
+        let queasy = statuses.expect("queasy");
+        app.world_mut().resource_mut::<Registries>().statuses = statuses;
+        app.world_mut().write_message(ApplyStatus { target: player, status: queasy, turns: UNTIL_CURED, by: None, held_by: None });
+        app.update();
+        faltered(&mut app);
+        (app, start, player)
+    }
+
+    /// A player that always falters: its keys come to nothing, and each
+    /// turn lost is told once, however many frames it takes.
+    #[test]
+    fn a_player_that_always_falters_loses_every_turn_to_one_event_a_turn_whatever_its_keys_do() {
+        let (mut app, start, player) = faltering_player(100);
+        let before = spent_by(&app, player).len();
+        let mut told = 0;
+        for _ in 0..5 {
+            if app.world().get::<MyTurn>(player).is_some() {
+                app.world_mut().write_message(Intent::new(player, Bump(Direction::East)));
+            }
+            app.update();
+            told += faltered(&mut app).len();
+        }
+        assert_eq!(app.world().get::<Position>(player).unwrap().0, start, "no key did anything");
+        let lost = spent_by(&app, player).len() - before;
+        assert!(lost > 0, "turns were lost");
+        assert_eq!(told, lost, "one event for each turn lost");
+    }
+
+    /// A player holding a turn that waits for a key over idle frames is
+    /// rolled for once for the turn, not once a frame, so a quarter falter
+    /// stays a quarter of its turns.
+    #[test]
+    fn a_player_that_falters_a_quarter_of_the_time_loses_a_quarter_of_its_turns_not_of_its_frames() {
+        let (mut app, _, player) = faltering_player(25);
+        let before = spent_by(&app, player).len();
+        let mut lost = 0;
+        for _ in 0..400 {
+            for _ in 0..3 {
+                app.update();
+                lost += faltered(&mut app).len();
+            }
+            if app.world().get::<MyTurn>(player).is_some() {
+                app.world_mut().write_message(Intent::new(player, Wait));
+            }
+            app.update();
+            lost += faltered(&mut app).len();
+        }
+        let turns = spent_by(&app, player).len() - before;
+        assert!(turns >= 300, "{turns} turns spent");
+        assert!((lost * 100 / turns) > 15 && (lost * 100 / turns) < 35, "{lost} of {turns} turns lost");
+    }
+
+    /// A holder of a status that takes every turn and one that takes a
+    /// share loses its turns to the first: `Faltered` is a share's alone.
+    #[test]
+    fn a_holder_that_is_snared_and_falters_loses_its_turns_to_the_snare_and_is_told_of_no_falter() {
+        let (mut app, start, player) = faltering_player(100);
+        let snared = status(&app, "snared");
+        app.world_mut().write_message(ApplyStatus { target: player, status: snared, turns: UNTIL_CURED, by: None, held_by: None });
+        app.update();
+        faltered(&mut app);
+        let before = spent_by(&app, player).len();
+        for _ in 0..4 {
+            pass(&mut app, player);
+            assert!(faltered(&mut app).is_empty(), "the snare took the turn, and says nothing of each");
+        }
+        assert!(spent_by(&app, player).len() > before, "turns were lost");
+        assert_eq!(app.world().get::<Position>(player).unwrap().0, start);
     }
 
     /// The run's seed is asked for by the statuses where one of them
