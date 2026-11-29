@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{Aim, Usable};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, ItemView, Snapshot};
-use crate::ai::valuation::{Party, StandardValuation, Valuation};
+use crate::ai::valuation::{Party, StandardValuation, Valuation, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
 
@@ -1120,7 +1120,7 @@ fn footprint_worth<A: Copy>(aim: Aim, cells: &[Point], snapshot: &Snapshot<A>) -
         if !cells.contains(&actor.pos) || !aim.hits(Some(relation), is_user) {
             continue;
         }
-        if aim.worth_aiming_at(Some(relation), is_user, actor.is_hurt()) {
+        if aim.worth_aiming_at(Some(relation), is_user, actor.is_hurt(), None) {
             worth += 1;
         } else if aim != Aim::Ally {
             harm += 1;
@@ -1198,7 +1198,7 @@ fn best_aim<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Opti
 /// [`best_aim`], scored by `worth` over the cells an aim covers.
 fn best_aim_by<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, worth: impl Fn(&[Point]) -> i32) -> Option<(i32, Point)> {
     let me = ctx.snapshot.me.pos;
-    let worth_pointing_at = everyone(ctx.snapshot).filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt()));
+    let worth_pointing_at = everyone(ctx.snapshot).filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), None));
     let mut best: Option<(i32, Point)> = None;
     for at in worth_pointing_at.map(|(actor, _, _)| actor.pos) {
         let shape = footprint(mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
@@ -1211,6 +1211,12 @@ fn best_aim_by<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, wort
         }
     }
     best
+}
+
+/// Whether `ability` is foreseen to do `on` good, by [`helps`]: what an aim
+/// at allies is worth pointing at an ally by, beside whether it is hurt.
+fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, ability: crate::AbilityId, on: A) -> Option<bool> {
+    snapshot.predicted.iter().find(|p| p.ability == ability && p.on == on).and_then(|p| helps(&p.effects))
 }
 
 /// The best cell to point `usable` at and what it is worth there, scored
@@ -1238,7 +1244,8 @@ fn best_foreseen_aim<A: Copy + PartialEq>(usable: &Usable, ctx: &TacticCtx<'_, A
     }
     let mut best: Option<(i32, Point)> = None;
     let mut tried: Vec<Point> = Vec::new();
-    let worth_pointing_at = everyone(snapshot).filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt()));
+    let worth_pointing_at = everyone(snapshot)
+        .filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, usable.ability, actor.id)));
     let struck = everyone_seen(snapshot).filter(|(_, relation, is_user)| aim.hits(Some(*relation), *is_user));
     for (at, weighed) in worth_pointing_at.map(|(a, _, _)| (a.pos, true)).chain(struck.map(|(a, _, _)| (a.pos, false))) {
         if tried.contains(&at) {
@@ -2850,6 +2857,45 @@ mod tests {
         s.enemies.reverse();
         s.sort();
         assert_eq!(choose(&UseAbility::default(), &s), first, "the same, listed the other way round");
+    }
+
+    /// An ability aimed at allies that would give one a boon it lacks is
+    /// worth pointing at that ally though it is not hurt, and never at one
+    /// that holds the boon or is immune to it.
+    #[test]
+    fn a_mind_casts_a_boon_on_an_ally_who_is_not_hurt() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 9, 5, 10)];
+        s.allies = vec![view(3, 4, 5, 10)];
+        s.usable = vec![bolt(0, Aim::Ally)];
+        s.predicted = vec![foresee(0, 3, Impact::Status { id: StatusId::from_raw(0), boon: true }, Impact::Nothing)];
+        assert_eq!(choose(&UseAbility::default(), &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(4, 5) }));
+    }
+
+    /// What it would do nothing to is not worth a cast, and a heal is
+    /// worth one only at the hurt.
+    #[test]
+    fn a_mind_never_casts_a_boon_on_an_ally_who_already_holds_it_or_is_immune() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 9, 5, 10)];
+        s.allies = vec![view(3, 4, 5, 10)];
+        s.usable = vec![bolt(0, Aim::Ally)];
+        s.predicted = vec![foresee(0, 3, Impact::Nothing, Impact::Nothing)];
+        assert_eq!(choose(&UseAbility::default(), &s), None, "holds it, or is immune");
+    }
+
+    /// A heal foresees nothing on a whole ally, so it goes to the hurt one.
+    #[test]
+    fn a_heal_is_still_worth_aiming_only_at_the_hurt() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 9, 5, 10)];
+        s.allies = vec![view(3, 4, 5, 10), view(4, 0, 8, 3)];
+        s.usable = vec![bolt(0, Aim::Ally)];
+        s.predicted = vec![foresee(0, 3, Impact::Nothing, Impact::Nothing), foresee(0, 4, Impact::Heal(500), Impact::Nothing)];
+        assert_eq!(choose(&UseAbility::default(), &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(0, 8) }));
+        s.allies.pop();
+        s.predicted.pop();
+        assert_eq!(choose(&UseAbility::default(), &s), None, "everyone whole");
     }
 
     /// An ability aimed at its user alone is used only with a foe in sight,

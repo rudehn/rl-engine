@@ -88,6 +88,46 @@ pub struct AimAt {
     pub ability: AbilityId,
 }
 
+/// Whether each ability asked to be aimed is foreseen to do each ally good,
+/// worked out before the cursor opens, since foreseeing reads the whole
+/// world and the cursor changes it.
+///
+/// What [`Abilities::helps`] says, per user, ability and actor: the rule
+/// the mind's tactic aims an ability at allies by, so the cursor opens on
+/// an ally a boon would help and not only on one that is hurt. Rebuilt
+/// every frame, and only for abilities aimed at allies.
+#[derive(Resource, Debug, Default)]
+pub struct Foreseen(Vec<(Entity, AbilityId, Entity, Option<bool>)>);
+
+impl Foreseen {
+    /// What `ability` used by `user` is foreseen to do `on`, if anything.
+    fn helps(&self, user: Entity, ability: AbilityId, on: Entity) -> Option<bool> {
+        self.0.iter().find(|(u, a, e, _)| (*u, *a, *e) == (user, ability, on)).and_then(|(_, _, _, helped)| *helped)
+    }
+}
+
+/// Foresees what each ability asked to be aimed at allies would do each
+/// actor, for [`Foreseen`].
+fn foresee_aims(world: &mut World) {
+    let mut asked: Vec<(Entity, AbilityId)> = Vec::new();
+    if let Some(requests) = world.get_resource::<Messages<AimAt>>() {
+        asked.extend(requests.get_cursor().read(requests).map(|r| (r.user, r.ability)));
+    }
+    let mut foreseen = Vec::new();
+    if let Some(abilities) = world.get_resource::<Abilities>() {
+        for (user, ability) in asked {
+            if abilities.get(ability).aim != Aim::Ally {
+                continue;
+            }
+            let mut actors = world.try_query_filtered::<Entity, (With<Actor>, Without<Dead>)>().expect("actors are queryable");
+            for on in actors.iter(world) {
+                foreseen.push((user, ability, on, abilities.helps(ability, user, on, world)));
+            }
+        }
+    }
+    world.insert_resource(Foreseen(foreseen));
+}
+
 /// Open the targeting cursor on something carried whose use is aimed, to
 /// use it at somewhere: a bolt sent from the pack at a foe.
 ///
@@ -257,6 +297,7 @@ pub struct TargetViewPlugin;
 impl Plugin for TargetViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TargetView>()
+            .init_resource::<Foreseen>()
             .init_resource::<CursorKeys>()
             .init_resource::<Focus>()
             .init_resource::<LastAimed>()
@@ -275,7 +316,8 @@ impl Plugin for TargetViewPlugin {
         // `Modals` is plain data, so this plugin makes sure it exists rather
         // than panicking when added before `UiPlugin`.
         app.add_modal(TARGET_MODAL);
-        app.add_systems(Update, aim_cursor.in_set(EngineSet::Input)).add_systems(Update, collect_target.in_set(crate::ViewSet::Collect));
+        app.add_systems(Update, (foresee_aims.before(aim_cursor), aim_cursor).in_set(EngineSet::Input))
+            .add_systems(Update, collect_target.in_set(crate::ViewSet::Collect));
     }
 
     fn finish(&self, app: &mut App) {
@@ -370,6 +412,7 @@ pub struct Aiming<'w, 's> {
     focus: ResMut<'w, Focus>,
     last: ResMut<'w, LastAimed>,
     sighted: Res<'w, crate::focus::Sighted>,
+    foreseen: Res<'w, Foreseen>,
     bystanders: Bystanders<'w, 's>,
     users: Query<'w, 's, (&'static Position, Option<&'static Viewshed>)>,
     living: Query<'w, 's, &'static Health, Without<Dead>>,
@@ -447,9 +490,10 @@ impl Aiming<'_, '_> {
     /// it, then on what the last aim was fired at, and otherwise on the
     /// nearest thing worth aiming at.
     ///
-    /// [`Aim::worth_aiming_at`] is the rule the mind's tactic aims by, so
-    /// the cursor opens on what a monster would have picked, the user's own
-    /// cell included when there is a hurt user to mend, and a player who
+    /// [`Aim::worth_aiming_at`] is the rule the mind's tactic aims by, fed
+    /// what [`Foreseen`] says of the ability, so the cursor opens on what a
+    /// monster would have picked, the user's own cell included when there
+    /// is a hurt user to mend, and a player who
     /// just presses confirm gets the sensible shot. `None` when there is
     /// neither, and the cursor opens on the user.
     fn opening(&self, user: Entity, pointing: Pointing) -> Option<Sighting> {
@@ -461,9 +505,14 @@ impl Aiming<'_, '_> {
             return Some(*last);
         }
         let aim = self.aim(pointing);
+        let ability = match pointing {
+            Pointing::Ability(ability) => Some(ability),
+            _ => None,
+        };
         list.into_iter().find(|s| {
             let Ok(health) = self.living.get(s.entity) else { return false };
-            aim.worth_aiming_at(self.bystanders.relation(user, s.entity), s.entity == user, health.current < health.max)
+            let helped = ability.and_then(|ability| self.foreseen.helps(user, ability, s.entity));
+            aim.worth_aiming_at(self.bystanders.relation(user, s.entity), s.entity == user, health.current < health.max, helped)
         })
     }
 }
@@ -940,22 +989,27 @@ pub fn beyond(stop: Point, aim: Point) -> Vec<Point> {
 pub(crate) mod harness {
     use super::*;
     use atglyph_rules::content::Registry;
-    use atglyph_rules::{DamageKind, Names, StatDef};
+    use atglyph_rules::{DamageKind, Names, StatDef, StatusDef};
 
     /// The registries an ability file names, over the one damage kind the
     /// stage has.
     pub struct Content {
         pub stats: Registry<StatDef>,
         pub kinds: Registry<DamageKind>,
+        pub statuses: Registry<StatusDef>,
     }
 
     impl Content {
         pub fn new() -> Self {
-            Self { stats: Registry::from_defs(vec![StatDef::new("focus", 20)]).unwrap(), kinds: Registry::from_defs(vec![DamageKind::new("kinetic")]).unwrap() }
+            Self {
+                stats: Registry::from_defs(vec![StatDef::new("focus", 20)]).unwrap(),
+                kinds: Registry::from_defs(vec![DamageKind::new("kinetic")]).unwrap(),
+                statuses: Registry::from_defs(vec![StatusDef::new("hearty").boon()]).unwrap(),
+            }
         }
 
         fn names(&self) -> Names<'_> {
-            Names::new().stats(&self.stats).damage_kinds(&self.kinds)
+            Names::new().stats(&self.stats).statuses(&self.statuses).damage_kinds(&self.kinds)
         }
     }
 
@@ -966,6 +1020,7 @@ pub(crate) mod harness {
         (name: "steel", aim: SelfOnly, mode: Own, effects: []),
         (name: "dear", mode: Bolt(range: 6), costs: [Pool("focus", 99)], effects: []),
         (name: "salve", aim: Ally, mode: Ball(range: 6, radius: 1), effects: [(kind: "Mend", args: (roll: "2"))]),
+        (name: "bless", aim: Ally, mode: Bolt(range: 6), effects: [(kind: "Inflict", args: (status: "hearty", turns: 4))]),
     ]"#;
 
     /// Inserts everything an ability needs into `app`, before play begins.
@@ -974,6 +1029,7 @@ pub(crate) mod harness {
         let built = Abilities::load(ABILITIES, app.world().resource::<EffectKinds>(), &content.names()).expect("the abilities load and build");
         app.insert_resource(built);
         app.world_mut().resource_mut::<Registries>().stats = content.stats;
+        app.world_mut().resource_mut::<Registries>().statuses = content.statuses;
     }
 
     /// Gives the player the abilities and something to spend on them.
@@ -1042,6 +1098,44 @@ mod tests {
         assert_eq!(view.cursor, at.offset(2, 0), "the nearer of the two");
         assert!(view.aiming());
         assert!(stage.app.world().resource::<Modals>().any_open(), "and it holds input");
+    }
+
+    /// An ability aimed at allies opens on an ally it would do good, which
+    /// is a boon the ally lacks as well as a mend on one that is hurt, and
+    /// on nobody when the boon would do the ally nothing.
+    #[test]
+    fn the_cursor_opens_on_an_ally_a_boon_would_help() {
+        let mut stage = staged();
+        arm(&mut stage);
+        let bless = stage.app.world().resource::<Abilities>().expect("bless");
+        let hearty = stage.app.world().resource::<Registries>().statuses.expect("hearty");
+        stage.actor("far foe", 'f', 5, 0);
+        let friend = stage.actor("friend", 'a', 3, 0);
+        befriend(&mut stage, friend);
+        stage.tick();
+        let at = stage.at;
+        let player = stage.player;
+        let give = |stage: &mut Stage, target: Entity| {
+            stage.app.world_mut().write_message(atglyph_bevy::status::ApplyStatus {
+                target,
+                status: hearty,
+                turns: atglyph_rules::UNTIL_CURED,
+                by: None,
+                held_by: None,
+            });
+            stage.tick();
+            stage.tick();
+        };
+        // The player is its own ally and is whole too: it holds the boon.
+        give(&mut stage, player);
+
+        aim_at(&mut stage, bless);
+        assert_eq!(stage.app.world().resource::<TargetView>().cursor, at.offset(3, 0), "the ally lacks the boon, whole as it is");
+        stage.press(KeyCode::Escape);
+
+        give(&mut stage, friend);
+        aim_at(&mut stage, bless);
+        assert_eq!(stage.app.world().resource::<TargetView>().cursor, at, "holding it, nobody is worth aiming at, so it opens on the user");
     }
 
     /// Cycling walks what the ability wants, and a direction key steps

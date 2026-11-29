@@ -258,6 +258,27 @@ impl Abilities {
         self.defs.id(name)
     }
 
+    /// Whether `id`, used by `user`, is foreseen to do `on` good, by
+    /// [`atglyph_rules::ai::helps`] over what each of its effects predicts
+    /// of `on` as it stands in `world`: the rule a mind's tactic aims an
+    /// ability at allies by, which a cursor opens by too. `None` when
+    /// nothing can be foreseen of it, or of whoever `on` or `user` is.
+    ///
+    /// Reads the world and changes nothing.
+    pub fn helps(&self, id: AbilityId, user: Entity, on: Entity, world: &World) -> Option<bool> {
+        world.get_resource::<Registries>()?;
+        let view = |who: Entity| {
+            let health = world.get::<Health>(who).map(|h| atglyph_rules::Vitals { current: h.current, max: h.max });
+            let mut view =
+                atglyph_rules::ai::ActorView::of(who, world.get::<crate::components::Position>(who)?.0, health, world.get::<Faction>(who).map(|f| f.0));
+            view.statuses = world.get::<ActiveStatuses>(who).map(|a| a.0.iter().map(|s| s.id).collect()).unwrap_or_default();
+            view.immune_to = world.get::<crate::status::StatusImmunities>(who).map(|i| i.0.clone()).unwrap_or_default();
+            Some(view)
+        };
+        let ctx = crate::effects::PredictCtx::new(world, EffectBonus::default());
+        atglyph_rules::ai::helps(&self.built[id.index()].predict(&view(on)?, &view(user)?, &ctx))
+    }
+
     /// The id named `name`. Panics naming it when there is none, for the
     /// setup code that would only unwrap.
     pub fn expect(&self, name: &str) -> AbilityId {
@@ -1169,7 +1190,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 stats: Registry::from_defs(vec![StatDef::new("mana", 20), StatDef::new("nerve", 5)]).unwrap(),
-                statuses: Registry::from_defs(vec![StatusDef::new("scorched"), StatusDef::new("braced")]).unwrap(),
+                statuses: Registry::from_defs(vec![StatusDef::new("scorched"), StatusDef::new("braced"), StatusDef::new("hearty").boon()]).unwrap(),
                 tags: Registry::from_defs(vec![TagDef::new("powder"), TagDef::new("wand")]).unwrap(),
                 slots: Registry::from_defs(vec![SlotDef::new("hand")]).unwrap(),
                 kinds: Registry::from_defs(vec![DamageKind::new("fire")]).unwrap(),
@@ -1264,6 +1285,12 @@ mod tests {
         aim: Anyone,
         mode: Ray(range: 6),
         effects: [(kind: "Harm", args: (kind: "fire", roll: "4")), (kind: "Paint", args: ())],
+    ),
+    (
+        name: "bless",
+        aim: Ally,
+        mode: Bolt(range: 6),
+        effects: [(kind: "Inflict", args: (status: "hearty", turns: 4))],
     ),
     (
         name: "hush",
@@ -2268,6 +2295,49 @@ mod tests {
         assert!(!waits_out(&mut app, me, them), "it would heal the player");
         app.world_mut().entity_mut(me).remove::<crate::combat::Resists>();
         assert!(waits_out(&mut app, me, them), "and casts once it would hurt");
+    }
+
+    /// A caster with a boon aimed at allies casts it on an ally who is not
+    /// hurt, and leaves one alone that holds the boon or can never be given
+    /// it.
+    #[test]
+    fn a_caster_casts_a_boon_on_an_ally_who_is_not_hurt_and_never_on_one_that_has_it() {
+        let (mut app, me, them) = foreseeing(&["bless"]);
+        let hearty = Content::new().statuses.expect("hearty");
+        let start = app.world().get::<Position>(me).unwrap().0;
+        // Behind the caster, so the player is a foe in sight and the ally
+        // is not in the way.
+        let ally = {
+            let us = Faction(atglyph_rules::FactionId::from_raw(1));
+            app.world_mut().spawn((Actor, Blocks, Position(start.offset(6, 0)), Health::full(20), us)).id()
+        };
+        settle(&mut app);
+        app.world_mut().write_message(crate::status::ApplyStatus { target: ally, status: hearty, turns: atglyph_rules::UNTIL_CURED, by: None, held_by: None });
+        assert!(!waits_out(&mut app, me, them), "it holds the boon already");
+        app.world_mut().write_message(crate::status::RemoveStatus { target: ally, status: hearty });
+        app.world_mut().entity_mut(ally).insert(crate::status::StatusImmunities(vec![hearty]));
+        assert!(!waits_out(&mut app, me, them), "it can never be given it");
+        app.world_mut().entity_mut(ally).remove::<crate::status::StatusImmunities>();
+        assert!(waits_out(&mut app, me, them), "whole, and lacking it, it is given it");
+    }
+
+    /// What an ability is foreseen to do an actor good is read off the
+    /// actor as it stands: a boon it lacks, not one it holds or is immune
+    /// to, and a mend only while it is hurt.
+    #[test]
+    fn an_ability_is_foreseen_to_help_an_actor_that_lacks_what_it_gives() {
+        let (mut app, start) = app();
+        let (bless, mend) = (ability(&app, "bless"), ability(&app, "mend"));
+        let hearty = Content::new().statuses.expect("hearty");
+        let me = caster(&mut app, start, 20, &[]);
+        let ally = friend(&mut app, start.offset(2, 0));
+        settle(&mut app);
+        let helps = |app: &App, id| app.world().resource::<Abilities>().helps(id, me, ally, app.world());
+        assert_eq!((helps(&app, bless), helps(&app, mend)), (Some(true), Some(false)), "whole, and lacking the boon");
+        app.world_mut().get_mut::<Health>(ally).unwrap().current = 5;
+        assert_eq!(helps(&app, mend), Some(true), "hurt");
+        app.world_mut().entity_mut(ally).insert(crate::status::StatusImmunities(vec![hearty]));
+        assert_eq!(helps(&app, bless), Some(false), "immune");
     }
 
     /// An ability that is not shown is cued neither flying nor bursting,

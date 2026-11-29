@@ -91,6 +91,31 @@ pub struct Expected {
     pub outcome: Prospect,
 }
 
+/// Whether landing these effects would do their target good, as far as it
+/// can be foreseen: `Some(true)` when any known effect would mend it, give
+/// it a boon or take a bane off it, `Some(false)` when every effect is known
+/// and none would, and `None` when something is unknown and nothing known
+/// does, so the use is to be judged by other means.
+///
+/// What makes an ability aimed at allies worth pointing at an ally: a mend
+/// foresees nothing on one that is whole, and a status nothing on one that
+/// holds it or is immune to it. One rule for a mind and for a cursor.
+pub fn helps(effects: &[Expected]) -> Option<bool> {
+    let good = |impact: Impact| match impact {
+        Impact::Heal(_) => true,
+        Impact::Status { boon, .. } => boon,
+        Impact::Cleanse { boon, .. } => !boon,
+        Impact::Damage(_) | Impact::Nothing | Impact::Unknown => false,
+    };
+    if effects.iter().any(|e| good(e.outcome.on_target)) {
+        return Some(true);
+    }
+    if effects.is_empty() || effects.iter().any(|e| e.outcome.on_target == Impact::Unknown) {
+        return None;
+    }
+    Some(false)
+}
+
 /// What one ability would do to one actor the mind can see, itself
 /// included, effect by effect in the ability's order.
 #[derive(Debug, Clone, PartialEq)]
@@ -251,6 +276,23 @@ mod tests {
 
     fn worth(change: Impact, to: Party, who: &ActorView<u32>) -> i32 {
         StandardValuation.worth(change, to, &who.recipient()).unwrap()
+    }
+
+    /// A mend, a boon and a bane taken off are good for whoever they land
+    /// on; nothing, a harm and a bane are not; and what cannot be told, with
+    /// nothing known to do good, is left to other means.
+    #[test]
+    fn a_use_helps_when_any_known_effect_does_its_target_good() {
+        let id = StatusId::from_raw(0);
+        let effect = |change| Expected { chance: 100, outcome: Prospect::on(change) };
+        assert_eq!(helps(&[effect(Impact::Heal(100))]), Some(true));
+        assert_eq!(helps(&[effect(Impact::Status { id, boon: true })]), Some(true));
+        assert_eq!(helps(&[effect(Impact::Cleanse { id, boon: false })]), Some(true));
+        assert_eq!(helps(&[effect(Impact::Nothing)]), Some(false), "held or immune, or whole");
+        assert_eq!(helps(&[effect(Impact::Status { id, boon: false }), effect(Impact::Damage(100))]), Some(false));
+        assert_eq!(helps(&[effect(Impact::Unknown), effect(Impact::Nothing)]), None);
+        assert_eq!(helps(&[effect(Impact::Unknown), effect(Impact::Heal(100))]), Some(true), "one that does good is enough");
+        assert_eq!(helps(&[]), None);
     }
 
     #[test]

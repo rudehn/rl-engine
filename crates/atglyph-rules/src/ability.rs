@@ -100,13 +100,19 @@ impl Aim {
     /// what the player's cursor opens on, so the two make the same choice.
     ///
     /// Narrower than [`hits`](Self::hits). An ability aimed at allies is
-    /// worth pointing only at the hurt, and one aimed at the ground or at
-    /// anyone only at a foe, because nothing else would want either pointed
-    /// at it. Anything a footprint hits that is not worth hitting is harm.
-    pub fn worth_aiming_at(self, relation: Option<Relation>, is_user: bool, hurt: bool) -> bool {
+    /// worth pointing at an ally it would do good, and one aimed at the
+    /// ground or at anyone only at a foe, because nothing else would want
+    /// either pointed at it. Anything a footprint hits that is not worth
+    /// hitting is harm.
+    ///
+    /// `helped` is what the ability foresees of doing an ally good, by
+    /// [`helps`](crate::ai::helps): a mend on one that is hurt, a boon on
+    /// one that lacks it and could hold it. Where nothing can be foreseen
+    /// of the ability it is `None`, and an ally is worth it when `hurt`.
+    pub fn worth_aiming_at(self, relation: Option<Relation>, is_user: bool, hurt: bool, helped: Option<bool>) -> bool {
         match self {
             Aim::SelfOnly => is_user,
-            Aim::Ally => hurt && self.hits(relation, is_user),
+            Aim::Ally => helped.unwrap_or(hurt) && self.hits(relation, is_user),
             Aim::Foe | Aim::Ground | Aim::Anyone => !is_user && relation == Some(Relation::Hostile),
         }
     }
@@ -1000,15 +1006,17 @@ mod tests {
 
     #[test]
     fn what_is_worth_aiming_at_is_always_something_the_footprint_hits() {
-        assert!(Aim::Ally.worth_aiming_at(None, true, true), "a hurt user mends itself");
-        assert!(!Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, false), "a whole ally is not worth a heal");
-        assert!(Aim::Ground.worth_aiming_at(Some(Relation::Hostile), false, false));
-        assert!(!Aim::Ground.worth_aiming_at(Some(Relation::Allied), false, true), "an ally is hit only by mistake");
-        assert!(!Aim::Anyone.worth_aiming_at(None, true, true), "and so is the thrower");
+        assert!(Aim::Ally.worth_aiming_at(None, true, true, None), "a hurt user mends itself");
+        assert!(!Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, false, None), "a whole ally is not worth a heal");
+        assert!(Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, false, Some(true)), "but is worth a boon it lacks");
+        assert!(!Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, true, Some(false)), "and a hurt one nothing would help is not worth either");
+        assert!(Aim::Ground.worth_aiming_at(Some(Relation::Hostile), false, false, None));
+        assert!(!Aim::Ground.worth_aiming_at(Some(Relation::Allied), false, true, None), "an ally is hit only by mistake");
+        assert!(!Aim::Anyone.worth_aiming_at(None, true, true, None), "and so is the thrower");
         for aim in [Aim::SelfOnly, Aim::Foe, Aim::Ally, Aim::Ground, Aim::Anyone] {
             for relation in [None, Some(Relation::Hostile), Some(Relation::Neutral), Some(Relation::Allied)] {
                 for (is_user, hurt) in [(false, false), (false, true), (true, false), (true, true)] {
-                    if aim.worth_aiming_at(relation, is_user, hurt) {
+                    if aim.worth_aiming_at(relation, is_user, hurt, None) {
                         assert!(aim.hits(relation, is_user), "{aim:?} aims at {relation:?} (user: {is_user}) and would pass it by");
                     }
                 }
@@ -1021,7 +1029,7 @@ mod tests {
         for aim in [Aim::Foe, Aim::Ally, Aim::Ground, Aim::Anyone] {
             for relation in [None, Some(Relation::Hostile), Some(Relation::Neutral), Some(Relation::Allied)] {
                 for (is_user, hurt) in [(false, false), (false, true), (true, false), (true, true)] {
-                    if aim.worth_aiming_at(relation, is_user, hurt) {
+                    if aim.worth_aiming_at(relation, is_user, hurt, None) {
                         assert!(aim.cycles_to(relation, is_user, true), "{aim:?} opens on {relation:?} (user: {is_user}) and would cycle past it");
                     }
                 }

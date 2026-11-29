@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- An ability aimed at allies is worth pointing at an ally it would do good, a boon it lacks as well as a mend on one that is hurt, by what the ability foresees of it (`atglyph_rules::ai::helps`, `Abilities::helps`), and where nothing can be foreseen, on one that is hurt as before; a mind and the targeting cursor open on the same ally. **Breaking:** `Aim::worth_aiming_at` takes a fourth argument, `helped: Option<bool>`, what the ability foresees of doing that actor good; a game that calls it passes `None` for the old rule.
 - A creature's own `pulse` triggers fire on their period, as a worn item's do: an actor made from `ActorParts` with a `pulse` trigger carries a `PulseTimer`, counted from the first pass it stands in, that reports `pulse` from the actor over its own cell while it is alive and on the current map.
 - **Breaking:** `TargetMode::Ray`, a line struck through every creature on it to its range, stopping at a wall, `Ray(range: n)` in a content file; a game that matches on `TargetMode` adds the arm.
 - **Breaking:** `Pace::Cast`, an ability's use timed at the actor's `CastSpeed` under `TurnRules::casting(bounds)`, and at `Pace::Other` without it; a game that matches on `Pace` adds the arm, one that writes a `PaceBounds` literal adds `casting: None`, and `ActorParts::cast_speed` gives an actor its `CastSpeed`.
