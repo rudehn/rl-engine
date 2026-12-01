@@ -183,7 +183,19 @@ impl Stats {
     /// The final value of `stat`: base plus adds, times each multiplier
     /// in turn, then floors and caps, then the definition's bounds.
     pub fn value(&self, stat: StatId, defs: &Registry<StatDef>) -> i32 {
-        let mut total = self.base(stat, defs) as i64;
+        self.value_adding(stat, defs, 0)
+    }
+
+    /// The final value of `stat` were `extra` one more of its adds: through
+    /// its multipliers, floors, caps and bounds as [`value`](Self::value)
+    /// takes an add.
+    ///
+    /// For a reader that knows of more or less of a stat than is there, as a
+    /// panel shows a viewer what it believes. Taking the unknown part off
+    /// the final value instead would lift a stat out of a cap a status holds
+    /// it to, and a stat held at a floor would read below it.
+    pub fn value_adding(&self, stat: StatId, defs: &Registry<StatDef>, extra: i32) -> i32 {
+        let mut total = self.base(stat, defs) as i64 + extra as i64;
         let mine = || self.modifiers.iter().filter(move |m| m.stat == stat);
         for m in mine() {
             if let Op::Add(n) = m.op {
@@ -302,6 +314,26 @@ mod tests {
         assert_eq!(s.value(hp, &d), 20);
         assert_eq!(s.remove_source(ModifierSource::Game(2)), 1);
         assert_eq!(s.value(hp, &d), 12);
+    }
+
+    /// A value read with something more among its adds goes through the
+    /// multipliers, the caps and the bounds as an add would: a stat held at
+    /// most at a hundred below nothing stays held whatever is added, one
+    /// doubled doubles the extra, and nothing added is the value itself.
+    #[test]
+    fn a_value_read_with_more_added_is_held_by_its_multipliers_caps_and_bounds() {
+        let d = defs();
+        let (hp, armor) = (d.expect("hp"), d.expect("armor"));
+        let mut held = Stats::new();
+        held.add(Modifier::new(hp, Op::Add(30), ModifierSource::Item(1)));
+        held.add(Modifier::new(hp, Op::AtMost(-100), ModifierSource::Game(1)));
+        assert_eq!((held.value_adding(hp, &d, 50), held.value_adding(hp, &d, -50)), (-100, -100), "held at the cap from either side");
+        assert_eq!(held.value_adding(hp, &d, -200), -160, "and taken under it by what is added, 10 + 30 - 200");
+        let mut doubled = Stats::new();
+        doubled.add(Modifier::new(hp, Op::MulPct(200), ModifierSource::Game(2)));
+        assert_eq!(doubled.value_adding(hp, &d, 5), 30, "(10 + 5) * 2");
+        assert_eq!(doubled.value_adding(armor, &d, -5), 0, "held to the stat's floor");
+        assert_eq!(doubled.value_adding(hp, &d, 0), doubled.value(hp, &d), "nothing added is the value");
     }
 
     /// A stat read as a change to something else keeps what it adds apart

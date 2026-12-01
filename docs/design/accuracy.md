@@ -40,7 +40,8 @@ A blow reads neither range nor light: it lands on the cell beside the attacker, 
 `Marksmanship` is the one place the facts are gathered, and the attack resolver, the throw resolver, the targeting cursor and the inspect panel all ask it.
 The chance a panel prints is therefore the chance the roll uses, the discipline `shot` and `flight` already keep for where a projectile goes.
 The inspect panel's chance at range is the shot the subject's arms would make: a gun's when it has one, and otherwise the throw a worn launcher would loose, the first carried thing it launches, as `Throws::launched` answers, which `at_distance` takes as `launched`.
-The one exception is asked for by name: `odds`, `at_distance` and `fire_odds` take a shift (an `AimShift`, by kind of attack) taken off the attacker's accuracy, nought for every resolver, which a panel passes to show the chance as the player understands it, a worn thing not yet known lending what it seems to.
+The one exception is asked for by name: `odds`, `at_distance` and `fire_odds` take a shift (an `AimShift`, by kind of attack) taken off the attacker's accuracy, and the target's evasion its viewer does not know of, nought for every resolver, which a panel passes to show the chance as the player understands it, a worn thing not yet known lending what it seems to.
+The unseen evasion comes off among the stat's adds (`Stats::value_adding`), not off its final value, so a status that holds the stat at a cap, as a game holds a helpless target's, holds it in the panel as in play, and the unaware rule then reads it as it would the stat.
 The shift is added only where the game names an accuracy stat, so a game with none still hands its model "no accuracy" rather than a number.
 
 Accuracy and evasion are stats, named on `CombatRules` with `accuracy_stat` and `evasion_stat` the way `armor_stat` is.

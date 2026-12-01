@@ -67,13 +67,14 @@ pub enum Attempt<'a> {
     Throw(&'a ThrowAs),
 }
 
-/// What a panel takes off the accuracy it shows an attack at, by the kind
-/// of attack: `blow` off a blow's, `shot` off a shot's and a launched
-/// throw's, for a game whose worn things are not yet known and lend less
-/// than they seem; and the levels its viewer does not know of the thing a
-/// blow is struck with and of the gun or the launcher a shot is made with,
-/// taken off the level its accuracy is scaled by; see
-/// [`Marksmanship::at_distance`].
+/// What a panel takes off the chance it shows an attack at: by the kind
+/// of attack, `blow` off a blow's accuracy, `shot` off a shot's and a
+/// launched throw's, for a game whose worn things are not yet known and
+/// lend less than they seem, and the levels its viewer does not know of the
+/// thing a blow is struck with and of the gun or the launcher a shot is
+/// made with, taken off the level its accuracy is scaled by; and on the
+/// other side `evasion`, what the target has that its viewer does not know
+/// of; see [`Marksmanship::at_distance`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AimShift {
     /// Taken off a blow's accuracy.
@@ -85,6 +86,9 @@ pub struct AimShift {
     /// Levels of the gun or the launcher a shot is made with that are not
     /// known.
     pub shot_levels: i32,
+    /// The target's evasion its viewer does not know of, taken off among
+    /// its adds; see [`Marksmanship::odds`].
+    pub evasion: i32,
 }
 
 /// The facts a hit model reads, and the one call that asks it.
@@ -122,7 +126,14 @@ impl Marksmanship<'_, '_> {
     /// as it multiplies the attack's roll: the stat, the shift and what the
     /// thing lends, all together. [`Scale::WHOLE`] for an attack made with
     /// nothing that compounds.
-    pub fn odds(&self, attacker: Entity, target: Entity, attempt: Attempt, shift: i32, scale: Scale) -> Option<Odds> {
+    ///
+    /// `unseen` is the target's evasion its viewer does not know of, `0`
+    /// for the target as it truly is, which is what every resolver asks. It
+    /// comes off among the stat's adds ([`Stats::value_adding`](atglyph_rules::Stats::value_adding)),
+    /// so a status holding the stat at a cap, a game's helpless among them,
+    /// holds it still, and before the rule that an unaware target cannot
+    /// dodge, which reads what is left as it would read the stat.
+    pub fn odds(&self, attacker: Entity, target: Entity, attempt: Attempt, shift: i32, scale: Scale, unseen: i32) -> Option<Odds> {
         let (from, to) = (self.positions.get(attacker).ok()?.0, self.positions.get(target).ok()?.0);
         // A throw carries what its thing, or its launcher, adds; a blow's and
         // a shot's thing is the caller's, which adds it to `shift`.
@@ -150,7 +161,7 @@ impl Marksmanship<'_, '_> {
             // A target that has not noticed its attacker cannot dodge it,
             // when the game says so: its evasion does it no good, and what
             // has taken its evasion below nothing still counts against it.
-            evasion: self.stat(target, |r| r.evasion).filter(|evasion| *evasion < 0 || !self.unaware_cannot_dodge(attacker, target)),
+            evasion: self.stat_adding(target, |r| r.evasion, -unseen).filter(|evasion| *evasion < 0 || !self.unaware_cannot_dodge(attacker, target)),
         };
         self.rules.0.odds(&shot)
     }
@@ -164,7 +175,8 @@ impl Marksmanship<'_, '_> {
     /// answers. `shift` is as [`Marksmanship::odds`] takes it, a blow's
     /// for a blow and a shot's for a shot or a launched throw, and the
     /// scale is the attack's [`Loadout::attack_scale`] with the levels
-    /// `shift` names a blow's or a shot's taken off.
+    /// `shift` names a blow's or a shot's taken off, and `shift.evasion`
+    /// is the target's unseen evasion, as [`Marksmanship::odds`] takes it.
     pub fn at_distance(&self, loadout: &Loadout, attacker: Entity, target: Entity, launched: Option<&ThrowAs>, shift: AimShift) -> Option<Odds> {
         let (from, to) = (self.positions.get(attacker).ok()?.0, self.positions.get(target).ok()?.0);
         let distance = geometry::chebyshev(from, to);
@@ -176,13 +188,13 @@ impl Marksmanship<'_, '_> {
         match atglyph_rules::arms::choose_reach(distance <= 1, in_range, melee.is_some(), range.is_some())? {
             atglyph_rules::arms::Reach::Melee => {
                 let from = melee.and_then(|(from, _)| from);
-                self.odds(attacker, target, Attempt::Blow, shift.blow + own(from), scale(from, shift.blow_levels))
+                self.odds(attacker, target, Attempt::Blow, shift.blow + own(from), scale(from, shift.blow_levels), shift.evasion)
             }
             atglyph_rules::arms::Reach::Ranged => match gun {
-                Some((from, gun)) => self.odds(attacker, target, Attempt::Shot(&gun), shift.shot + own(from), scale(from, shift.shot_levels)),
+                Some((from, gun)) => self.odds(attacker, target, Attempt::Shot(&gun), shift.shot + own(from), scale(from, shift.shot_levels), shift.evasion),
                 None => {
                     let launched = launched?;
-                    self.odds(attacker, target, Attempt::Throw(launched), shift.shot, scale(launched.launched, shift.shot_levels))
+                    self.odds(attacker, target, Attempt::Throw(launched), shift.shot, scale(launched.launched, shift.shot_levels), shift.evasion)
                 }
             },
         }
@@ -203,10 +215,10 @@ impl Marksmanship<'_, '_> {
         let scale = |from: Option<Entity>, unknown: i32| from.map_or(Scale::WHOLE, |item| loadout.attack_scale(user, item, unknown));
         if geometry::is_adjacent(self.positions.get(user).ok()?.0, cursor) {
             let from = loadout.melee_with(user).and_then(|(from, _)| from);
-            return self.odds(user, target, Attempt::Blow, shift.blow + own(from), scale(from, shift.blow_levels));
+            return self.odds(user, target, Attempt::Blow, shift.blow + own(from), scale(from, shift.blow_levels), shift.evasion);
         }
         let from = loadout.ranged_with(user).and_then(|(from, _)| from);
-        self.odds(user, target, Attempt::Shot(gun), shift.shot + own(from), scale(from, shift.shot_levels))
+        self.odds(user, target, Attempt::Shot(gun), shift.shot + own(from), scale(from, shift.shot_levels), shift.evasion)
     }
 
     /// Whether the game rules a target that has not noticed `attacker` unable to dodge it.
@@ -217,9 +229,17 @@ impl Marksmanship<'_, '_> {
     /// The value of the stat `pick` names on `who`, `None` when the game
     /// names none, so a model can tell "no stat" from "a stat of zero".
     fn stat(&self, who: Entity, pick: impl Fn(&CombatRules) -> Option<StatId>) -> Option<i32> {
+        self.stat_adding(who, pick, 0)
+    }
+
+    /// [`stat`](Self::stat) with `extra` among its adds, as
+    /// [`Stats::value_adding`](atglyph_rules::Stats::value_adding) reads it.
+    /// One with no stats at all reads nought, whatever `extra` is: it wears
+    /// nothing that could lend it any.
+    fn stat_adding(&self, who: Entity, pick: impl Fn(&CombatRules) -> Option<StatId>, extra: i32) -> Option<i32> {
         let stat = pick(self.combat.as_deref()?)?;
         let registries = self.registries.as_deref()?;
-        Some(self.stats.get(who).map_or(0, |s| s.0.value(stat, &registries.stats)))
+        Some(self.stats.get(who).map_or(0, |s| s.0.value_adding(stat, &registries.stats, extra)))
     }
 }
 
@@ -244,7 +264,7 @@ mod tests {
 
     fn ask_shot(marks: Marksmanship, pair: Res<Pair>, guns: Query<&RangedAttack>, mut out: ResMut<Asked>) {
         let gun = guns.get(pair.0).expect("the shooter has a gun");
-        out.0 = marks.odds(pair.0, pair.1, Attempt::Shot(gun), pair.2, Scale::WHOLE);
+        out.0 = marks.odds(pair.0, pair.1, Attempt::Shot(gun), pair.2, Scale::WHOLE, 0);
     }
 
     /// A shooter with a gun reaching twelve, three of them without penalty,
@@ -424,15 +444,27 @@ mod tests {
 
     /// [`odds_on_a_sleeper`], of a sleeper with `its_evasion`, under `model`.
     fn odds_on_a_sleeper_under(rule: bool, its_evasion: i32, model: Box<dyn HitModel>) -> u32 {
+        let base = move |evasion| {
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(evasion, its_evasion);
+            block
+        };
+        odds_of_a_blow(rule, true, base, model, 0).expect("the model rolls").percent()
+    }
+
+    /// The odds of a blow on a target beside the attacker whose stats
+    /// `block` makes of the evasion stat, asleep when `asleep`, under
+    /// `model` and `unaware_cannot_dodge` set to `rule`, asked with
+    /// `unseen` of its evasion not known.
+    fn odds_of_a_blow(rule: bool, asleep: bool, block: impl FnOnce(StatId) -> atglyph_rules::Stats, model: Box<dyn HitModel>, unseen: i32) -> Option<Odds> {
         let mut app = asked(1, Some(HitRules(model)), None, None, 0);
         let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).expect("one stat");
         let evasion = stats.expect("evasion");
         let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("asleep").sleeps()]).expect("one status");
-        let asleep = statuses.expect("asleep");
         let mut sleeping = atglyph_rules::Statuses::default();
-        sleeping.apply(asleep, atglyph_rules::UNTIL_CURED, None, &statuses, &mut atglyph_rules::Stats::new());
-        let mut block = atglyph_rules::Stats::new();
-        block.set_base(evasion, its_evasion);
+        if asleep {
+            sleeping.apply(statuses.expect("asleep"), atglyph_rules::UNTIL_CURED, None, &statuses, &mut atglyph_rules::Stats::new());
+        }
         {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.stats = stats;
@@ -442,11 +474,25 @@ mod tests {
         combat.evasion = Some(evasion);
         combat.unaware_cannot_dodge = rule;
         let target = app.world().resource::<Pair>().1;
-        app.world_mut().entity_mut(target).insert((StatBlock(block), crate::status::ActiveStatuses(sleeping)));
+        app.world_mut().entity_mut(target).insert((StatBlock(block(evasion)), crate::status::ActiveStatuses(sleeping)));
         app.update();
         let shooter = app.world().resource::<Pair>().0;
-        let asker = app.world_mut().run_system_once(move |marks: Marksmanship| marks.odds(shooter, target, Attempt::Blow, 0, Scale::WHOLE)).unwrap();
-        asker.expect("percent rolls").percent()
+        app.world_mut().run_system_once(move |marks: Marksmanship| marks.odds(shooter, target, Attempt::Blow, 0, Scale::WHOLE, unseen)).unwrap()
+    }
+
+    /// An evasion held where nothing it does can lift it, as a game holds
+    /// one that cannot move at all, with [`HeldOrHalf`] reading it as a
+    /// sure hit.
+    const HELPLESS: i32 = -1_000_000;
+
+    /// A model that does not roll against an evasion at or under
+    /// [`HELPLESS`], a sure hit, and gives one in two otherwise.
+    struct HeldOrHalf;
+
+    impl HitModel for HeldOrHalf {
+        fn odds(&self, shot: &Shot) -> Option<Odds> {
+            (shot.evasion.unwrap_or(0) > HELPLESS).then(|| Odds::new(1, 2, Vec::new()))
+        }
     }
 
     /// Asleep is unaware with or without stealth, and an unaware target has
@@ -463,5 +509,51 @@ mod tests {
     fn an_unaware_target_still_suffers_what_has_lowered_its_evasion() {
         assert_eq!(odds_on_a_sleeper_under(true, 30, Box::new(ReadsEvasion)), 100, "an evasion above nothing does it no good");
         assert_eq!(odds_on_a_sleeper_under(true, -30, Box::new(ReadsEvasion)), 70, "and one below nothing reaches the model");
+    }
+
+    /// The evasion a viewer does not know of comes off the target's before
+    /// the unaware rule reads it, as the stat would if it were that much
+    /// less: thirty with sixty unseen is thirty below nothing, which a
+    /// sleeper still suffers, and thirty below nothing with sixty unseen
+    /// below that is thirty, which a sleeper has no good of.
+    #[test]
+    fn the_evasion_a_viewer_does_not_know_of_comes_off_before_the_unaware_rule() {
+        let read = |its: i32, unseen: i32| {
+            let base = move |evasion| {
+                let mut block = atglyph_rules::Stats::new();
+                block.set_base(evasion, its);
+                block
+            };
+            odds_of_a_blow(true, true, base, Box::new(ReadsEvasion), unseen).expect("the model rolls").percent()
+        };
+        assert_eq!(read(30, 60), read(-30, 0), "as one of thirty below nothing");
+        assert_eq!(read(30, 60), 70, "which counts against it");
+        assert_eq!(read(-30, -60), read(30, 0), "as one of thirty");
+        assert_eq!(read(-30, -60), 100, "which does it no good");
+    }
+
+    /// A target whose evasion is held at the helpless stays a sure hit
+    /// whatever evasion its viewer does not know of, more or less, awake or
+    /// asleep: the unseen evasion comes off among the stat's adds, under
+    /// the hold.
+    #[test]
+    fn a_helpless_target_stays_a_sure_hit_whatever_evasion_is_unseen() {
+        let held = |evasion| {
+            let mut block = atglyph_rules::Stats::new();
+            block.add(atglyph_rules::Modifier::new(evasion, atglyph_rules::Op::Add(40), atglyph_rules::ModifierSource::Item(1)));
+            block.add(atglyph_rules::Modifier::new(evasion, atglyph_rules::Op::AtMost(HELPLESS), atglyph_rules::ModifierSource::Game(1)));
+            block
+        };
+        for unseen in [-1_000, -40, 0, 40, 1_000] {
+            for asleep in [false, true] {
+                assert_eq!(odds_of_a_blow(true, asleep, held, Box::new(HeldOrHalf), unseen), None, "{unseen} unseen, asleep {asleep}");
+            }
+        }
+        let free = |evasion| {
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(evasion, 40);
+            block
+        };
+        assert!(odds_of_a_blow(true, false, free, Box::new(HeldOrHalf), 0).is_some(), "one free to move is rolled");
     }
 }

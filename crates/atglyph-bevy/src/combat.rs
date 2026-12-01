@@ -1863,11 +1863,11 @@ fn meet(
     // the hit is drawn first and the shield is asked only of a blow that
     // would have hit.
     let (blocked, wide) = if dodge_first {
-        let wide = marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale, 0).is_some_and(|odds| !odds.roll(&mut **rng));
         (if wide { None } else { guarding.block(foe, actor, swing.reach, rng) }, wide)
     } else {
         let blocked = guarding.block(foe, actor, swing.reach, rng);
-        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale, 0).is_some_and(|odds| !odds.roll(&mut **rng));
         (blocked, wide)
     };
     // Read as the blow is rolled. The blow is what wakes the one it lands
@@ -4992,7 +4992,7 @@ mod tests {
                 Delivery::Shot => crate::accuracy::Attempt::Shot(&gun),
                 Delivery::Thrown => crate::accuracy::Attempt::Throw(&thrown),
             };
-            marks.odds(who, target, attempt, 0, Scale::WHOLE).map(|o| o.hits)
+            marks.odds(who, target, attempt, 0, Scale::WHOLE, 0).map(|o| o.hits)
         }
 
         #[test]

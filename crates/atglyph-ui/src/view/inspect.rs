@@ -67,7 +67,8 @@ pub struct InspectView {
     pub duel: Option<Duel>,
     /// The chance the player's own attack on the subject lands, from where
     /// it stands: a blow when adjacent, a shot while it reaches, with the
-    /// accuracy the player's [`Seems`] takes off. `None` when nothing
+    /// accuracy the player's [`Seems`] takes off, against the evasion the
+    /// subject's takes off. `None` when nothing
     /// reaches or the game's hit model does not roll.
     pub odds: Option<Odds>,
     /// Whether the forecast and the chance count either side as its
@@ -337,8 +338,8 @@ impl Duelists<'_, '_> {
         let their_arms = self.arms(them, &their_blows, &their_shots, their_launch.as_ref());
         // Each side's chance of landing what it would attack with from here,
         // so the forecast counts the misses the roll will make.
-        let my_odds = self.marks.at_distance(&self.loadout, me, them, my_launch.as_ref(), my_seems.aim_shift());
-        let their_odds = self.marks.at_distance(&self.loadout, them, me, their_launch.as_ref(), their_seems.aim_shift());
+        let my_odds = self.marks.at_distance(&self.loadout, me, them, my_launch.as_ref(), Seems::aim(&self.seems, me, them));
+        let their_odds = self.marks.at_distance(&self.loadout, them, me, their_launch.as_ref(), Seems::aim(&self.seems, them, me));
         // Each side as it would fight once in reach, so a monster across the
         // room still says what it would take rather than "never"; only a side
         // with no attack at all reads never. The chance to hit stays what it
@@ -648,9 +649,83 @@ mod tests {
         let rolled = stage
             .app
             .world_mut()
-            .run_system_once(move |marks: Marksmanship| marks.odds(player, rat, atglyph_bevy::Attempt::Blow, 0, Scale::WHOLE).map(|o| o.percent()))
+            .run_system_once(move |marks: Marksmanship| marks.odds(player, rat, atglyph_bevy::Attempt::Blow, 0, Scale::WHOLE, 0).map(|o| o.percent()))
             .unwrap();
         assert_eq!((shown, rolled), (100, Some(100)), "the panel shows what the roll uses: a sleeper cannot dodge");
+    }
+
+    /// A look from the player at a rat beside it, each with an evasion
+    /// and, given a second figure, a `Seems` saying that much of it is not
+    /// known, under a percent model: the player's chance, the forecast, and
+    /// whether the view says it is seeming.
+    fn look_with_evasion(mine: (i32, Option<i32>), theirs: (i32, Option<i32>)) -> (Option<u32>, Duel, bool) {
+        let mut stage = Stage::new_with(InspectViewPlugin, |app| {
+            app.insert_resource(atglyph_bevy::HitRules(Box::new(atglyph_rules::Percent::new(5, 16, 30))));
+        });
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).unwrap();
+        let evasion = stats.expect("evasion");
+        stage.app.world_mut().resource_mut::<Registries>().stats = stats;
+        stage.app.world_mut().resource_mut::<CombatRules>().evasion = Some(evasion);
+        let rat = stage.actor("rat", 'r', 1, 0);
+        for (who, (its, unseen)) in [(stage.player, mine), (rat, theirs)] {
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(evasion, its);
+            stage.app.world_mut().entity_mut(who).insert(StatBlock(block));
+            if let Some(unseen) = unseen {
+                stage.app.world_mut().entity_mut(who).insert(Seems { evasion: unseen, ..Default::default() });
+            }
+        }
+        stage.tick();
+        stage.press(CursorKeys::default().look);
+        let view = stage.app.world().resource::<InspectView>();
+        (view.odds.as_ref().map(Odds::percent), view.duel.expect("a duel"), view.seeming)
+    }
+
+    /// The look's chance and forecast count each side's evasion as its
+    /// `Seems` leaves it, both ways: a rat of forty evasion, thirty of it
+    /// unseen, is looked at as a rat of ten, and a player of forty, thirty
+    /// of it unseen, is forecast struck as a player of ten.
+    #[test]
+    fn the_look_reckons_both_sides_odds_against_the_evasion_their_seems_leaves() {
+        let (odds, duel, said) = look_with_evasion((0, None), (40, Some(30)));
+        let (plain_odds, plain_duel, plain_said) = look_with_evasion((0, None), (10, None));
+        assert_eq!((odds, duel, said), (plain_odds, plain_duel, true), "my odds against them, as they seem");
+        assert_eq!((plain_odds, plain_said), (Some(90), false));
+        assert_ne!(look_with_evasion((0, None), (40, None)).0, odds, "their true evasion is another chance");
+        let (_, duel, said) = look_with_evasion((40, Some(30)), (0, None));
+        let (_, plain_duel, _) = look_with_evasion((10, None), (0, None));
+        assert_eq!((duel, said), (plain_duel, true), "their odds against me, as I seem");
+        assert_ne!(look_with_evasion((40, None), (0, None)).1, duel, "my true evasion is another fight");
+    }
+
+    /// The `Seems` is the look's alone: a blow struck at a rat whose whole
+    /// hundred evasion is unseen misses as the truth says, though the look
+    /// shows it certain, and one at a rat of none whose `Seems` says a
+    /// hundred more is there lands, though the look shows no chance.
+    #[test]
+    fn a_blow_struck_rolls_against_the_true_evasion_whatever_the_targets_seems() {
+        let struck = |its: i32, unseen: i32| {
+            let mut stage = Stage::new_with(InspectViewPlugin, |app| {
+                app.insert_resource(atglyph_bevy::HitRules(Box::new(atglyph_rules::Percent::new(5, 16, 30))));
+            });
+            let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).unwrap();
+            let evasion = stats.expect("evasion");
+            stage.app.world_mut().resource_mut::<Registries>().stats = stats;
+            stage.app.world_mut().resource_mut::<CombatRules>().evasion = Some(evasion);
+            let rat = stage.actor("rat", 'r', 1, 0);
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(evasion, its);
+            stage.app.world_mut().entity_mut(rat).insert((StatBlock(block), Seems { evasion: unseen, ..Default::default() }));
+            stage.tick();
+            stage.press(CursorKeys::default().look);
+            let shown = stage.app.world().resource::<InspectView>().odds.as_ref().map(Odds::percent);
+            let player = stage.player;
+            stage.app.world_mut().write_message(Intent::new(player, Attack(rat)));
+            stage.tick();
+            (shown, stage.app.world().get::<Health>(rat).expect("a rat").current < 10)
+        };
+        assert_eq!(struck(100, 100), (Some(100), false), "shown certain, and missed");
+        assert_eq!(struck(0, -100), (Some(0), true), "shown hopeless, and landed");
     }
 
     #[test]

@@ -68,7 +68,7 @@ use bevy::prelude::*;
 use crate::cursor::{CursorInput, CursorKeys, Steer};
 use crate::focus::{Focus, Sighting};
 use crate::modal::{ModalId, Modals};
-use crate::view::Row;
+use crate::view::{Row, Seems};
 
 /// The name the targeting cursor's modal is declared under.
 pub(crate) const TARGET_MODAL: &str = "target";
@@ -213,13 +213,14 @@ pub struct TargetView {
     pub span: Option<AimRange>,
     /// The chance of landing on whoever the aim would strike, and what
     /// shaped it, from the same call the resolver rolls by, at the accuracy
-    /// the user's [`Seems`](crate::view::Seems) takes off. `None` when
+    /// the user's [`Seems`] takes off and against the evasion the target's
+    /// takes off. `None` when
     /// nobody would be struck, the game's model does not roll, or the aim
     /// is an ability, which is never rolled.
     pub odds: Option<atglyph_rules::Odds>,
-    /// Whether `odds` is worked out at the accuracy the user seems to have
-    /// rather than the one it has, for a game that says why in its own
-    /// words.
+    /// Whether `odds` is worked out at the accuracy the user seems to have,
+    /// or against the evasion the target seems to have, rather than the
+    /// true one, for a game that says why in its own words.
     pub seeming: bool,
     /// What the game added about the aim, in
     /// [`ViewSet::Annotate`](crate::ViewSet), which the box prints under
@@ -689,8 +690,9 @@ pub struct TargetReach<'w, 's> {
     triggers: Query<'w, 's, &'static Triggers>,
     /// What is not yet known, whose reach the box leaves out.
     unknown: Query<'w, 's, (), With<Unknown>>,
-    /// The accuracy the user seems to have, where a game says.
-    seems: Query<'w, 's, &'static crate::view::Seems>,
+    /// What the user's and its target's numbers seem to be, where a game
+    /// says.
+    seems: Query<'w, 's, &'static Seems>,
     /// Whom the player sees, the only ones the box names or reads odds
     /// against.
     shown: AimSight<'w, 's>,
@@ -778,10 +780,10 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         view.legal = legal;
         // Point blank is struck as a blow, so its odds are the blow's, at
         // the accuracy the user seems to have.
-        let seems = reach.seems.get(user).copied().unwrap_or_default().aim_shift();
-        let (shift, levels) = if point_blank { (seems.blow, seems.blow_levels) } else { (seems.shot, seems.shot_levels) };
-        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, seems));
-        view.seeming = (shift != 0 || levels != 0) && view.odds.is_some();
+        let aim = target.map(|who| Seems::aim(&reach.seems, user, who)).unwrap_or_default();
+        let (shift, levels) = if point_blank { (aim.blow, aim.blow_levels) } else { (aim.shot, aim.shot_levels) };
+        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, aim));
+        view.seeming = (shift != 0 || levels != 0 || aim.evasion != 0) && view.odds.is_some();
         view.targets.extend(target.filter(|_| legal).and_then(|who| reach.row(user, from, who)));
         view.cells = flies.landing.into_iter().collect();
         view.beyond = beyond(flies.landing.unwrap_or(from), view.cursor);
@@ -816,13 +818,13 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // A launched throw is scaled by its launcher at the level it seems
         // to have, and one by hand by its own, which is known or not
         // shown at all.
-        let seems = reach.seems.get(user).copied().unwrap_or_default();
+        let aim = struck.map(|who| Seems::aim(&reach.seems, user, who)).unwrap_or_default();
         let (shift, scale, levels) = match throwable.launched {
-            Some(launcher) => (seems.aim_shift().shot, reach.loadout.attack_scale(user, launcher, seems.shot_level), seems.shot_level),
-            None => (-seems.accuracy, throwable.scale, 0),
+            Some(launcher) => (aim.shot, reach.loadout.attack_scale(user, launcher, aim.shot_levels), aim.shot_levels),
+            None => (-reach.seems.get(user).map_or(0, |mine| mine.accuracy), throwable.scale, 0),
         };
-        view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift, scale));
-        view.seeming = (shift != 0 || levels != 0) && view.odds.is_some();
+        view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift, scale, aim.evasion));
+        view.seeming = (shift != 0 || levels != 0 || aim.evasion != 0) && view.odds.is_some();
         // It lands on whoever it strikes, or wherever it comes to rest.
         let lands = match (thrown.struck, thrown.path.last()) {
             (Some(_), Some(end)) => *end,
@@ -1004,7 +1006,6 @@ mod tests {
     use super::harness::{abilities, arm};
     use super::*;
     use crate::harness::Stage;
-    use crate::view::Seems;
     use atglyph_bevy::EngineApp;
 
     fn staged() -> Stage {
@@ -1537,6 +1538,94 @@ mod tests {
         assert_eq!(aimed(None), (Some(100), false), "the true chance");
         assert_eq!(aimed(Some(Seems { accuracy: 10, ..Default::default() })), (Some(90), true), "ten less, as it seems");
         assert_eq!(aimed(Some(Seems::default())), (Some(100), false), "nothing taken off, nothing said");
+    }
+
+    /// The attacks the targeting box reckons a chance for.
+    #[derive(Clone, Copy, Debug)]
+    enum Aiming {
+        /// Fired point blank, struck as a blow.
+        Blow,
+        /// Fired with the user's own gun.
+        Shot,
+        /// A knife thrown by hand.
+        Hand,
+        /// A pellet loosed from a worn launcher.
+        Launched,
+    }
+
+    /// The box's chance, and whether it says it is seeming, for `how` at a
+    /// foe two or three cells off, or beside the user for a blow, whose
+    /// evasion is `evasion` and, given `unseen`, whose `Seems` says that
+    /// much of it is not known. Lit, and inside every reach's effective
+    /// range, so the chance is a hundred less the evasion the model is told.
+    fn against(how: Aiming, evasion: i32, unseen: Option<i32>) -> (Option<u32>, bool) {
+        let mut stage = Stage::new_with(TargetViewPlugin, |app| {
+            percent(app);
+            let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("evasion", 0)]).expect("one stat");
+            let stat = stats.expect("evasion");
+            app.world_mut().resource_mut::<Registries>().stats = stats;
+            app.world_mut().resource_mut::<atglyph_bevy::CombatRules>().evasion = Some(stat);
+        });
+        let (user, kind) = (stage.player, stage.kind);
+        let strike = (kind, atglyph_core::DiceRoll::flat(2));
+        let dx = match how {
+            Aiming::Blow => 1,
+            Aiming::Shot => 3,
+            Aiming::Hand | Aiming::Launched => 2,
+        };
+        let foe = stage.actor("droid", 'd', dx, 0);
+        let stat = stage.app.world().resource::<atglyph_bevy::CombatRules>().evasion.expect("named");
+        let mut block = atglyph_rules::Stats::new();
+        block.set_base(stat, evasion);
+        stage.app.world_mut().entity_mut(foe).insert(StatBlock(block));
+        if let Some(unseen) = unseen {
+            stage.app.world_mut().entity_mut(foe).insert(Seems { evasion: unseen, ..Default::default() });
+        }
+        match how {
+            Aiming::Blow | Aiming::Shot => {
+                stage.app.world_mut().entity_mut(user).insert(RangedAttack::new(kind, atglyph_core::DiceRoll::flat(2), 12).effective_to(3));
+                stage.tick();
+                stage.app.world_mut().write_message(AimFire { user });
+            }
+            Aiming::Hand => {
+                let knife = stage.app.world_mut().spawn((Item, Name::new("knife"), Throwable::new(Some(9), Some(strike)))).id();
+                stage.app.world_mut().get_mut::<Inventory>(user).expect("a bag").items.push(knife);
+                stage.tick();
+                stage.app.world_mut().write_message(AimThrow { user, item: knife });
+            }
+            Aiming::Launched => {
+                let ammo = atglyph_rules::TagId::from_raw(0);
+                let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
+                let launcher = atglyph_bevy::Launcher { ammo, effective: 2, range: 7, strike, penetration: 0, scales_with: None };
+                let launcher = stage.app.world_mut().spawn((Item, Name::new("launcher"), launcher, Wearable(shape.clone()))).id();
+                let pellet = stage.app.world_mut().spawn((Item, Name::new("pellet"), Tagged(vec![ammo]), Throwable::new(None, Some(strike)))).id();
+                let mut worn = atglyph_rules::Equipment::with_slot_count(1);
+                worn.equip(launcher, &shape).expect("an empty hand");
+                stage.app.world_mut().get_mut::<Inventory>(user).expect("a bag").items.extend([launcher, pellet]);
+                stage.app.world_mut().entity_mut(user).insert(Equipped(worn));
+                stage.tick();
+                stage.app.world_mut().write_message(AimThrow { user, item: pellet });
+            }
+        }
+        stage.tick();
+        let at = stage.at;
+        stage.app.world_mut().resource_mut::<TargetView>().cursor = at.offset(dx, 0);
+        stage.tick();
+        let view = stage.app.world().resource::<TargetView>();
+        (view.odds.as_ref().map(atglyph_rules::Odds::percent), view.seeming)
+    }
+
+    /// Every chance the box shows against a foe whose `Seems` says thirty
+    /// of its forty evasion is not known is the chance against one of ten
+    /// with none, and says it is seeming: a blow, a shot, a throw by hand
+    /// and a launched throw alike.
+    #[test]
+    fn the_box_reckons_every_attack_against_the_evasion_its_targets_seems_leaves() {
+        for how in [Aiming::Blow, Aiming::Shot, Aiming::Hand, Aiming::Launched] {
+            assert_eq!(against(how, 10, None), (Some(90), false), "{how:?}: ten, as it is");
+            assert_eq!(against(how, 40, Some(30)), (Some(90), true), "{how:?}: forty, thirty of it unseen, as ten");
+            assert_eq!(against(how, 40, None), (Some(60), false), "{how:?}: forty, all of it seen");
+        }
     }
 
     #[test]
