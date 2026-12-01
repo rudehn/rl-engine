@@ -404,6 +404,40 @@ mod tests {
         assert_eq!(cleanse(false, Party::Foe), -STATUS_WORTH);
     }
 
+    /// Each kind of outcome is scaled by its own weight and only when it is
+    /// worth doing: the four weights are told apart, so a swapped mapping
+    /// fails, and a boon on a foe or a bane on a friend, costs, keep the
+    /// inner value.
+    #[test]
+    fn a_weight_scales_its_own_kind_of_gain_and_no_cost() {
+        let (id, who) = (StatusId::from_raw(0), at(2, 10));
+        let weights = CastWeights { harm: 200, mend: 300, boon: 400, bane: 500 };
+        let weighted = Weighted::new(&StandardValuation, weights);
+        let both = |change, to| (weighted.worth(change, to, &who.recipient()).unwrap(), StandardValuation.worth(change, to, &who.recipient()).unwrap());
+        let (got, base) = both(Impact::Damage(500), Party::Foe);
+        assert_eq!((got, base), (400, 200), "harm: 200 percent, of no more than it has left");
+        let (got, base) = both(Impact::Heal(500), Party::Ally);
+        assert_eq!(got, base * 3, "mend");
+        let (got, base) = both(Impact::Status { id, boon: true }, Party::Ally);
+        assert_eq!(got, base * 4, "a boon on a friend is boon");
+        let (got, base) = both(Impact::Status { id, boon: false }, Party::Foe);
+        assert_eq!(got, base * 5, "a bane on a foe is bane");
+        let (got, base) = both(Impact::Cleanse { id, boon: false }, Party::Ally);
+        assert_eq!(got, base * 4, "a bane off a friend is boon");
+        let (got, base) = both(Impact::Cleanse { id, boon: true }, Party::Foe);
+        assert_eq!(got, base * 5, "a boon off a foe is bane");
+        for (change, to) in [
+            (Impact::Status { id, boon: true }, Party::Foe),
+            (Impact::Status { id, boon: false }, Party::Ally),
+            (Impact::Damage(500), Party::Ally),
+            (Impact::Heal(500), Party::Foe),
+            (Impact::Cleanse { id, boon: false }, Party::Foe),
+        ] {
+            let (got, base) = both(change, to);
+            assert!(base < 0 && got == base, "a cost is left as it is: {change:?} to {to:?}");
+        }
+    }
+
     #[test]
     fn nothing_is_worth_nothing_and_unknown_is_unweighed() {
         let who = at(10, 10);

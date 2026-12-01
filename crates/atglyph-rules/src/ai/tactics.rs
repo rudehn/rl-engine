@@ -1174,7 +1174,7 @@ fn foreseen_worth<A: Copy + PartialEq>(ability: crate::AbilityId, aim: Aim, cell
         for expected in &predicted.effects {
             let target = values.worth(expected.outcome.on_target, to, &who)?;
             let user = values.worth(expected.outcome.on_user, Party::Myself, &me)?;
-            total += i64::from(expected.chance) * i64::from(target + user) / 100;
+            total += i64::from(expected.chance) * (i64::from(target) + i64::from(user)) / 100;
         }
     }
     Some(total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
@@ -2991,6 +2991,19 @@ mod tests {
         assert_eq!(score(&foe, harsh), 5000, "harm to a foe, ten times");
         assert_eq!(score(&both, harsh), 5000 - 150, "the friend caught costs its full weight, half again its damage");
         assert!(score(&both, harsh) < score(&foe, harsh));
+    }
+
+    #[test]
+    fn an_extreme_weight_on_a_target_term_and_a_user_term_scores_without_overflow() {
+        let mut s = Snapshot::alone(ActorView { health: Some(Vitals { current: 1, max: 10_000 }), ..view(1, 0, 5, 10) });
+        s.enemies = vec![ActorView { health: Some(Vitals { current: 10_000, max: 10_000 }), ..view(2, 4, 5, 10) }];
+        let hurt = Prospect { on_target: Impact::Damage(1_000_000), on_user: Impact::Heal(1_000_000) };
+        s.predicted = vec![Prediction { ability: Id::from_raw(0), on: 2, effects: vec![Expected { chance: 100, outcome: hurt }] }];
+        s.me.cast_weights = CastWeights { harm: u32::MAX, mend: u32::MAX, ..CastWeights::default() };
+        let values = Weighted::new(&StandardValuation, s.me.cast_weights);
+        let cells = [Point::new(4, 5)];
+        let worth = foreseen_worth(Id::from_raw(0), Aim::Foe, &cells, &s, &values).unwrap();
+        assert_eq!(worth, i32::MAX, "two huge gains clamp high, never wrap to a cost");
     }
 
     #[test]

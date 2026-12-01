@@ -82,8 +82,8 @@ impl Default for CastSpeed {
 /// worth of a foreseen damage, mend, boon or bane by, a hundred each when
 /// it has none. Costs are never scaled.
 ///
-/// Read into the mind's view of its own actor by
-/// [`perceive_abilities`](crate::ability), and set from content through
+/// Read into the mind's view of its own actor, as
+/// [`ActorView::cast_weights`](atglyph_rules::ai::ActorView::cast_weights), and set from content through
 /// [`ActorParts::cast_weights`](crate::parts::ActorParts::cast_weights).
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Weighs(pub atglyph_rules::ai::CastWeights);
