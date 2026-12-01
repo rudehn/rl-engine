@@ -207,7 +207,9 @@ fn light_search(mut done: MessageReader<ActionDone>, light: Res<LightSearch>, pl
         return;
     }
     let (here, at) = (searcher.1.map_or(MapId::ZERO, |m| m.0), searcher.0.0);
-    if searching.map.place(here).is_none_or(|place| place.searched_from(at)) {
+    // Only where a search can be made, the map being read, so a cell is
+    // never noted searched from without a search made from it.
+    if here != searching.map.current() || searching.map.place(here).is_none_or(|place| place.searched_from(at)) {
         return;
     }
     searching.commands.queue(move |world: &mut World| {
@@ -438,6 +440,66 @@ mod tests {
         let mut plain = hall(SearchPlugin, &[]);
         plain.act(Wait);
         assert!(plain.heard().searched.is_empty() && !plain.searched_from(START), "a game that adds searching alone has no light search");
+    }
+
+    /// The light search at the end of a step looks from the cell stepped
+    /// onto, before the frame's sight has caught up: a secret hidden
+    /// behind a pillar from where the player stood, and in sight from
+    /// where it steps, is found at the end of that step.
+    #[test]
+    fn the_light_search_looks_from_the_cell_the_turn_ended_on() {
+        let (pillar, behind) = (START.offset(1, 0), START.offset(4, 0));
+        let mut rig = hall(SearchPlugin::light(1000), &[behind]);
+        let wall = rig.app.world().resource::<WorldMap>().tile(behind).unwrap();
+        assert!(rig.app.world_mut().resource_mut::<WorldMap>().set_tile(pillar, wall));
+        rig.app.update();
+        assert!(!rig.app.world().get::<Viewshed>(rig.player).unwrap().can_see(behind), "from where the player stands the pillar hides it");
+
+        rig.act(Step(Direction::North));
+        assert!(rig.found(behind), "at a certainty it is found from the cell stepped onto, round the pillar");
+        assert_eq!(rig.heard().searched, [Searched { by: rig.player, found: 1 }]);
+    }
+
+    /// A turn spent taking a stair ends on another place: the light search
+    /// is made there, from where the player arrived, and the cell it left
+    /// is not noted searched from.
+    #[test]
+    fn the_light_search_after_a_stair_searches_where_the_player_arrives() {
+        use crate::places::{Arrive, Destination, GoThrough, Transition};
+        const BELOW: MapId = MapId(2);
+        let (entry, beside) = (Point::new(2, 2), Point::new(3, 2));
+        let mut rig = hall(SearchPlugin::light(160), &[]);
+        let tiles = TileRegistry::standard();
+        let mut terrain = Terrain::filled(7, 5, tiles.expect("wall"));
+        for x in 1..6 {
+            for y in 1..4 {
+                terrain.set(Point::new(x, y), rig.floor);
+            }
+        }
+        terrain.set(beside, tiles.expect("wall"));
+        let below = PlaceBuild {
+            surface: Default::default(),
+            terrain,
+            entry,
+            exit: None,
+            landings: Vec::new(),
+            spots: Vec::new(),
+            locks: Vec::new(),
+            secrets: vec![atglyph_mapgen::SecretCell { at: beside, is: rig.floor, spot: 0, group: 0, joins: (0, 1) }],
+            ambient: atglyph_grid::Light::DARK,
+            peaceful: false,
+        };
+        rig.app.world_mut().resource_mut::<WorldMap>().install_place(BELOW, below);
+        rig.app.world_mut().spawn((Position(START), OnMap(PLACE), Transition { to: Destination::Place { map: BELOW, arrive: Arrive::Entry } }));
+        rig.app.update();
+
+        rig.act(GoThrough);
+        let map = rig.app.world().resource::<WorldMap>();
+        assert_eq!(map.current(), BELOW, "the player went down");
+        assert_eq!(map.tile(beside), Some(rig.floor), "and the search at the end of the turn found what is beside where it arrived");
+        assert!(map.place(BELOW).unwrap().searched_from(entry), "noting the arrival searched from");
+        assert!(!map.place(PLACE).unwrap().searched_from(START), "and not the cell it left, which was never searched from");
+        assert_eq!(rig.heard().searched, [Searched { by: rig.player, found: 1 }]);
     }
 
     #[test]
