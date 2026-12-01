@@ -541,6 +541,15 @@ impl CombatRules {
         self
     }
 
+    /// The quarter levels a stat of `value` counts toward an attack scale
+    /// against a need of `at`: [`over_quarters`](Self::over_quarters) a point
+    /// at or over it, less [`short_quarters`](Self::short_quarters) a point
+    /// short. Only this surplus or shortfall; the four a level are not in it.
+    /// Pure, so a screen can show a thing's worth before any wielder exists.
+    pub fn need_quarters(&self, value: i32, at: i32) -> i32 {
+        if value >= at { (value - at) * self.over_quarters } else { -(at - value) * self.short_quarters }
+    }
+
     /// The player's death does not end the run; the game says when it ends.
     pub fn death_is_not_the_end(mut self) -> Self {
         self.death_ends_run = false;
@@ -1571,7 +1580,7 @@ pub(crate) fn quarters_at(level: i32, need: Option<&Requires>, wielder: Wielder,
         return quarters;
     }
     let value = wielder.stats.map_or(0, |s| s.value(need.stat, &registries.stats));
-    quarters + if value >= need.at { (value - need.at) * rules.over_quarters } else { -(need.at - value) * rules.short_quarters }
+    quarters + rules.need_quarters(value, need.at)
 }
 
 /// The value of the attack stat `rules` names for `delivery` on an attacker
@@ -4767,6 +4776,16 @@ mod tests {
             let mut state: SystemState<Loadout> = SystemState::new(app.world_mut());
             let loadout = state.get(app.world()).expect("every input is optional");
             loadout.attack_scale(who, item, unknown)
+        }
+
+        #[test]
+        fn a_need_counts_a_point_over_at_the_over_rate_and_a_point_short_at_the_short_rate() {
+            let rules = CombatRules::new().requirements(1, 10);
+            assert_eq!(rules.need_quarters(17, 14), 3, "three over a need of 14");
+            assert_eq!(rules.need_quarters(14, 14), 0, "even with the need");
+            assert_eq!(rules.need_quarters(12, 14), -20, "two short of 14");
+            assert_eq!(CombatRules::new().need_quarters(20, 14), 0, "no rate counts nothing over");
+            assert_eq!(CombatRules::new().need_quarters(2, 14), 0, "no rate counts nothing short");
         }
 
         #[test]
