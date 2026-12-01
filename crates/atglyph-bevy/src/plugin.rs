@@ -275,6 +275,7 @@ impl Plugin for CorePlugin {
             .init_resource::<crate::minds::FlowFields>()
             .init_resource::<crate::minds::Thinking>()
             .init_resource::<CueWait>()
+            .init_resource::<crate::doors::Doorways>()
             .add_message::<crate::cue::Cued>()
             .add_message::<crate::cue::Flare>()
             .add_message::<ActionDone>()
@@ -381,6 +382,22 @@ impl Plugin for CorePlugin {
             .add_message::<crate::falling::Fell>()
             .add_message::<crate::falling::Plunged>()
             .add_systems(Turn, crate::falling::forget_leaning.in_set(TurnSet::React))
+            // Doors that shut by themselves: what is in each doorway taken
+            // again before anyone moves when it is missing, and the doors
+            // the last thing left shut after whatever this pass put down,
+            // after the surface has changed, so the map's edits come in one
+            // order, and before anyone's sight is read again in the pass.
+            .add_systems(Turn, crate::doors::remember_doorways.in_set(TurnSet::Schedule).after(places::tag_new_positions))
+            .add_systems(
+                Turn,
+                crate::doors::shut_doors
+                    .in_set(TurnSet::React)
+                    .after(crate::prefabs::PrefabSet::Fill)
+                    .after(crate::loot::LootSet::Scatter)
+                    .after(crate::loot::LootSet::Drop)
+                    .after(crate::tile_change::change_tiles)
+                    .before(ReactSet::Settle),
+            )
             .add_systems(Update, (earn_pace, run_turns).chain().in_set(EngineSet::Turns))
             .add_systems(Turn, (turn::start_pass, places::tag_new_positions, turn::admit_new_actors, turn::schedule).chain().in_set(TurnSet::Schedule))
             .add_systems(Turn, crate::bump::redirect_bumps.in_set(ResolveSet::Redirect))
@@ -546,6 +563,7 @@ pub fn clear_run(world: &mut World) {
     world.insert_resource(Occupancy::default());
     world.insert_resource(Acting::default());
     world.insert_resource(Knowledge::default());
+    world.insert_resource(crate::doors::Doorways::default());
     world.resource_mut::<CueWait>().reset();
     world.resource_mut::<crate::minds::FlowFields>().invalidate();
     world.remove_resource::<WorldMap>();

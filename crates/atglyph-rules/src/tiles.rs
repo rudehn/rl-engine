@@ -1,7 +1,8 @@
 //! What a tile is and how it looks, read from a file.
 //!
 //! A game keeps everything about a tile on one line of one file: whether
-//! it can be walked and seen through, what it opens into, how it burns,
+//! it can be walked and seen through, what it opens into and whether it
+//! shuts by itself, how it burns,
 //! what it becomes under a body or by chance,
 //! the light it sheds, and its glyph, or the glyphs each cell picks among,
 //! and colours, and how it looks while it warns. [`load`] reads the file
@@ -38,6 +39,8 @@ use crate::content::ContentError;
 /// `Molten`, `Ground` when left out; `rank`, `0..=255`, lower holding the surface
 /// against what is laid over it and, on a cell's own tile, showing through what lies on it, `100` when left out; `move_cost`, hundredths of a step, normal when
 /// left out; `opens_to` and `closes_to`, a door's other self by name;
+/// `shuts`, false when left out, an open door shutting by itself once the
+/// last thing standing or lying in it has left, only beside `closes_to`;
 /// `burn`, `(catch_pct:, turns:, leaves:)`, a tile with `surface: true`
 /// leaving out `leaves` to burn away to the bare ground; `trample`, by name
 /// the tile a body on it makes it, and `becomes`, `(chance:, to:)`, the tile
@@ -54,7 +57,7 @@ use crate::content::ContentError;
 /// Refuses the file, naming every problem at once, when it does not
 /// parse, writes half a look or a warning beside no look, defines no tile, defines one twice, names
 /// in `opens_to`, `closes_to`, `burn`, `trample` or `becomes` a tile it does not define, or breaks
-/// a rule of the two layers
+/// a rule of the two layers or writes `shuts` with no `closes_to`
 /// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).
 pub fn load(text: &str) -> Result<TileRegistry, ContentError> {
     let options = ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);

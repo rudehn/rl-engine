@@ -2286,13 +2286,15 @@ mod tests {
     }
 
     /// The player behind a ring of wall with one gate in it, a gate that can
-    /// be seen through, and a monster of `wits` outside it hunting.
-    fn behind_a_gate(wits: Wits) -> (App, Entity, Entity, Point, atglyph_grid::TileRegistry) {
+    /// be seen through and, opened, `shuts` by itself or not, and a monster
+    /// of `wits` outside it hunting.
+    fn behind_a_gate(wits: Wits, shuts: bool) -> (App, Entity, Entity, Point, atglyph_grid::TileRegistry) {
         let mut app = headless_app();
         app.add_plugins((crate::fov::FovPlugin, CombatPlugin, MindsPlugin));
         let mut tiles = atglyph_grid::TileRegistry::standard();
         tiles.register(atglyph_grid::TileProps::named("gate").passable(true).opens_to("gate_open")).unwrap();
-        tiles.register(atglyph_grid::TileProps::floor("gate_open").closes_to("gate")).unwrap();
+        let open = atglyph_grid::TileProps::floor("gate_open").closes_to("gate");
+        tiles.register(if shuts { open.shuts() } else { open }).unwrap();
         let start = crate::testing::ground_with(&mut app, tiles.clone());
         let sides = crate::testing::two_sides(&mut app);
         let player = app
@@ -2347,17 +2349,29 @@ mod tests {
 
     #[test]
     fn a_mind_that_works_doors_comes_through_a_gate_an_animal_cannot() {
-        let (app, player, monster, gate, tiles) = behind_a_gate(Wits::SAPIENT);
+        let (app, player, monster, gate, tiles) = behind_a_gate(Wits::SAPIENT, false);
         assert_eq!(app.world().resource::<WorldMap>().tile(gate), Some(tiles.expect("gate_open")), "it opened the gate");
         assert!(app.world().get::<Health>(player).unwrap().current < 30, "and came through to strike");
 
-        let (app, player, monster_outside, gate, tiles) = behind_a_gate(Wits::ANIMAL);
+        let (app, player, monster_outside, gate, tiles) = behind_a_gate(Wits::ANIMAL, false);
         assert_eq!(app.world().resource::<WorldMap>().tile(gate), Some(tiles.expect("gate")), "the gate held");
         assert_eq!(app.world().get::<Health>(player).unwrap().current, 30, "and nothing reached the player");
         let outside = app.world().get::<Position>(monster_outside).unwrap().0;
         let start = app.world().get::<Position>(player).unwrap().0;
         assert!(geometry::chebyshev(outside, start) > 3, "it waits outside the ring: {outside:?}");
         let _ = monster;
+    }
+
+    /// A gate that shuts by itself is opened, stood in on the next action
+    /// and left, and only then shuts, behind the mind that came through.
+    #[test]
+    fn a_mind_opens_a_door_that_shuts_steps_through_and_it_shuts_behind_it() {
+        let (app, player, monster, gate, tiles) = behind_a_gate(Wits::SAPIENT, true);
+        assert!(app.world().get::<Health>(player).unwrap().current < 30, "it came through to strike");
+        let inside = app.world().get::<Position>(monster).unwrap().0;
+        let start = app.world().get::<Position>(player).unwrap().0;
+        assert!(geometry::chebyshev(inside, start) < 3, "and stands inside the ring: {inside:?}");
+        assert_eq!(app.world().resource::<WorldMap>().tile(gate), Some(tiles.expect("gate")), "the gate shut behind it");
     }
 
     /// Every `Open` anyone wrote, by who.

@@ -156,8 +156,8 @@ pub struct WorldMap {
     surface_lights: BTreeSet<(MapId, Point)>,
     /// The cells of the current map's window holding each watched tile, in
     /// either layer, so a rule over every cell of a tile reads those and
-    /// not the whole map: what changes by chance, and whatever else asks
-    /// with [`watch`](Self::watch). Never saved, since the tiles say it
+    /// not the whole map: what changes by chance, a door that shuts, and
+    /// whatever else asks with [`watch`](Self::watch). Never saved, since the tiles say it
     /// all: built again on every arrival, window move and load, and kept by
     /// every edit between. Ordered sets, so the cells come in one order
     /// every run.
@@ -167,7 +167,7 @@ pub struct WorldMap {
 impl WorldMap {
     /// An empty map: no place built, and none current.
     pub fn new(tables: TileTables) -> Self {
-        let changing: Vec<TileId> = tables.becomes.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(i, _)| TileId(i as u16)).collect();
+        let changing: Vec<TileId> = (0..tables.becomes.len()).filter(|&i| tables.becomes[i].is_some() || tables.shuts[i]).map(|i| TileId(i as u16)).collect();
         let mut map = Self {
             generation: 0,
             arrival: 0,
@@ -187,8 +187,9 @@ impl WorldMap {
     }
 
     /// Indexes the current map's cells of `tile` from now on, as every
-    /// tile that [`becomes`](atglyph_grid::TileProps::becomes) another is
-    /// from the start, for a rule that visits every cell of it each turn.
+    /// tile that [`becomes`](atglyph_grid::TileProps::becomes) another or
+    /// [`shuts`](atglyph_grid::TileProps::shuts) is from the start, for a
+    /// rule that visits every cell of it each turn.
     pub(crate) fn watch(&mut self, tile: TileId) {
         if let std::collections::btree_map::Entry::Vacant(unwatched) = self.watched.entry(tile) {
             unwatched.insert(BTreeSet::new());

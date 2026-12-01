@@ -20,9 +20,23 @@
 //! A place may lock a door to a tag, or seal it, with a
 //! [`Lock`](crate::places::Lock): it opens only for an opener carrying the
 //! tag, and a seal for nobody until the game lifts it.
+//!
+//! A door whose open tile [`shuts`](atglyph_grid::TileProps::shuts) closes
+//! by itself once the last thing standing or lying in it has left, as
+//! Brogue's open door does, judged once a pass in
+//! [`TurnSet::React`](crate::plugin::TurnSet::React) on the current map
+//! only. It shuts when nothing is in it and something was at the end of
+//! the pass before, so a door opened and never entered stays open, and
+//! the [`Open`] and then the step through that every opener takes still
+//! goes through. It is closed as a [`Close`] closes one, so light and
+//! sight are cast again, but no [`DoorEvent`] is written: nobody closed
+//! it, so it names nobody, makes no noise and is not narrated. What stood
+//! in each doorway is not saved; after a load or an arrival it is taken
+//! again from who stands there before anyone moves.
 
 use atglyph_core::turn::BASE_ACTION_COST;
 use atglyph_core::{Direction, Point};
+use atglyph_grid::TileId;
 use atglyph_rules::{TagId, Wits};
 use bevy::prelude::*;
 
@@ -99,6 +113,94 @@ pub(crate) fn works_doors(intelligence: Option<&Intelligence>) -> bool {
 /// Anything with a position, for asking whether a doorway is clear.
 type Lying<'w, 's> = Query<'w, 's, (&'static Position, Option<&'static OnMap>)>;
 
+/// Whether anything at all stands or lies at `at` of the current map
+/// `here`: a body, living or not, a dropped sword or a lantern. A door
+/// does not close on any of them, by hand or by itself.
+fn in_the_doorway(at: Point, here: MapId, occupancy: &Occupancy, lying: &Lying) -> bool {
+    occupancy.is_occupied(at) || lying.iter().any(|(p, on)| p.0 == at && on.map_or(MapId::ZERO, |m| m.0) == here)
+}
+
+/// Closes the door at `at` into `shut`: the one way a door is closed, by
+/// hand or by itself. Setting the tile moves the map's opacity epoch, so
+/// light and every viewshed are cast again.
+fn close(map: &mut WorldMap, at: Point, shut: TileId) {
+    map.set_tile(at, shut);
+}
+
+/// The doorways of doors that shut, on the current map, that had something
+/// in them at the end of the last pass: a door shuts only once the last
+/// thing in it has left.
+///
+/// Not saved, since who stands where is saved already: whenever it is
+/// missing, after a load or an arrival, it is taken again from who stands
+/// in the doorways, at the start of the next pass before anyone moves.
+#[derive(Resource, Debug, Default)]
+pub(crate) struct Doorways {
+    /// The map and its arrival the memory was taken on; any other is a
+    /// memory missing.
+    of: Option<(MapId, u64)>,
+    /// The cells with something in them, in order.
+    occupied: Vec<Point>,
+}
+
+/// Each cell of the current map holding a door that shuts, in order, with
+/// what it shuts into and whether anything is in it. Nothing is read for a
+/// map with no door that shuts open on it, the cells being the map's index.
+fn doorways(map: &WorldMap, occupancy: &Occupancy, lying: &Lying) -> Vec<(Point, TileId, bool)> {
+    let (here, tables) = (map.current(), map.tables());
+    let mut cells = Vec::new();
+    for (id, &shuts) in tables.shuts.iter().enumerate() {
+        // The registry refuses a tile that shuts with nothing to close into.
+        let Some(shut) = tables.closes[id].filter(|_| shuts) else { continue };
+        cells.extend(map.cells_of(TileId(id as u16)).map(|at| (at, shut, in_the_doorway(at, here, occupancy, lying))));
+    }
+    cells.sort_unstable_by_key(|&(at, _, _)| at);
+    cells
+}
+
+/// Whether any tile shuts by itself, so a game with none reads nothing.
+fn any_shuts(map: &WorldMap) -> bool {
+    map.tables().shuts.contains(&true)
+}
+
+/// At the start of a pass, takes again what is in each doorway when the
+/// memory is missing, after a load or an arrival, so a door stepped out of
+/// first thing shuts as it would have.
+pub(crate) fn remember_doorways(map: Res<WorldMap>, occupancy: Res<Occupancy>, lying: Lying, mut memory: ResMut<Doorways>) {
+    let key = (map.current(), map.arrival());
+    if memory.of == Some(key) || !any_shuts(&map) {
+        return;
+    }
+    memory.of = Some(key);
+    memory.occupied = doorways(&map, &occupancy, &lying).into_iter().filter(|&(_, _, full)| full).map(|(at, _, _)| at).collect();
+}
+
+/// Shuts every door that shuts on the current map whose last thing left it
+/// this pass, decided over every doorway first and then made, and keeps
+/// what is in each doorway now for the next pass.
+///
+/// A cell is a doorway while its tile still shuts, so a door burned or
+/// changed into another tile is never shut again. On a pass that arrived
+/// on the map the memory is another map's, so nothing shuts and it is
+/// only taken.
+pub(crate) fn shut_doors(mut map: ResMut<WorldMap>, occupancy: Res<Occupancy>, lying: Lying, mut memory: ResMut<Doorways>) {
+    if !any_shuts(&map) {
+        return;
+    }
+    let key = (map.current(), map.arrival());
+    let cells = doorways(&map, &occupancy, &lying);
+    let held = memory.of == Some(key);
+    let left: Vec<(Point, TileId)> =
+        cells.iter().filter(|&&(at, _, full)| held && !full && memory.occupied.binary_search(&at).is_ok()).map(|&(at, shut, _)| (at, shut)).collect();
+    memory.of = Some(key);
+    memory.occupied = cells.into_iter().filter(|&(_, _, full)| full).map(|(at, _, _)| at).collect();
+    // Through the map's `ResMut` only when a door shuts, so a pass that
+    // shut nothing leaves the map unchanged to whatever watches for it.
+    for (at, shut) in left {
+        close(&mut map, at, shut);
+    }
+}
+
 /// Who may be opening a door, and what they carry.
 type Openers<'w, 's> = Query<'w, 's, (&'static Position, Option<&'static Intelligence>, Option<&'static Tagged>, Option<&'static Inventory>), With<MyTurn>>;
 
@@ -167,10 +269,9 @@ pub(crate) fn resolve_closes(
             continue;
         };
         let at = pos.0 + intent.action.0.offset();
-        let in_the_way = occupancy.is_occupied(at) || lying.iter().any(|(p, on)| p.0 == at && on.map(|m| m.0).unwrap_or(MapId::ZERO) == here);
         match map.closes(at) {
-            Some(shut) if works_doors(intelligence) && !in_the_way => {
-                map.set_tile(at, shut);
+            Some(shut) if works_doors(intelligence) && !in_the_doorway(at, here, &occupancy, &lying) => {
+                close(&mut map, at, shut);
                 doors.write(DoorEvent::Closed { actor, at });
                 resolution.done(actor, BASE_ACTION_COST);
             }
@@ -207,11 +308,18 @@ mod tests {
     impl Rig {
         /// A player on open ground with the door east of it set to `door`.
         fn new(door: &str) -> Self {
+            Self::with(door, |_| {})
+        }
+
+        /// [`new`](Self::new) over the standard tiles and those `register`
+        /// adds.
+        fn with(door: &str, register: impl FnOnce(&mut TileRegistry)) -> Self {
             let mut app = headless_app();
             app.add_plugins(crate::fov::FovPlugin);
             app.init_resource::<Heard>().add_systems(PostUpdate, hear);
-            let start = crate::testing::ground(&mut app);
-            let tiles = TileRegistry::standard();
+            let mut tiles = TileRegistry::standard();
+            register(&mut tiles);
+            let start = crate::testing::ground_with(&mut app, tiles.clone());
             let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), RevealsMap)).id();
             app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
             app.update();
@@ -247,6 +355,85 @@ mod tests {
         fn at(&self) -> Point {
             self.app.world().get::<Position>(self.player).unwrap().0
         }
+    }
+
+    /// A door that shuts by itself: "swing", shut and hiding what is past
+    /// it, and "swing_open", which shuts once nothing is in it.
+    fn swinging(tiles: &mut TileRegistry) {
+        let shut = atglyph_grid::TileProps::named("swing").passable(true).opaque(true).blocks_projectiles(true).opens_to("swing_open");
+        tiles.register(shut).unwrap();
+        tiles.register(atglyph_grid::TileProps::floor("swing_open").closes_to("swing").shuts()).unwrap();
+    }
+
+    #[test]
+    fn a_door_that_shuts_closes_once_nobody_stands_in_it() {
+        let mut rig = Rig::with("swing", swinging);
+        let door = rig.door();
+        rig.act(Open(Direction::East));
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "swing_open"), "opened and never entered, it stays open, so the opener can step through");
+
+        rig.act(Step(Direction::East));
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "swing_open"), "it stays open while somebody stands in it");
+
+        rig.act(Step(Direction::East));
+        assert!(rig.is(door, "swing"), "and shuts the turn the last of them leaves it");
+        let behind = rig.start.offset(-1, 0);
+        assert!(!rig.app.world().get::<Viewshed>(rig.player).unwrap().can_see(behind), "and sight is cast again, so what is past it is hidden");
+        assert_eq!(rig.app.world().resource::<Heard>().0, vec![DoorEvent::Opened { actor: rig.player, at: door }], "shutting by itself, it names nobody");
+    }
+
+    #[test]
+    fn a_door_that_shuts_stays_open_while_an_item_lies_in_it() {
+        let mut rig = Rig::with("swing_open", swinging);
+        let door = rig.door();
+        rig.act(Step(Direction::East));
+        let sword = rig.app.world_mut().spawn((crate::items::Item, Position(door))).id();
+        rig.act(Step(Direction::East));
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "swing_open"), "the player has left, but the sword still lies in it");
+
+        rig.app.world_mut().entity_mut(sword).despawn();
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "swing"), "taken up, the last thing in it is gone and it shuts");
+    }
+
+    #[test]
+    fn a_door_without_shuts_stays_open_as_before() {
+        let mut rig = Rig::with("door_open", swinging);
+        let door = rig.door();
+        rig.act(Step(Direction::East));
+        rig.act(Step(Direction::East));
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "door_open"), "a door that does not shut stays as it was left");
+
+        // A door that shuts, burned to an open doorway while someone stood
+        // in it, is a door no more.
+        rig.act(Step(Direction::West));
+        rig.set(door, "swing_open");
+        rig.act(crate::turn::Wait);
+        rig.set(door, "floor");
+        rig.act(Step(Direction::East));
+        rig.act(crate::turn::Wait);
+        assert!(rig.is(door, "floor"), "what it has become is never shut");
+    }
+
+    /// The memory of who stood in a doorway is not saved: a load builds it
+    /// again from who stands there before anyone moves, so stepping out of a
+    /// door the first thing after a load shuts it as it would have.
+    #[test]
+    fn a_door_that_shuts_shuts_behind_whoever_stood_in_it_when_the_game_was_loaded() {
+        let mut rig = Rig::with("swing_open", swinging);
+        let door = rig.door();
+        rig.act(Step(Direction::East));
+        assert_eq!(rig.at(), door);
+        let mut map = rig.app.world_mut().resource_mut::<WorldMap>();
+        let save = map.export();
+        map.import(save);
+
+        rig.act(Step(Direction::East));
+        assert!(rig.is(door, "swing"), "it shuts behind them all the same");
     }
 
     #[test]

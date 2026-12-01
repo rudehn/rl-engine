@@ -24,7 +24,9 @@
 //! A tile on the surface may change into another: under a body, its
 //! [`trample`](TileProps::trample), and by chance each whole turn, its
 //! [`becomes`](TileProps::becomes). The tile says what it becomes; when,
-//! and what stands there, is the Bevy layer's to judge.
+//! and what stands there, is the Bevy layer's to judge. A door may shut by
+//! itself, its [`shuts`](TileProps::shuts), which the Bevy layer's doors
+//! judge the same way.
 
 use std::collections::BTreeMap;
 
@@ -142,6 +144,10 @@ pub struct TileProps {
     /// The tile this becomes when it is closed, by name: an open door names
     /// its closed self.
     pub closes_to: Option<String>,
+    /// Whether it shuts by itself into its [`closes_to`](Self::closes_to)
+    /// once the last thing standing or lying in it has left, as Brogue's
+    /// open door does. Only on a tile that closes.
+    pub shuts: bool,
     /// How it burns, when it does. Nothing burns unless it says so.
     pub burn: Option<Burn>,
     /// The tile this becomes, by name, while a body is on it: tall grass
@@ -348,7 +354,7 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// The full option space: `tile` always; `walkable`, `opaque`,
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
 /// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it and, on a cell's own tile, showing through what lies on it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
-/// `trample`, a tile's name, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
+/// `trample`, a tile's name, `shuts`, false, and only beside `closes_to`, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
 /// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
 /// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`. `warning`,
@@ -382,6 +388,8 @@ struct TileLine {
     opens_to: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     closes_to: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shuts: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     burn: Option<Burn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -430,6 +438,7 @@ impl TryFrom<TileLine> for TileProps {
             move_cost: line.move_cost,
             opens_to: line.opens_to,
             closes_to: line.closes_to,
+            shuts: line.shuts,
             burn: line.burn,
             trample: line.trample,
             becomes: line.becomes,
@@ -460,6 +469,7 @@ impl From<TileProps> for TileLine {
             move_cost: t.move_cost,
             opens_to: t.opens_to,
             closes_to: t.closes_to,
+            shuts: t.shuts,
             burn: t.burn,
             trample: t.trample,
             becomes: t.becomes,
@@ -589,6 +599,7 @@ impl TileProps {
             move_cost: NORMAL_MOVE_COST,
             opens_to: None,
             closes_to: None,
+            shuts: false,
             burn: None,
             trample: None,
             becomes: None,
@@ -653,6 +664,13 @@ impl TileProps {
     /// Builder: closing this makes it the tile called `name`.
     pub fn closes_to(mut self, name: impl Into<String>) -> Self {
         self.closes_to = Some(name.into());
+        self
+    }
+
+    /// Builder: it shuts by itself once nothing stands or lies in it: see
+    /// [`shuts`](Self::shuts).
+    pub fn shuts(mut self) -> Self {
+        self.shuts = true;
         self
     }
 
@@ -871,7 +889,8 @@ impl TileRegistry {
     /// starting with its name: a cell's own tile that burns away to nothing,
     /// with nothing under it to leave; one that burns into a tile of the
     /// other layer, which could not be laid where it burnt; a tile on the
-    /// surface that opens or closes, which only a cell's own tile does; and
+    /// surface that opens or closes, which only a cell's own tile does; one
+    /// that shuts by itself with nothing to close into; and
     /// a change by trampling or by chance on or into a cell's own tile, into
     /// the tile itself, or with a chance of none or past [`CHANCE_IN`].
     pub fn layer_problems(&self) -> Vec<String> {
@@ -880,6 +899,9 @@ impl TileRegistry {
             self.change_problems(tile, &mut problems);
             if tile.surface && (tile.opens_to.is_some() || tile.closes_to.is_some()) {
                 problems.push(format!("{}: lies on the surface, where nothing opens or closes", tile.name));
+            }
+            if tile.shuts && tile.closes_to.is_none() {
+                problems.push(format!("{}: shuts by itself, which only a tile that closes can", tile.name));
             }
             if tile.footing.is_liquid() && (tile.is_passable() || tile.opaque || tile.blocks_projectiles || tile.surface) {
                 problems.push(format!("{}: a liquid is a cell's own tile that nobody walks, and sight and shots cross it", tile.name));
@@ -957,6 +979,7 @@ impl TileRegistry {
             move_cost: self.props.iter().map(|p| p.effective_move_cost()).collect(),
             opens: self.props.iter().map(|p| resolve(p, &p.opens_to, "opens to")).collect(),
             closes: self.props.iter().map(|p| resolve(p, &p.closes_to, "closes to")).collect(),
+            shuts: self.props.iter().map(|p| p.shuts).collect(),
             burns: self.props.iter().map(kindling).collect(),
             trample: self.props.iter().map(|p| resolve(p, &p.trample, "tramples to")).collect(),
             becomes: self.props.iter().map(|p| p.becomes.as_ref().map(|b| Becoming { chance: b.chance, to: named(p, &b.to, "becomes") })).collect(),
@@ -994,6 +1017,8 @@ pub struct TileTables {
     pub opens: Vec<Option<TileId>>,
     /// What each tile becomes when closed, if it closes.
     pub closes: Vec<Option<TileId>>,
+    /// Shuts by itself into what it closes to, once nothing is in it.
+    pub shuts: Vec<bool>,
     /// How each tile burns, if it does.
     pub burns: Vec<Option<Kindling>>,
     /// What each tile becomes under a body, if it is trampled.
@@ -1041,6 +1066,29 @@ mod tests {
         r.register(thread).unwrap();
         r.register(TileProps::floor("plain")).unwrap();
         assert_eq!(r.tables().rank, vec![19, DEFAULT_RANK]);
+    }
+
+    #[test]
+    fn shuts_on_a_tile_that_closes_to_nothing_is_refused_by_name() {
+        let mut r = TileRegistry::standard();
+        r.register(TileProps::floor("arch").shuts()).unwrap();
+        r.register(TileProps::floor("swing_open").closes_to("door_closed").shuts()).unwrap();
+        assert_eq!(r.layer_problems(), ["arch: shuts by itself, which only a tile that closes can"]);
+    }
+
+    #[test]
+    fn a_tiles_line_writes_shuts_only_when_it_shuts_and_reads_it_back() {
+        let swing = TileProps::floor("swing_open").closes_to("door_closed").shuts();
+        let written = ron::to_string(&swing).unwrap();
+        assert!(written.contains("shuts:true"), "{written}");
+        assert_eq!(ron::from_str::<TileProps>(&written).unwrap(), swing);
+        let open = ron::to_string(&TileProps::floor("door_open").closes_to("door_closed")).unwrap();
+        assert!(!open.contains("shuts"), "a door that stays open says nothing new: {open}");
+        let mut r = TileRegistry::standard();
+        let swing = r.register(swing).unwrap();
+        let tables = r.tables();
+        assert!(tables.shuts[swing.index()]);
+        assert!(!tables.shuts[r.expect("door_open").index()]);
     }
 
     #[test]
