@@ -108,7 +108,7 @@ impl Plugin for Warren {
         app.add_systems(Turn, (populate, eat, leave).in_set(TurnSet::React));
         app.add_systems(Update, narrate.in_set(PresentSet::Narrate));
         // ANCHOR: gate
-        app.add_systems(Update, (player_input, tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
+        app.add_systems(Update, (player_input.in_set(AimAsk), tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
         // ANCHOR_END: gate
         // The vitals view is data the panel in `main` draws; the game writes
         // a line onto it, so the game adds it.

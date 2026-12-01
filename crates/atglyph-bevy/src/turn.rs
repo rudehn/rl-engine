@@ -838,13 +838,17 @@ impl TurnRules {
     /// 120 to 60 and one of 200 to 100, where `Add(-50)` would leave 70 and
     /// 150.
     ///
+    /// Called again, it sets the two bounds anew and keeps any
+    /// [`casting`](Self::casting) bounds already given.
+    ///
     /// Panics on bounds that hold nothing or reach nought, since a pace of
     /// nought deals no turn.
     pub fn split_paces(mut self, moving: RangeInclusive<u32>, attacking: RangeInclusive<u32>) -> Self {
         for (what, bounds) in [("moving", &moving), ("attacking", &attacking)] {
             assert!(!bounds.is_empty() && *bounds.start() >= 1, "the {what} pace's bounds {bounds:?} must hold a speed of one or more");
         }
-        self.paces = Some(PaceBounds { moving, attacking, casting: None });
+        let casting = self.paces.take().and_then(|paces| paces.casting);
+        self.paces = Some(PaceBounds { moving, attacking, casting });
         self
     }
 

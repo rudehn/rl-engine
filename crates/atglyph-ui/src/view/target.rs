@@ -91,8 +91,10 @@ pub struct AimAt {
 /// Where a system that writes [`AimAt`] runs, so the foresight the cursor
 /// opens by is made after the request and before the cursor reads it. The
 /// engine's own panels and hotbar are in it; a game's own writer of
-/// [`AimAt`] puts itself in it too, or the cursor opens by the hurt-only
-/// rule for what it asked.
+/// [`AimAt`] puts itself in it too. One outside it may have its request
+/// read before the foresight is made for it, and then the cursor opens by
+/// the hurt-only rule, or, asked again while the cursor is already up on
+/// the same ability, by what was foreseen when it opened.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct AimAsk;
 
@@ -104,12 +106,13 @@ pub struct AimAsk;
 /// the mind's tactic aims an ability at allies by, so the cursor opens on
 /// an ally a boon would help and not only on one that is hurt.
 ///
-/// Kept for as long as the cursor it was made for is open, and dropped with
-/// the next request once none is, so the cursor's opening may be asked
-/// again while the cursor is up and answers as it did. It holds nothing for
-/// an ability never asked through [`AimAt`], which reads as nothing foreseen.
+/// Kept for as long as the cursor it was made for is open, so the cursor's
+/// opening may be asked again while the cursor is up and answers as it did,
+/// and dropped when the cursor closes, however it closes. It holds nothing
+/// for an ability never asked through [`AimAt`], which reads as nothing
+/// foreseen.
 #[derive(Resource, Debug, Default)]
-pub struct Foreseen(Vec<(Entity, AbilityId, Entity, Option<bool>)>);
+pub(crate) struct Foreseen(Vec<(Entity, AbilityId, Entity, Option<bool>)>);
 
 impl Foreseen {
     /// What `ability` used by `user` is foreseen to do `on`, if anything.
@@ -789,13 +792,20 @@ impl TargetReach<'_, '_> {
 /// act on, so the cells lit on the map, the names in the box and whether it
 /// reads as refused are what will happen when the player confirms. A
 /// preview computed any other way is a preview that drifts.
-pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, reach: TargetReach) {
+pub(crate) fn collect_target(mut view: ResMut<TargetView>, mut foreseen: ResMut<Foreseen>, modals: Res<Modals>, reach: TargetReach) {
     // The screen is the one truth about whether the cursor is up. Closed
     // by anything but its own key, a game's action that closes every
     // screen or the close key answered by the stack, the aim is forgotten
     // here, so an overlay never stays on the map after the cursor is gone.
-    if view.aiming() && !modals.is_open(target_modal(&modals)) {
-        forget(&mut view);
+    if !modals.is_open(target_modal(&modals)) {
+        if view.aiming() {
+            forget(&mut view);
+        }
+        // What was foreseen for the cursor goes with it, so a request
+        // the foresight never saw is not opened by an older one's.
+        if !foreseen.0.is_empty() {
+            foreseen.0.clear();
+        }
     }
     view.cells.clear();
     view.path.clear();
@@ -1148,7 +1158,9 @@ mod tests {
 
         aim_at(&mut stage, bless);
         assert_eq!(stage.app.world().resource::<TargetView>().cursor, at.offset(3, 0), "the ally lacks the boon, whole as it is");
+        assert!(!stage.app.world().resource::<Foreseen>().0.is_empty(), "foreseen while the cursor is up");
         stage.press(KeyCode::Escape);
+        assert!(stage.app.world().resource::<Foreseen>().0.is_empty(), "and dropped when it closes");
 
         give(&mut stage, friend);
         aim_at(&mut stage, bless);

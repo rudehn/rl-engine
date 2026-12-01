@@ -113,7 +113,7 @@ The other half is one run condition, which is the whole of what a game has to re
 
 <!-- include: ../../../../examples/tutorial/src/bin/step09_panels.rs:gate -->
 ```rust,no_run
-        app.add_systems(Update, (player_input, tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
+        app.add_systems(Update, (player_input.in_set(AimAsk), tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
 ```
 
 ## The line

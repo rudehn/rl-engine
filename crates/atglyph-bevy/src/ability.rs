@@ -1534,10 +1534,10 @@ mod tests {
         assert_eq!(app.world().resource::<Turns>().now(), 100, "and it cost one step");
     }
 
-    /// A bolt cast by an actor of `cast_speed`, under `rules`, with the
-    /// haste stat held at a `MulPct(200)` when `hasted`: the time the use
-    /// took on the turn clock.
-    fn cast_time(rules: Option<crate::turn::TurnRules>, cast_speed: u32, hasted: bool) -> u32 {
+    /// A bolt cast by an actor of `cast_speed`, or with no `CastSpeed` at
+    /// all when `None`, under `rules`, with the haste stat held at a
+    /// `MulPct(200)` when `hasted`: the time the use took on the turn clock.
+    fn cast_time(rules: Option<crate::turn::TurnRules>, cast_speed: Option<u32>, hasted: bool) -> u32 {
         use crate::status::ApplyStatus;
         use atglyph_rules::Op;
         let (mut app, start) = app();
@@ -1552,7 +1552,9 @@ mod tests {
         }
         let bolt = ability(&app, "bolt");
         let me = caster(&mut app, start, 20, &[bolt]);
-        app.world_mut().entity_mut(me).insert(crate::components::CastSpeed(cast_speed));
+        if let Some(speed) = cast_speed {
+            app.world_mut().entity_mut(me).insert(crate::components::CastSpeed(speed));
+        }
         let _them = foe(&mut app, start.offset(3, 0));
         settle(&mut app);
         if hasted {
@@ -1572,7 +1574,7 @@ mod tests {
     #[test]
     fn a_cast_takes_its_time_at_the_casters_cast_speed() {
         let rules = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400);
-        assert_eq!(cast_time(Some(rules), 33, false), atglyph_core::turn::scaled_cost(100, 33));
+        assert_eq!(cast_time(Some(rules), Some(33), false), atglyph_core::turn::scaled_cost(100, 33));
     }
 
     /// Haste, the speed stat, quickens a cast as it does every pace: a
@@ -1580,8 +1582,8 @@ mod tests {
     #[test]
     fn a_hasted_caster_casts_faster() {
         let rules = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400);
-        let slow = cast_time(Some(rules.clone()), 33, false);
-        let fast = cast_time(Some(rules), 33, true);
+        let slow = cast_time(Some(rules.clone()), Some(33), false);
+        let fast = cast_time(Some(rules), Some(33), true);
         assert_eq!(fast, atglyph_core::turn::scaled_cost(100, 66));
         assert!(fast.abs_diff(slow / 2) <= 1, "{fast} is half of {slow}, give or take a rounded step");
     }
@@ -1591,8 +1593,28 @@ mod tests {
     #[test]
     fn without_casting_a_cast_is_timed_as_any_other_action() {
         let split = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400);
-        assert_eq!(cast_time(Some(split), 33, false), 100);
-        assert_eq!(cast_time(None, 33, false), 100);
+        assert_eq!(cast_time(Some(split), Some(33), false), 100);
+        assert_eq!(cast_time(None, Some(33), false), 100);
+    }
+
+    /// An actor with no `CastSpeed` casts at the ordinary hundred, and that
+    /// hundred is held to the casting bounds like any cast speed: under
+    /// bounds of 150 and up it casts at 150.
+    #[test]
+    fn a_caster_with_no_cast_speed_casts_at_a_hundred_held_to_the_casting_bounds() {
+        let ordinary = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400);
+        assert_eq!(cast_time(Some(ordinary), None, false), 100);
+        let quick = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(150..=400);
+        assert_eq!(cast_time(Some(quick), None, false), atglyph_core::turn::scaled_cost(100, 150));
+    }
+
+    /// Splitting the paces again after `casting` keeps the casting bounds,
+    /// so the order a game builds its rules in does not drop them.
+    #[test]
+    fn splitting_the_paces_after_casting_keeps_the_casting_bounds() {
+        let rules = crate::turn::TurnRules::new().split_paces(20..=300, 25..=400).casting(25..=400).split_paces(20..=300, 25..=400);
+        assert_eq!(rules.paces.as_ref().and_then(|p| p.casting.clone()), Some(25..=400));
+        assert_eq!(cast_time(Some(rules), Some(33), false), atglyph_core::turn::scaled_cost(100, 33));
     }
 
     /// A blast aimed at the ground hits whoever is standing in it; a bolt

@@ -113,7 +113,7 @@ impl Plugin for Warren {
         // a crust heals before the next rat bites.
         app.add_systems(Turn, (populate, eat).in_set(TurnSet::React));
         app.add_systems(Update, narrate.in_set(PresentSet::Narrate));
-        app.add_systems(Update, (player_input, tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
+        app.add_systems(Update, (player_input.in_set(AimAsk), tend_lantern).in_set(EngineSet::Input).run_if(no_modal));
         // The vitals view is data the panel in `main` draws; the game writes
         // a line onto it, so the game adds it.
         app.add_plugins(VitalsViewPlugin).add_systems(Update, (note_explored, note_bag).in_set(ViewSet::Annotate));
@@ -177,6 +177,7 @@ struct Carried<'w, 's> {
 ```
 
 `a` writes `AimAt`, which opens the same cursor a throw does.
+The system that writes it runs in `AimAsk`, so the cursor has foreseen what the knack would do before it opens.
 Enter uses the screech; Escape puts it away and costs nothing.
 With no rat in sight, the box says "no target".
 
