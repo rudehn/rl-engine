@@ -20,6 +20,7 @@ use crate::context::BaseContext;
 use crate::lakes::take_out_of_areas;
 use crate::prefab::Stamped;
 use crate::secrets::SecretCell;
+use crate::solid::TileReading;
 
 /// Faces rock with wall: rock beside open ground becomes wall, and wall
 /// with no open ground beside it goes back to rock, as Brogue finishes its
@@ -56,8 +57,7 @@ impl Pass for ExposeWalls {
         self.phase
     }
     fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
-        let passable = ctx.tiles().tables().passable;
-        let opaque = ctx.tiles().tables().opaque;
+        let tables = ctx.tiles().tables();
         let steps = if self.diagonals { Steps::Eight } else { Steps::Four };
         let terrain = ctx.terrain();
         let mut changes = Vec::new();
@@ -65,10 +65,7 @@ impl Pass for ExposeWalls {
             if tile != self.rock && tile != self.wall {
                 continue;
             }
-            let exposed = terrain.grid().neighbours(p, steps).any(|n| {
-                let i = terrain.get_idx(terrain.grid().point_idx(n)).index();
-                !(opaque[i] && !passable[i])
-            });
+            let exposed = terrain.grid().neighbours(p, steps).any(|n| !tables.solid(terrain.get_idx(terrain.grid().point_idx(n))));
             let to = if exposed { self.wall } else { self.rock };
             if to != tile {
                 changes.push((p, to));
@@ -134,9 +131,10 @@ impl Pass for OpenDiagonals {
 /// Merges liquids a thin wall parts, as Brogue cleans up its lakes'
 /// boundaries.
 ///
-/// A cell that is solid (not passable) or of another of the
-/// [`liquids`](Self::liquids), standing between two cells of one of them
-/// across, or else down, becomes that liquid. So a wall one cell thick
+/// A cell that is not passable, whatever it is, so rock, wall, or a
+/// liquid nobody walks whether in the list or not, or that is another of
+/// the [`liquids`](Self::liquids), standing between two cells of one of
+/// them across, or else down, becomes that liquid. So a wall one cell thick
 /// inside a body dissolves, and two bodies of one kind that touch through
 /// one become one. A sweep covers the map less its outer ring, changing
 /// cells as it goes, and sweeps alternate forward and backward, up to
@@ -272,8 +270,7 @@ impl Pass for FinishDoors {
     }
     fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
         let tables = ctx.tiles().tables();
-        let solid = |t: TileId| tables.opaque[t.index()] && !tables.passable[t.index()];
-        let blocks = |t: Option<TileId>| t.is_none_or(|t| solid(t) || tables.footing[t.index()].is_liquid());
+        let blocks = |t: Option<TileId>| t.is_none_or(|t| tables.solid(t) || tables.footing[t.index()].is_liquid());
         let openings: Vec<Opening> = ctx.outputs().iter::<Opening>().cloned().collect();
         let stamps: Vec<GridRect> = ctx.outputs().iter::<Stamped>().map(|s| s.bounds).collect();
         let mut group = ctx.outputs().iter::<SecretCell>().map(|s| s.group + 1).max().unwrap_or(0);
@@ -285,7 +282,7 @@ impl Pass for FinishDoors {
                     continue;
                 }
                 let at = |dx: i32, dy: i32| ctx.terrain().get(Point::new(x + dx, y + dy));
-                let open = |t: Option<TileId>| t.is_some_and(|t| !solid(t));
+                let open = |t: Option<TileId>| t.is_some_and(|t| !tables.solid(t));
                 let (left, right, up, down) = (at(-1, 0), at(1, 0), at(0, -1), at(0, 1));
                 let orphan = (open(left) || open(right)) && (open(up) || open(down));
                 let blocked = [left, right, up, down].into_iter().filter(|t| blocks(*t)).count();

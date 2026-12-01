@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 
 use atglyph_core::{Direction, Grid, Grid2D, Point, Steps};
 use atglyph_grid::region::{Regions, flood, label_regions};
-use atglyph_grid::{BitGrid, TileId};
+use atglyph_grid::{BitGrid, TileId, TileTables};
 use rand::Rng;
 use rand::seq::SliceRandom;
 
@@ -31,6 +31,7 @@ use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::{Room, lock_cells};
 use crate::prefab::Stamped;
+use crate::solid::TileReading;
 use crate::walk::{UNREACHED, moves_under, steps_between, walks_under};
 
 /// How many blobs a lake draws before it is given up as having nowhere
@@ -706,13 +707,12 @@ impl Bridges {
     /// Every straight run from a bank over the liquid to a bank, from
     /// [`shortest`](Self::shortest) to [`longest`](Self::longest) cells of
     /// it, found from its west or north end only, so each is found once.
-    /// `solid` is, by tile, what blocks both sight and a body.
-    fn crossings(&self, ctx: &BaseContext, open: &BitGrid, barred: &BitGrid, solid: &[bool]) -> Vec<Crossing> {
+    fn crossings(&self, ctx: &BaseContext, open: &BitGrid, barred: &BitGrid, tables: &TileTables) -> Vec<Crossing> {
         let terrain = ctx.terrain();
         let liquid = |p: Point| terrain.get(p) == Some(self.across);
         let flank = |p: Point| match self.flanks {
             BridgeFlanks::Liquid => liquid(p),
-            BridgeFlanks::LiquidOrSolid => liquid(p) || terrain.get(p).is_some_and(|t| solid[t.index()]),
+            BridgeFlanks::LiquidOrSolid => liquid(p) || terrain.get(p).is_some_and(|t| tables.solid(t)),
         };
         let bank = |p: Point| open.contains(p) && !barred.contains(p);
         let mut found = Vec::new();
@@ -749,10 +749,10 @@ impl Bridges {
 
     /// Bridges by [`BridgeWorth::Detour`]: what is apart first, then the
     /// longest walk round of at least [`detour`](Self::detour).
-    fn by_detour(&self, ctx: &mut BaseContext, barred: &BitGrid, solid: &[bool]) {
+    fn by_detour(&self, ctx: &mut BaseContext, barred: &BitGrid, tables: &TileTables) {
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         let mut open = ways(ctx, &passable_cells(ctx));
-        let mut crossings = self.crossings(ctx, &open, barred, solid);
+        let mut crossings = self.crossings(ctx, &open, barred, tables);
         // Drawn into an order first, so among crossings equally long the
         // stream picks and not the corner of the map they lie nearest.
         crossings.shuffle(ctx.rng());
@@ -804,8 +804,7 @@ impl Bridges {
     /// Bridges by [`BridgeWorth::Ratio`], a round at a time until a round
     /// lays nothing. Each round lays at most one bridge, over liquid no
     /// later round crosses, so there are never more rounds than cells.
-    /// `past` is, by tile, what a diagonal move slips past the corner of.
-    fn by_ratio(&self, ctx: &mut BaseContext, barred: &BitGrid, solid: &[bool], past: &[bool], (across, down): ((u32, u32), (u32, u32))) {
+    fn by_ratio(&self, ctx: &mut BaseContext, barred: &BitGrid, tables: &TileTables, (across, down): ((u32, u32), (u32, u32))) {
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         for _ in 0..ctx.terrain().len() {
             let ratios = (ctx.rng().random_range(across.0..=across.1), ctx.rng().random_range(down.0..=down.1));
@@ -821,7 +820,7 @@ impl Bridges {
                 row_at[*y as usize] = k;
             }
             let open = ways(ctx, &passable_cells(ctx));
-            let mut crossings = self.crossings(ctx, &open, barred, solid);
+            let mut crossings = self.crossings(ctx, &open, barred, tables);
             crossings.retain(|c| c.flanked);
             crossings.sort_by_key(|c| (column_at[c.from.x as usize], row_at[c.from.y as usize], c.facing != Direction::East));
             let worth = |c: &Crossing| {
@@ -830,7 +829,7 @@ impl Bridges {
                 // 100 * walk / length, rounded down, is past the ratio
                 // exactly when the walk is at least this many moves.
                 let fewest = ((ratio + 1) * length).div_ceil(100);
-                let corner = |p: Point| ctx.terrain().get(p).is_some_and(|t| past[t.index()]);
+                let corner = |p: Point| ctx.terrain().get(p).is_some_and(|t| tables.lets_diagonal_past(t));
                 fewest <= NO_WALK && !moves_under(w, h, |p| open.contains(p), corner, c.from, c.to(), fewest as u32)
             };
             let Some(c) = crossings.into_iter().find(worth) else { break };
@@ -854,12 +853,9 @@ impl Pass for Bridges {
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         let barred = landings_barred(ctx);
         let tables = ctx.tiles().tables();
-        let solid: Vec<bool> = tables.opaque.iter().zip(&tables.passable).map(|(o, p)| *o && !*p).collect();
-        // The movers' corner rule, `WorldMap::lets_diagonal_past`.
-        let past: Vec<bool> = tables.walkable.iter().zip(&tables.footing).map(|(w, f)| *w || f.is_liquid()).collect();
         match self.worth {
-            BridgeWorth::Detour => self.by_detour(ctx, &barred, &solid),
-            BridgeWorth::Ratio { across, down } => self.by_ratio(ctx, &barred, &solid, &past, (across, down)),
+            BridgeWorth::Detour => self.by_detour(ctx, &barred, &tables),
+            BridgeWorth::Ratio { across, down } => self.by_ratio(ctx, &barred, &tables, (across, down)),
         }
 
         // Every lock open, the place must be one: whatever a lake parted
@@ -1642,7 +1638,7 @@ mod tests {
                 let span = b.cells.len() as u32 + 1;
                 let fewest = ((lo + 1) * span).div_ceil(100);
                 let open = |p: Point| terrain.get(p).is_some_and(|t| tables.passable[t.index()]);
-                let past = |p: Point| terrain.get(p).is_some_and(|t| tables.walkable[t.index()] || tables.footing[t.index()].is_liquid());
+                let past = |p: Point| terrain.get(p).is_some_and(|t| tables.lets_diagonal_past(t));
                 assert!(
                     !moves_under(SIZES[0].0, SIZES[0].1, open, past, from, to, fewest),
                     "seed {s}: a bridge spanning {span} where the walk round was under {fewest}"

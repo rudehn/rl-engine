@@ -1199,7 +1199,10 @@ impl<'a> Laying<'a> {
     }
 }
 
-fn solid(terrain: &Terrain, walkable: &[bool], p: Point) -> bool {
+/// Whether growth reads `p` as uncarved, what a piece may be laid over:
+/// on the map and not walkable now. Wider than the crate's solid, opaque
+/// and not passable, so a shut door or a liquid nobody walks counts too.
+fn uncarved(terrain: &Terrain, walkable: &[bool], p: Point) -> bool {
     terrain.get(p).is_some_and(|t| !walkable[t.index()])
 }
 
@@ -1207,7 +1210,7 @@ fn solid(terrain: &Terrain, walkable: &[bool], p: Point) -> bool {
 /// one another piece has since grown over or against does not.
 fn leads_on(terrain: &Terrain, walkable: &[bool], ground: &Ground, site: Point, facing: Direction) -> bool {
     let beyond = site + facing.offset();
-    solid(terrain, walkable, site) && ground.holds(beyond) && solid(terrain, walkable, beyond)
+    uncarved(terrain, walkable, site) && ground.holds(beyond) && uncarved(terrain, walkable, beyond)
 }
 
 /// Where growth may stand: the map inside its border, less every cell a
@@ -1234,14 +1237,14 @@ fn painted(prefab: &Prefab) -> impl Iterator<Item = Point> + '_ {
 /// the ring, and every cell of it there must be solid ground as well, so
 /// it never paints over what stands.
 fn fits(terrain: &Terrain, walkable: &[bool], ground: &Ground, piece: &Piece, by: Point) -> bool {
-    let clear = |p: Point| (-1..=1).all(|dy| (-1..=1).all(|dx| solid(terrain, walkable, p.offset(dx, dy))));
+    let clear = |p: Point| (-1..=1).all(|dy| (-1..=1).all(|dx| uncarved(terrain, walkable, p.offset(dx, dy))));
     if !piece.cells.iter().all(|c| ground.holds(*c + by) && clear(*c + by)) {
         return false;
     }
     let Some(drawn) = &piece.drawn else { return true };
     let body = |q: Point| piece.cells.binary_search_by_key(&(q.y, q.x), |c| (c.y, c.x)).is_ok();
     let ringed = |q: Point| (-1..=1).any(|dy| (-1..=1).any(|dx| body(q.offset(dx, dy))));
-    painted(drawn).filter(|q| !ringed(*q)).all(|q| ground.holds(q + by) && solid(terrain, walkable, q + by))
+    painted(drawn).filter(|q| !ringed(*q)).all(|q| ground.holds(q + by) && uncarved(terrain, walkable, q + by))
 }
 
 /// One of `rows` by weight; `None` when nothing carries weight.
@@ -1564,7 +1567,7 @@ impl Accrete {
                     continue;
                 }
                 let q = next[k];
-                let across = solid(ctx.terrain(), &grown.walkable, q)
+                let across = uncarved(ctx.terrain(), &grown.walkable, q)
                     && entry(q)
                     && grown.owner.get(q - facing.offset()).copied() == Some(from as u32 + 1)
                     && grown.owner.get(q + facing.offset()).copied() == Some(to as u32 + 1);

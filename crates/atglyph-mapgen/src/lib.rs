@@ -144,6 +144,7 @@ pub mod pool;
 pub mod prefab;
 pub mod ruins;
 pub mod secrets;
+mod solid;
 pub mod survey;
 pub mod testing;
 mod walk;

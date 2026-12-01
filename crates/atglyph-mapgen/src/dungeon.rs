@@ -27,6 +27,7 @@ use crate::lakes::Bridge;
 pub use crate::passes::StartPoint;
 use crate::prefab::Stamped;
 use crate::secrets::SecretCell;
+use crate::solid::TileReading;
 
 /// A room a pass carved, emitted once per room in placement order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -950,9 +951,9 @@ struct StairGround<'a> {
 }
 
 impl StairGround<'_> {
-    /// Opaque and not passable, or laid, or beyond the map.
+    /// Solid, or laid, or beyond the map.
     fn solid(&self, p: Point) -> bool {
-        self.laid.contains(p) || self.ctx.terrain().get(p).is_none_or(|t| self.tables.opaque[t.index()] && !self.tables.passable[t.index()])
+        self.laid.contains(p) || self.ctx.terrain().get(p).is_none_or(|t| self.tables.solid(t))
     }
 
     /// A pathing blocker, as Brogue's: solid, not passable though it lets
@@ -1572,7 +1573,7 @@ mod tests {
             assert_eq!(landings.iter().map(|l| l.stair).collect::<Vec<_>>(), [exit, start], "the exit's landing first, then the entry's");
             let tables = c.tiles().tables();
             let t = |p: Point| c.terrain().get(p).unwrap();
-            let solid = |p: Point| tables.opaque[t(p).index()] && !tables.passable[t(p).index()];
+            let solid = |p: Point| tables.solid(t(p));
             for StairLanding { stair: s, at } in landings {
                 assert_eq!(t(s), stair, "{s:?} is the stair tile");
                 assert!((1..=58).contains(&s.x) && (1..=38).contains(&s.y), "{s:?} is off the map's edge");

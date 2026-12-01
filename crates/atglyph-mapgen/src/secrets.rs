@@ -31,6 +31,7 @@ use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::{ExitPoint, Room, walk_through_doors};
 use crate::passes::StartPoint;
+use crate::solid::TileReading;
 use crate::survey::Surveyed;
 
 /// One cell a place hid: wall now, and what it is once found.
@@ -161,7 +162,7 @@ fn lost(before: &BitGrid, after: &BitGrid, own: &[Point]) -> Vec<Point> {
 
 /// The tile of the wall `o` stands in, if it stands in one.
 fn wall_beside(terrain: &Terrain, tables: &TileTables, o: &Opening) -> Option<TileId> {
-    let blocks = |t: &TileId| !tables.passable[t.index()] && tables.opaque[t.index()];
+    let blocks = |t: &TileId| tables.solid(*t);
     o.cells.iter().flat_map(|c| o.facing.perpendicular().map(|d| *c + d.offset())).filter(|n| !o.cells.contains(n)).filter_map(|n| terrain.get(n)).find(blocks)
 }
 
@@ -512,7 +513,7 @@ mod tests {
                     assert_eq!((g.joins, g.spot), (o.areas, spot), "seed {s}: each kind carries its own chance");
                     assert!(g.at != start && g.at != exit);
                     let t = ctx.terrain().get(g.at).unwrap();
-                    assert!(!tables.passable[t.index()] && tables.opaque[t.index()], "seed {s}: a secret is walled");
+                    assert!(tables.solid(t), "seed {s}: a secret is walled");
                     let beside = o.facing.perpendicular().map(|d| ctx.terrain().get(g.at + d.offset()));
                     assert!(beside.contains(&Some(t)) || cells.len() > 1, "seed {s}: walled with the wall it stands in");
                 }
