@@ -76,8 +76,8 @@ use crate::facet::Facet;
 /// a game's. A game that hides some of a thing's numbers keeps this on an
 /// actor before [`ViewSet::Collect`](crate::ViewSet::Collect), keeping on
 /// each wearer, say, what the level of every worn thing not yet known adds
-/// past its kind's plain numbers. Absent, or all nought, the
-/// panels show the true numbers, which is every game without the idea.
+/// past its kind's plain numbers. Absent, or all nought, the panels show
+/// the true numbers, which is every game without the idea.
 ///
 /// Each figure is taken off the true one: `armor` off the vitals' armor
 /// and the forecast's, `blow` and `shot` off the first roll of the blow and

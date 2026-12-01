@@ -60,16 +60,18 @@ pub struct InspectView {
     /// and never with anyone standing in a peaceful place.
     ///
     /// Reckoned from what each side truly wears, as the fight would be,
-    /// less what either side's [`Seems`] says does not seem to be there, as
-    /// the vitals' armor is: a game whose things are written from a level,
-    /// so that the forecast would tell it, keeps a `Seems` on each wearer
-    /// of a thing not yet known, and both sides are counted as they seem.
+    /// less every figure its [`Seems`] takes off: its armor, its blow and
+    /// its shot, the accuracy and the unknown levels of what it attacks
+    /// with, and the evasion the other side's chance to hit is reckoned
+    /// against. A game whose things are written from a level, so that the
+    /// forecast would tell it, keeps a `Seems` on each wearer of a thing
+    /// not yet known, and both sides are counted as they seem.
     pub duel: Option<Duel>,
     /// The chance the player's own attack on the subject lands, from where
     /// it stands: a blow when adjacent, a shot while it reaches, with the
     /// accuracy the player's [`Seems`] takes off, against the evasion the
-    /// subject's takes off. `None` when nothing
-    /// reaches or the game's hit model does not roll.
+    /// subject's takes off. `None` when nothing reaches or the game's hit
+    /// model does not roll.
     pub odds: Option<Odds>,
     /// Whether the forecast and the chance count either side as its
     /// [`Seems`] says it seems rather than as it is, for a game that says

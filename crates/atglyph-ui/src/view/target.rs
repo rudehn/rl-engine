@@ -214,9 +214,8 @@ pub struct TargetView {
     /// The chance of landing on whoever the aim would strike, and what
     /// shaped it, from the same call the resolver rolls by, at the accuracy
     /// the user's [`Seems`] takes off and against the evasion the target's
-    /// takes off. `None` when
-    /// nobody would be struck, the game's model does not roll, or the aim
-    /// is an ability, which is never rolled.
+    /// takes off. `None` when nobody would be struck, the game's model does
+    /// not roll, or the aim is an ability, which is never rolled.
     pub odds: Option<atglyph_rules::Odds>,
     /// Whether `odds` is worked out at the accuracy the user seems to have,
     /// or against the evasion the target seems to have, rather than the
@@ -811,13 +810,13 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         let span = AimRange { distance: atglyph_core::geometry::chebyshev(from, reaches), effective: throwable.effective, max: throwable.range };
         view.span = (!view.unknown).then_some(span);
         // Whether a throw is rolled at all, only an aimed one being rolled,
-        // and how far it flies without penalty are the thing's, so
-        // one not yet known gives no chance, as its bag row gives no strike.
-        // A launched throw is the launcher's shot, and one thrown by hand
-        // lends what it lends itself, which is counted as it is.
-        // A launched throw is scaled by its launcher at the level it seems
-        // to have, and one by hand by its own, which is known or not
-        // shown at all.
+        // and how far it flies without penalty are the thing's, so one not
+        // yet known gives no chance, as its bag row gives no strike. A
+        // launched throw is the launcher's shot, scaled by the launcher at
+        // the level it seems to have; one thrown by hand lends what it lends
+        // itself and is scaled by its own level, each counted as it is,
+        // since the thing is known whenever it gives a chance. Either is
+        // reckoned against the evasion the target seems to have.
         let aim = struck.map(|who| Seems::aim(&reach.seems, user, who)).unwrap_or_default();
         let (shift, scale, levels) = match throwable.launched {
             Some(launcher) => (aim.shot, reach.loadout.attack_scale(user, launcher, aim.shot_levels), aim.shot_levels),
