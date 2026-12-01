@@ -298,7 +298,9 @@ pub(crate) fn tick_statuses(
 /// Spends the turn of whoever holds it while a status that
 /// [`holds`](atglyph_rules::StatusDef::holds) or
 /// [`sleeps`](atglyph_rules::StatusDef::sleeps) is on them, as a wait costs,
-/// before its mind or its player is asked.
+/// before its mind or its player is asked; and a share of the turns of
+/// whoever holds one that [`falters`](atglyph_rules::StatusDef::falters),
+/// each lost turn told as [`StatusEvent::Faltered`].
 ///
 /// In [`DecideSet::Sense`](crate::plugin::DecideSet::Sense), where work
 /// claims a worker's turns, and for the player as for anyone. The decision
@@ -309,6 +311,15 @@ pub(crate) fn tick_statuses(
 /// whichever stage would have resolved it. Taken whatever claimed the
 /// decision first, so a worker caught at its work loses the turn rather
 /// than working it.
+///
+/// A falter is rolled once a turn, on [`FalterRng`], not once a pass: a
+/// player's turn is held over the frames it waits for a key, and a turn
+/// whose action something else claimed first is not spent here. So the
+/// roll is remembered on its holder, [`Steadied`] for a turn kept and
+/// [`LostTurn`] for one lost and not yet taken, until that turn is over:
+/// `forget_falter_rolls` takes both off the moment its `MyTurn` goes, so
+/// no wait between passes, a cue held over frames among them, can carry a
+/// roll into the next turn.
 ///
 /// A sleeper senses less than that. Its sight is recast, but it notices
 /// only within [`SLEEPER_REACH`](atglyph_rules::SLEEPER_REACH), by its chance
@@ -322,35 +333,29 @@ pub(crate) fn pass_held_turns(
     mut spent: MessageWriter<ActionDone>,
     registries: Option<Res<Registries>>,
     mut falter: Faltering,
-    holders: Query<(Entity, &ActiveStatuses, Has<Steadied>), With<MyTurn>>,
+    holders: HeldTurns,
 ) {
-    let Faltering { events, rng, commands, ended } = &mut falter;
+    let Faltering { events, rng, commands } = &mut falter;
     let Some(registries) = registries.as_deref() else { return };
-    // A turn that ended forgets its roll, whatever its holder holds now.
-    let ended: Vec<Entity> = ended.read().collect();
-    for actor in &ended {
-        if let Ok(mut forgotten) = commands.get_entity(*actor) {
-            forgotten.remove::<Steadied>();
-        }
-    }
-    for (actor, statuses, steadied) in &holders {
+    for (actor, statuses, steadied, remembered) in &holders {
         let mut lost = None;
         if statuses.taking_turns(&registries.statuses).is_none() {
             let Some((status, pct)) = statuses.falters(&registries.statuses) else { continue };
-            // A turn held across frames, a player's waiting for a key, is
-            // rolled for once: the roll that kept it is remembered until
-            // the turn that held it is over.
-            if steadied && !ended.contains(&actor) {
+            if steadied {
                 continue;
             }
-            if pct < 100 {
-                let rng = &mut rng.as_deref_mut().expect("a status that stumbles or falters draws from the run's seed, which CorePlugin asks for").0;
-                if rng.random_range(0..100) >= pct {
-                    commands.entity(actor).insert(Steadied);
-                    continue;
+            if let Some(LostTurn(status)) = remembered {
+                lost = Some(*status);
+            } else {
+                if pct < 100 {
+                    let rng = &mut rng.as_deref_mut().expect("a status that stumbles or falters draws from the run's seed, which CorePlugin asks for").0;
+                    if rng.random_range(0..100) >= pct {
+                        commands.entity(actor).insert(Steadied);
+                        continue;
+                    }
                 }
+                lost = Some(status);
             }
-            lost = Some(status);
         }
         acting.claim_decision(actor);
         if acting.claim_action(actor) {
@@ -358,18 +363,23 @@ pub(crate) fn pass_held_turns(
             if let Some(status) = lost {
                 events.write(StatusEvent::Faltered { target: actor, status });
             }
+        } else if let Some(status) = lost.filter(|_| remembered.is_none()) {
+            commands.entity(actor).insert(LostTurn(status));
         }
     }
 }
 
+/// Whoever holds the turn, with their statuses and what is remembered of
+/// their falter roll for it.
+type HeldTurns<'w, 's> = Query<'w, 's, (Entity, &'static ActiveStatuses, Has<Steadied>, Option<&'static LostTurn>), With<MyTurn>>;
+
 /// What a holder's lost turns are rolled and told with: the stream, the
-/// event, and the memory of a turn already rolled for.
+/// event, and the commands that remember a roll.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Faltering<'w, 's> {
     events: MessageWriter<'w, StatusEvent>,
     rng: Option<ResMut<'w, FalterRng>>,
     commands: Commands<'w, 's>,
-    ended: RemovedComponents<'w, 's, MyTurn>,
 }
 
 /// Marks a holder of a [`falters`](atglyph_rules::StatusDef::falters)
@@ -378,6 +388,20 @@ pub(crate) struct Faltering<'w, 's> {
 /// than once a frame. Not saved: a turn loaded mid-wait is rolled again.
 #[derive(Component, Debug, Clone, Copy)]
 pub(crate) struct Steadied;
+
+/// Marks a holder whose roll for the turn it holds came up lost, by this
+/// status, in a pass where something else had already claimed its action:
+/// the turn is taken, and told, the next pass it can be, rather than rolled
+/// for again. Not saved, as [`Steadied`] is not.
+#[derive(Component, Debug, Clone, Copy)]
+pub(crate) struct LostTurn(StatusId);
+
+/// Forgets a holder's falter roll the moment its turn ends, by an observer
+/// on `MyTurn` going rather than by reading the removals in the next pass:
+/// a removal is kept for two frames, and a cue may hold the turns longer.
+pub(crate) fn forget_falter_rolls(ended: On<Remove, MyTurn>, mut commands: Commands) {
+    commands.entity(ended.entity).try_remove::<(Steadied, LostTurn)>();
+}
 
 /// Who is asleep: holding a status that [`sleeps`](atglyph_rules::StatusDef::sleeps).
 ///
@@ -879,6 +903,7 @@ pub(crate) fn build(app: &mut App) {
         .init_resource::<FellAsleep>()
         .init_resource::<SleeperSight>()
         .add_systems(Turn, pass_held_turns.in_set(DecideSet::Sense))
+        .add_observer(forget_falter_rolls)
         // After the noticing, which is stealth's and runs only if the
         // game added it; with no stealth there is nothing to be after.
         .add_systems(Turn, wake_on_sight.in_set(DecideSet::Notice).after(crate::stealth::update_awareness))
@@ -1355,6 +1380,42 @@ mod tests {
         assert!(asked.load(Ordering::Relaxed) > 0, "and the turns it kept were its own");
     }
 
+    /// Cues a burst on whoever spent a turn other than the player, as a
+    /// shot or a bolt cues one, so a watched loop waits after every act.
+    fn cue_every_act(mut done: MessageReader<crate::turn::ActionDone>, mut cued: MessageWriter<crate::cue::Cued>, players: Query<(), With<Player>>) {
+        for d in done.read().filter(|d| !players.contains(d.actor)) {
+            let on = vec![crate::cue::Anchor::cell(Point::new(0, 0))];
+            cued.write(crate::cue::Cued { actor: d.actor, cue: crate::cue::Cue::Burst { on, look: crate::cue::LookOf::Plain, from: None } });
+        }
+    }
+
+    /// A holder whose every act is cued, and watched for a few frames
+    /// before the loop runs on, is rolled for afresh each turn: a kept roll
+    /// is forgotten when its turn ends however long the cue holds the
+    /// turns, so a quarter falter is still a quarter of its turns.
+    #[test]
+    fn a_holder_that_falters_a_quarter_of_the_time_and_cues_every_act_still_loses_about_a_quarter_of_its_turns() {
+        let (mut app, player, walker, _, _) = faltering_arena(25);
+        app.world_mut().resource_mut::<crate::cue::CueWait>().watch();
+        app.add_systems(crate::plugin::Turn, cue_every_act.in_set(crate::plugin::TurnSet::Record));
+        let mut lost = 0;
+        // Two frames a round: the player's wait, then the walker's act.
+        for _ in 0..800 {
+            pass(&mut app, player);
+            lost += faltered(&mut app).len();
+            if app.world().resource::<crate::cue::CueWait>().is_waiting() {
+                // The watcher plays the cue over a few frames, then lets go.
+                for _ in 0..3 {
+                    app.update();
+                }
+                app.world_mut().resource_mut::<crate::cue::CueWait>().release();
+            }
+        }
+        let turns = spent_by(&app, walker).len();
+        assert!(turns >= 300, "{turns} turns spent");
+        assert!((lost * 100 / turns) > 15 && (lost * 100 / turns) < 35, "{lost} of {turns} turns lost");
+    }
+
     /// The player holding `queasy`, a status that falters `pct` percent, in
     /// a seeded run.
     fn faltering_player(pct: u32) -> (App, Point, Entity) {
@@ -1403,6 +1464,38 @@ mod tests {
                 app.update();
                 lost += faltered(&mut app).len();
             }
+            if app.world().get::<MyTurn>(player).is_some() {
+                app.world_mut().write_message(Intent::new(player, Wait));
+            }
+            app.update();
+            lost += faltered(&mut app).len();
+        }
+        let turns = spent_by(&app, player).len() - before;
+        assert!(turns >= 300, "{turns} turns spent");
+        assert!((lost * 100 / turns) > 15 && (lost * 100 / turns) < 35, "{lost} of {turns} turns lost");
+    }
+
+    /// Claims the player's action in the first pass of each of its turns
+    /// without spending it, ahead of the statuses, as something that
+    /// answers the turn before them might.
+    fn claim_new_turns(mut acting: ResMut<Acting>, fresh: Query<Entity, (With<Player>, Added<MyTurn>)>) {
+        for actor in &fresh {
+            acting.claim_action(actor);
+        }
+    }
+
+    /// A turn whose roll came up lost in a pass where something else had
+    /// claimed it is remembered as lost, and taken the next pass it can
+    /// be, rather than rolled for again: a quarter falter stays a quarter.
+    #[test]
+    fn a_lost_roll_on_a_turn_already_claimed_is_kept_and_not_rolled_again() {
+        let (mut app, _, player) = faltering_player(25);
+        app.add_systems(crate::plugin::Turn, claim_new_turns.in_set(crate::plugin::DecideSet::Sense).before(pass_held_turns));
+        let before = spent_by(&app, player).len();
+        let mut lost = 0;
+        for _ in 0..400 {
+            app.update();
+            lost += faltered(&mut app).len();
             if app.world().get::<MyTurn>(player).is_some() {
                 app.world_mut().write_message(Intent::new(player, Wait));
             }
