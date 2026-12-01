@@ -17,6 +17,7 @@ use rand::Rng;
 use crate::accrete::Opening;
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
+use crate::dungeon::lock_cells;
 use crate::lakes::take_out_of_areas;
 use crate::prefab::Stamped;
 use crate::secrets::SecretCell;
@@ -223,7 +224,9 @@ impl Pass for MergeLiquids {
 /// Each cell whose ground is [`door`](Self::door), row by row, takes the
 /// first of these that holds, but for a door inside a [`Stamped`] piece's
 /// bounds, which was drawn by hand and is left as it was, as Brogue leaves
-/// its machines' doors:
+/// its machines' doors, and for a cell of an [`Opening`] joined
+/// [`Locked`](crate::Join::Locked) or [`Sealed`](crate::Join::Sealed),
+/// which a game may lay as its door tile and which stays the lock it is:
 ///
 /// 1. Open both across and down, a cell either side across and a cell
 ///    either side down being not solid, that is not both opaque and
@@ -255,7 +258,8 @@ impl Pass for MergeLiquids {
 /// it was published.
 #[derive(Debug, Clone, Copy)]
 pub struct FinishDoors {
-    /// The door tile; no other cell is touched, nor a door a stamp drew.
+    /// The door tile; no other cell is touched, nor a door a stamp drew,
+    /// nor a lock or a seal laid as it.
     pub door: TileId,
     /// What a door opened or not kept becomes.
     pub floor: TileId,
@@ -283,12 +287,13 @@ impl Pass for FinishDoors {
         let blocks = |t: Option<TileId>| t.is_none_or(|t| tables.solid(t) || tables.footing[t.index()].is_liquid());
         let openings: Vec<Opening> = ctx.outputs().iter::<Opening>().cloned().collect();
         let stamps: Vec<GridRect> = ctx.outputs().iter::<Stamped>().map(|s| s.bounds).collect();
+        let locks = lock_cells(ctx);
         let mut group = ctx.outputs().iter::<SecretCell>().map(|s| s.group + 1).max().unwrap_or(0);
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         for y in 0..h {
             for x in 0..w {
                 let p = Point::new(x, y);
-                if ctx.terrain().get(p) != Some(self.door) || stamps.iter().any(|b| b.contains(p)) {
+                if ctx.terrain().get(p) != Some(self.door) || stamps.iter().any(|b| b.contains(p)) || locks.contains(p) {
                     continue;
                 }
                 let at = |dx: i32, dy: i32| ctx.terrain().get(Point::new(x + dx, y + dy));
@@ -622,6 +627,23 @@ mod tests {
         assert_eq!(secrets, [door(1, 1, (0, 0)), door(3, 2, (1, 2)), door(5, 3, (0, 0)), door(7, 4, (3, 4))]);
         for s in &secrets {
             assert_eq!(rig.ctx.terrain().get(s.at), Some(rig.wall), "{:?} is laid as wall", s.at);
+        }
+    }
+
+    #[test]
+    fn a_locked_or_sealed_door_laid_as_the_door_tile_is_never_opened_or_hidden() {
+        for join in [crate::accrete::Join::Locked(3), crate::accrete::Join::Sealed] {
+            for ((keep, secret), row) in [((0, 0), "#.#+#.#.#"), ((100, 100), "#W#+#W#W#")] {
+                for seed in 0..8 {
+                    let rig = finished(&DOORS, keep, secret, seed, |rig| {
+                        // The game laid the lock on the second door as its door tile.
+                        let cells = vec![Point::new(3, 1)];
+                        rig.ctx.emit(crate::accrete::Opening { cells, facing: atglyph_core::Direction::South, areas: (1, 2), join });
+                    });
+                    assert_eq!(picture(&rig.ctx, &rig)[1], row, "{join:?} keep {keep} secret {secret} seed {seed}");
+                    assert!(rig.ctx.outputs().iter::<SecretCell>().all(|s| s.at != Point::new(3, 1)), "{join:?}: the lock is never a secret");
+                }
+            }
         }
     }
 

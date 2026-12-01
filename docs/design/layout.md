@@ -311,7 +311,7 @@ The rules are Brogue's, written for the engine and not translated from its sourc
   The ratio is drawn evenly over its range, where Brogue draws one of eleven values, and Brogue's skipping of the map's edge rows and columns is left out.
 - **Stairs keep off stamped pieces and locks.** A stair never stands beside a cell of a `Stamped` piece, a painted one, a hidden cell, or anything behind a lock or a seal, as Brogue keeps its stairs off its machines, since otherwise a traveller could arrive inside a vault past its lock.
 - **The survey reads every published secret as found.** `FinishDoors` hides doors before `Survey` runs, and a game stocks a place from what the survey says, so a room behind a secret door is surveyed as reached, as `HideOpenings` already promised; Brogue has no survey.
-- **A drawn door is left as drawn.** `FinishDoors` skips a door inside a `Stamped` piece's bounds, as Brogue skips the doors of its machines.
+- **A drawn door is left as drawn.** `FinishDoors` skips a door inside a `Stamped` piece's bounds, as Brogue skips the doors of its machines, and a lock or a seal a game lays as its door tile, since Brogue's locks stand in the machines it skips.
 
 ### 11.8 Beside the layout
 
