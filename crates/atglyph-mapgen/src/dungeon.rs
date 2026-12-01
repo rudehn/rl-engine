@@ -887,8 +887,9 @@ pub struct StairLanding {
 ///
 /// A cell qualifies when it is solid, that is opaque and not passable,
 /// stands off the map's edge, is clear of every kept cell, three of its
-/// four sides are solid, the open one is no pathing blocker
-/// (solid, or a liquid underfoot) and stands beside a straight wall, its
+/// four sides are solid, the open one is no pathing blocker (solid, not
+/// passable though it lets sight through, or a liquid underfoot) and
+/// stands beside a straight wall, its
 /// [`passable_arc_count`] under two, and both corners behind it are
 /// solid. A kept cell is a hidden cell, a cell of a [`Stamped`] piece's
 /// bounds, of a painted piece or its entries, of an area reached only
@@ -954,9 +955,10 @@ impl StairGround<'_> {
         self.laid.contains(p) || self.ctx.terrain().get(p).is_none_or(|t| self.tables.opaque[t.index()] && !self.tables.passable[t.index()])
     }
 
-    /// Solid, or a liquid underfoot.
+    /// A pathing blocker, as Brogue's: solid, not passable though it lets
+    /// sight through, or a liquid underfoot.
     fn blocks(&self, p: Point) -> bool {
-        self.solid(p) || self.ctx.terrain().get(p).is_some_and(|t| self.tables.footing[t.index()].is_liquid())
+        self.solid(p) || self.ctx.terrain().get(p).is_some_and(|t| !self.tables.passable[t.index()] || self.tables.footing[t.index()].is_liquid())
     }
 
     /// Passable to [`passable_arc_count`]: on the map and no blocker, or
@@ -1690,6 +1692,33 @@ mod tests {
             Chain::new().then(WallStairs { entry: Point::new(4, 3), exit: None, stair, flank: None, apart: 5 }).run(&mut c, RunSeed(seed)).unwrap();
             let at = c.outputs().first::<StartPoint>().unwrap().0;
             assert!(at.y == 5 && (2..=6).contains(&at.x), "seed {seed}: {at:?} is beside the stamped piece");
+        }
+    }
+
+    /// A tile that blocks no sight but no body enters either, such as a
+    /// brazier, standing in front of a wall is no landing: the wall behind
+    /// it never holds a stair, which would be reached only round a corner.
+    #[test]
+    fn a_wall_with_an_impassable_tile_in_front_is_never_a_stair() {
+        let mut tiles = TileRegistry::standard();
+        let stair = tiles.register(TileProps::floor("stair")).unwrap();
+        let brazier = tiles.register(TileProps::named("brazier")).unwrap();
+        let (wall, floor) = (tiles.expect("wall"), tiles.expect("floor"));
+        let walkable = tiles.tables().walkable;
+        for seed in 1..=20 {
+            let mut c = BaseContext::blank(12, 7, tiles.clone(), wall);
+            for (y, row) in WALLED_ROOM.iter().enumerate() {
+                for (x, ch) in row.chars().enumerate() {
+                    if ch == '.' {
+                        c.terrain_mut().set(Point::new(x as i32, y as i32), floor);
+                    }
+                }
+            }
+            c.terrain_mut().set(Point::new(5, 2), brazier);
+            Chain::new().then(WallStairs { entry: Point::new(5, 0), exit: None, stair, flank: None, apart: 5 }).run(&mut c, RunSeed(seed)).unwrap();
+            let landing = *c.outputs().first::<StairLanding>().unwrap();
+            assert_ne!(landing.stair, Point::new(5, 1), "seed {seed}: the wall behind the brazier holds the stair");
+            assert!(walkable[c.terrain().get(landing.at).unwrap().index()], "seed {seed}: {landing:?} lands where nobody stands");
         }
     }
 
