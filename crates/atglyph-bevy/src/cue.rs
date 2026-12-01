@@ -30,8 +30,14 @@
 //! which is when the fire starts and the blow falls, and cues the burst
 //! that is then waited on in turn. Without a watcher nothing is put
 //! aside and a use lands the moment it is cast, as it always did.
+//!
+//! A [`Flare`] is a cue of another kind: a flash of light round a cell for
+//! a moment, which nothing waits on. It holds no turn, since it shows that
+//! something happened rather than how, and it never enters
+//! [`Lighting`](crate::lighting::Lighting), so no rule sees by it.
 
 use atglyph_core::Point;
+use atglyph_grid::Rgb;
 use atglyph_rules::ability::{AbilityId, ParticleLook};
 use bevy::prelude::*;
 
@@ -138,6 +144,32 @@ pub struct Cued {
     pub actor: Entity,
     /// What is worth seeing.
     pub cue: Cue,
+}
+
+/// A flash of light round a cell for a moment, written by a game's rule
+/// for whoever draws the map: `color` added to every cell drawn within
+/// `radius` of `at`, most at `at` and less each cell out, fading to
+/// nothing over `millis` of real time. As Brogue flares a secret door
+/// white the moment it is found: radius 3, over-bright white, gone in
+/// about 150 ms.
+///
+/// Presentation alone. It never enters
+/// [`Lighting`](crate::lighting::Lighting), so nothing is seen, spotted or
+/// hidden by it, and it is timed by the clock rather than the turns, so it
+/// plays whether or not a turn passes and holds none. A message rather
+/// than a call into the renderer, so a rule in `TurnSet::React` writes it
+/// knowing nothing of drawing; `CorePlugin` registers it, so a game with
+/// nothing drawing, a headless one, writes it and it is forgotten.
+#[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Flare {
+    /// The cell it is brightest on.
+    pub at: Point,
+    /// What it adds to a cell at full strength.
+    pub color: Rgb,
+    /// How many cells out from `at` it reaches, by straight-line distance.
+    pub radius: u32,
+    /// How long it takes to fade to nothing, in milliseconds of real time.
+    pub millis: u32,
 }
 
 /// Whether the turn loop is waiting for something to be seen.
@@ -398,5 +430,21 @@ mod tests {
         app.world_mut().resource_mut::<CueWait>().release();
         app.update();
         assert!(app.world().get::<MyTurn>(me).is_some(), "and the turn comes back round");
+    }
+
+    /// A rule may write a flare in a game with nothing drawing, a headless
+    /// one, and nothing fails: it is written and forgotten as any message
+    /// nobody reads is, once the frames have moved on.
+    #[test]
+    fn a_flare_written_with_nothing_drawing_fails_nothing_and_is_forgotten() {
+        let mut app = crate::testing::headless_app();
+        // A clock that moves, so the frames' messages are let go of.
+        app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(100)));
+        app.update();
+        app.world_mut().write_message(Flare { at: Point::new(3, 4), color: Rgb::new(255, 255, 255), radius: 3, millis: 150 });
+        for _ in 0..4 {
+            app.update();
+        }
+        assert!(app.world().resource::<Messages<Flare>>().is_empty(), "and nobody reading it, it is forgotten");
     }
 }

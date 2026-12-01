@@ -44,7 +44,8 @@
 //! - [`minds`], [`stealth`] and [`noise`]: what decides everyone else's
 //!   turn, who has noticed whom, and what was heard.
 //! - [`cue`] and [`settings`]: what a turn did that is worth showing, with
-//!   the wait while it is shown, and what a player chooses once.
+//!   the wait while it is shown, a flare round a cell for a moment, and
+//!   what a player chooses once.
 //! - [`events`], [`records`], [`remains`] and [`trade`]: facts and quests,
 //!   what a run comes to, what the dead leave, and trade between two
 //!   actors.
@@ -122,7 +123,7 @@ pub use combat::{
 };
 pub use components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
 pub use consumable::{Attuned, Consumable, Recharge, SpendingMoments, Spent, WhenEmpty};
-pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
+pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Flare, Lands, LookOf};
 pub use cycles::TileCycles;
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
@@ -212,7 +213,7 @@ pub mod prelude {
     };
     pub use crate::components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
     pub use crate::consumable::{Attuned, Consumable, WhenEmpty};
-    pub use crate::cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
+    pub use crate::cue::{Airborne, Anchor, Cue, CueWait, Cued, Flare, Lands, LookOf};
     pub use crate::doors::{Close, DoorEvent, DoorRules, Open};
 
     pub use crate::effects::{Effect, EffectBonus, EffectKinds, EffectWorld, Effects, EffectsPlugin, Fired, FromArgs, Landing, TriggerKinds, Triggers};

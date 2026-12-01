@@ -276,6 +276,7 @@ impl Plugin for CorePlugin {
             .init_resource::<crate::minds::Thinking>()
             .init_resource::<CueWait>()
             .add_message::<crate::cue::Cued>()
+            .add_message::<crate::cue::Flare>()
             .add_message::<ActionDone>()
             .add_message::<ActionRefused>()
             .add_message::<TurnEnd>()

@@ -137,10 +137,12 @@ pub mod minds {
 }
 
 /// The rest of the world a run plays in: lighting beyond the core,
-/// fire, gas, props, doors, searching, remains, work, facts and quests, the place
-/// model beyond the core, the turn loop's sets and actions, the run's
-/// state, the grid's searches and fields, and the primitives under them.
+/// fire, gas, props, doors, searching and the flare a find shows, remains,
+/// work, facts and quests, the place model beyond the core, the turn
+/// loop's sets and actions, the run's state, the grid's searches and
+/// fields, and the primitives under them.
 pub mod world {
+    pub use atglyph_bevy::cue::Flare;
     pub use atglyph_bevy::cycles::TileCycles;
     pub use atglyph_bevy::doors::{Close, DoorEvent, DoorRules, Open};
     pub use atglyph_bevy::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};

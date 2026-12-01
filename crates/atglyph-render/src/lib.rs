@@ -26,6 +26,8 @@
 //!   Brogue draws them, tile looks read from a file, and fire and gas
 //!   blended in over a moment.
 //! - [`particles`]: what flies, bursts and fades over the map after a turn.
+//! - [`flare`]: the map brightened round a cell for a moment, when a game
+//!   writes a [`Flare`](atglyph_bevy::Flare).
 //! - [`tileset`]: pictures drawn in place of glyphs.
 //! - [`fullscreen`], [`fit_screen`] and [`capture`]: filling the screen, as
 //!   a setting, opening the window as large as the screen allows, and a
@@ -38,6 +40,7 @@ pub mod capture;
 mod cell_art;
 pub mod fields;
 pub mod fit_screen;
+pub mod flare;
 pub mod fullscreen;
 pub mod layout;
 pub mod looks;
