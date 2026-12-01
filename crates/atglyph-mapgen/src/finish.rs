@@ -83,11 +83,17 @@ impl Pass for ExposeWalls {
 /// wall's edge.
 ///
 /// Where two passable cells, walkable or a door, touch only at a corner
-/// and both cells between them are solid, one of those two solid cells,
-/// at even chance, takes the ground tile of the passable cell beside it in
-/// its row. It repeats until none is left, at most once for each cell of
-/// the map, stopping as soon as a sweep changes nothing. Only the ground
-/// is read and changed; what lies on it is left.
+/// and both cells between them stop a diagonal move, one of those two
+/// cells, at even chance, takes the ground tile of the passable cell
+/// beside it in its row. A cell stops one when it is neither passable nor
+/// a liquid underfoot: the movers' corner rule, which slips past a
+/// liquid's corner, with a door read as passable, as every door is here.
+/// So a liquid is never paved over, as Brogue never touches one. A cell
+/// drawn inside a [`Stamped`] piece's bounds is left as the piece drew it,
+/// its draw still spent, as Brogue leaves its machines. It repeats until
+/// none is left, at most once for each cell of the map, stopping as soon
+/// as a sweep changes nothing. Only the ground is read and changed; what
+/// lies on it is left.
 #[derive(Debug, Clone, Copy)]
 pub struct OpenDiagonals;
 
@@ -99,7 +105,8 @@ impl Pass for OpenDiagonals {
         Phase::Structures
     }
     fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
-        let passable = ctx.tiles().tables().passable;
+        let tables = ctx.tiles().tables();
+        let stamps: Vec<GridRect> = ctx.outputs().iter::<Stamped>().map(|s| s.bounds).collect();
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         for _ in 0..ctx.terrain().len() {
             let mut changed = false;
@@ -108,14 +115,17 @@ impl Pass for OpenDiagonals {
                     for k in 0..=1 {
                         // The passable pair is (x + k, y) and (x + 1 - k, y + 1).
                         let at = |ctx: &BaseContext, dx: i32, dy: i32| ctx.terrain().get(Point::new(x + dx, y + dy)).expect("inside the map");
-                        let open = |t: TileId| passable[t.index()];
+                        let open = |t: TileId| tables.passable[t.index()];
+                        let stops = |t: TileId| !open(t) && !tables.lets_diagonal_past(t);
                         let (top_open, top_shut) = (at(ctx, k, 0), at(ctx, 1 - k, 0));
                         let (bottom_shut, bottom_open) = (at(ctx, k, 1), at(ctx, 1 - k, 1));
-                        if open(top_open) && !open(top_shut) && !open(bottom_shut) && open(bottom_open) {
+                        if open(top_open) && stops(top_shut) && stops(bottom_shut) && open(bottom_open) {
                             let (cell, from) =
                                 if ctx.rng().random_bool(0.5) { (Point::new(x + 1 - k, y), top_open) } else { (Point::new(x + k, y + 1), bottom_open) };
-                            ctx.terrain_mut().set(cell, from);
-                            changed = true;
+                            if !stamps.iter().any(|b| b.contains(cell)) {
+                                ctx.terrain_mut().set(cell, from);
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -439,6 +449,40 @@ mod tests {
             }
         }
         assert_eq!(seen, [true, true], "both solid cells are chosen across seeds");
+    }
+
+    #[test]
+    fn opening_diagonals_leaves_a_liquid_between_two_passable_cells_alone() {
+        // A mover slips past a liquid's corner, so a corner with a liquid
+        // on either side needs no opening, and the liquid stays.
+        for rows in [[".=", "=."], [".#", "=."], [".:", "#."], [":.", ".="]] {
+            for seed in 0..32 {
+                let mut rig = drawn(&rows);
+                Chain::new().then(OpenDiagonals).run(&mut rig.ctx, RunSeed(seed)).unwrap();
+                assert_eq!(picture(&rig.ctx, &rig), pictured(&rows), "seed {seed}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_diagonals_never_changes_a_cell_inside_a_stamped_piece() {
+        let stamped = |rig: &mut Rig, bounds| rig.ctx.emit(crate::prefab::Stamped { bounds, marks: Vec::new(), prefab: None });
+        let mut seen_open = false;
+        for seed in 0..32 {
+            // The whole corner stamped: left as drawn.
+            let mut rig = drawn(&[".#", "#."]);
+            stamped(&mut rig, atglyph_core::GridRect::new(0, 0, 2, 2));
+            Chain::new().then(OpenDiagonals).run(&mut rig.ctx, RunSeed(seed)).unwrap();
+            assert_eq!(picture(&rig.ctx, &rig), pictured(&[".#", "#."]), "seed {seed}");
+            // Only the top solid cell stamped: it is never the one opened.
+            let mut rig = drawn(&[".#", "#."]);
+            stamped(&mut rig, atglyph_core::GridRect::new(1, 0, 1, 1));
+            Chain::new().then(OpenDiagonals).run(&mut rig.ctx, RunSeed(seed)).unwrap();
+            let p = picture(&rig.ctx, &rig);
+            assert_eq!(p[0], ".#", "seed {seed}");
+            seen_open |= p[1] == "..";
+        }
+        assert!(seen_open, "the cell outside the stamp is still opened at some seed");
     }
 
     /// `rows` merged with `liquids` the liquids, drawn again.
