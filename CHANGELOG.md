@@ -8,6 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
+- `Scale`, a multiplier in ten-thousandths, and `Scale::compounding(per_level, quarters)`, a rate a level compounded over quarter levels in integers.
 - The nearby rail's pick, stepped to with Tab and no cursor open, draws the look cursor's line from the player out to it, on the same pulse, in a tone `NearbyPanel::line` sets (`Tones::MUTED` by default) or turns off with `None`; `NearbyView::from` says where the player stands. **Breaking:** a game that writes a `NearbyView` literal adds `from: None`.
 - While the bag is up the map behind it is dimmed towards the surface, every glyph kept, and nothing past the map is touched; `RailScreen::pack(list_width, detail_width, height)` gives the bag's two rectangles, the list a cell in from the map's top right corner and the detail box flush to its left.
 - The look cursor draws a line from the player to the cell it is on, its cells' backgrounds pulsing outward on the aim's pulse, both ends left alone, in a tone `InspectPanel::line` sets (`Tones::MUTED` by default) or turns off with `None`; `InspectView::from` says where the player stands while the cursor is up. **Breaking:** a game that writes an `InspectView` literal adds `from: None`.
