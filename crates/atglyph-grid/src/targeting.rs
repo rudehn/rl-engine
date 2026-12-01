@@ -139,16 +139,22 @@ pub fn footprint(mode: TargetMode, origin: Point, aim: Point, bounds: GridRect, 
         TargetMode::Ray { range } => {
             let far = extend(origin, aim, range);
             let mut path = Vec::new();
+            let mut wall = None;
             for p in geometry::line(origin, far).skip(1) {
-                if !inside(p) || geometry::chebyshev(origin, p) > range || walls(p) {
+                if !inside(p) || geometry::chebyshev(origin, p) > range {
+                    break;
+                }
+                if walls(p) {
+                    wall = Some(p);
                     break;
                 }
                 path.push(p);
             }
-            // It got to where it was aimed when that is on its line, and
-            // otherwise as far as it went, so a resolver that asks whether
-            // a shape reached its aim is answered as it is for a projectile.
-            let reached = if path.contains(&aim) { Some(aim) } else { path.last().copied() };
+            // It got to where it was aimed when that is on its line or is
+            // the wall that stopped it, and otherwise to that wall or as far
+            // as it went, so a resolver that asks whether a shape reached
+            // its aim is answered as it is for a bolt or a beam.
+            let reached = if path.contains(&aim) || wall == Some(aim) { Some(aim) } else { wall.or(path.last().copied()) };
             let landing = path.last().copied();
             Footprint { cells: path.clone(), path, reached, landing }
         }
@@ -346,6 +352,10 @@ mod tests {
         assert_eq!(ray.path, line, "and it is flown as far");
         assert_eq!(ray.reached, Some(Point::new(6, 2)), "it got to where it was aimed, which is on its line");
         assert_eq!(ray.landing, Some(Point::new(7, 2)), "and comes to rest in front of the wall");
+        let at_wall = footprint(TargetMode::Ray { range: 10 }, o, Point::new(8, 2), bounds(), |p| body(p) || wall(p), wall);
+        assert_eq!(at_wall.cells, line, "aimed at the wall, it covers the same cells and not the wall");
+        assert_eq!(at_wall.reached, Some(Point::new(8, 2)), "and got to the wall it was aimed at, as a bolt or a beam does");
+        assert_eq!(at_wall.landing, Some(Point::new(7, 2)), "coming to rest in front of it");
         let short = footprint(TargetMode::Ray { range: 3 }, o, Point::new(6, 2), bounds(), wall, wall);
         assert_eq!(short.cells.len(), 3, "to its range");
         assert_ne!(short.reached, Some(Point::new(6, 2)), "and not past it");
