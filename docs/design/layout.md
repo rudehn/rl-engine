@@ -289,7 +289,7 @@ These are Brogue's clean-up of a level, which the engine did not have, so each i
 
 - **`LiquidsOver::Anything`** lets a body lie over rock and openings alike, kept only while the dry ways stay in as many parts as before, as Brogue lays its lakes across whatever is there; `LiquidsOver::Floor` is the liquids of section 10.
 - **`edge_opens_doors`** lets a body's edge lie on a door it reaches, the door taking the edge tile and its opening becoming an arch.
-- **`BridgeWorth::Ratio`** judges a crossing by how long the walk round is against its own span, a ratio drawn per round across and down, banks tried in an order drawn afresh; `BridgeFlanks::LiquidOrSolid` lets a wall stand beside a bridge in place of the liquid; `shortest` is the fewest cells a bridge spans.
+- **`BridgeWorth::Ratio`** judges a crossing by how long the walk round is against its own span, a ratio drawn per round across and down, banks tried in an order drawn afresh, the walk counted in moves eight ways that slip past a liquid's corner and never a wall's, as Brogue counts it and the engine's movers move; `BridgeFlanks::LiquidOrSolid` lets a wall stand beside a bridge in place of the liquid; `shortest` is the fewest cells a bridge spans.
   `BridgeWorth::Detour` and `BridgeFlanks::Liquid` are the bridges laid before.
 
 ### 11.6 Stairs
@@ -307,8 +307,7 @@ The rules are Brogue's, written for the engine and not translated from its sourc
 - **The most pieces counts the first.** Brogue's 35 attempts and 35 rooms are `attempts: 35, most: 36`, since the engine's count includes the opening piece and Brogue's does not.
 - **A shuffled loop never goes round a lock.** Under `Shuffled` the walk is measured with every lock and seal shut, so a loop never gives a way round what a key keeps, as the engine's lock rule asks; Brogue lays its locked vaults after its loops, so has none to keep.
 - **A door under a body takes the edge tile.** Brogue lays shallows over the floor a door becomes; on the engine's one layer of ground the door simply becomes the edge tile, and a door beside a lock or a seal never does.
-- **The bridge walk uses the movers' corner rule.** The walk round a crossing slips past a liquid's corner and never a wall's, as a creature of the engine moves, where Brogue measures by its own rule; it measures the walk a creature really takes, and bridges near a lake may come slightly more often.
-  The ratio is drawn evenly over its range, where Brogue draws one of eleven values, and Brogue's skipping of the map's edge rows and columns is left out.
+- **A bridge's ratio is drawn evenly.** The ratio is drawn evenly over its range, where Brogue draws one of eleven values, and Brogue's skipping of the map's edge rows and columns is left out.
 - **Stairs keep off stamped pieces and locks.** A stair never stands beside a cell of a `Stamped` piece, a painted one, a hidden cell, or anything behind a lock or a seal, as Brogue keeps its stairs off its machines, since otherwise a traveller could arrive inside a vault past its lock.
 - **The survey reads every published secret as found.** `FinishDoors` hides doors before `Survey` runs, and a game stocks a place from what the survey says, so a room behind a secret door is surveyed as reached, as `HideOpenings` already promised; Brogue has no survey.
 - **A drawn door is left as drawn.** `FinishDoors` skips a door inside a `Stamped` piece's bounds, as Brogue skips the doors of its machines, and a lock or a seal a game lays as its door tile, since Brogue's locks stand in the machines it skips.

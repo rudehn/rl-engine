@@ -278,7 +278,7 @@ mod tests {
     const START: Point = Point::new(1, 4);
     /// Beside the searcher, in the hall.
     const BESIDE: Point = Point::new(2, 4);
-    /// Three cells off, in the wall above the hall's own wall, so out of
+    /// Four cells off, in the wall above the hall's own wall, so out of
     /// sight though well within a strong search's reach.
     const BEHIND: Point = Point::new(2, 0);
     /// Seventeen cells off down the hall, in plain sight and one past a
