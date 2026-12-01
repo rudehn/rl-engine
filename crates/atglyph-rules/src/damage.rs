@@ -161,6 +161,21 @@ pub struct Defender {
     pub armor: i32,
     /// Whether a shield block succeeded this hit, if the game rolled one.
     pub blocked: bool,
+    /// A draw, uniform in `0..10_000`, for a stage that rounds by chance,
+    /// taken once per hit and only when some stage answers
+    /// [`DamageStage::draws`]; [`Defender::EVEN_DRAW`] otherwise, and in
+    /// a forecast.
+    pub draw: u32,
+}
+
+impl Defender {
+    /// The draw of a defender no one rolled for: the middle of the range.
+    pub const EVEN_DRAW: u32 = 5_000;
+
+    /// A defender with `armor`, no block and the even draw.
+    pub fn new(armor: i32) -> Self {
+        Self { armor, blocked: false, draw: Self::EVEN_DRAW }
+    }
 }
 
 /// One step of mitigation. The engine's stages are plain values; a game's
@@ -170,6 +185,13 @@ pub trait DamageStage<A: Copy> {
     /// stopped; returning a negative amount means the defender absorbed
     /// it, which only a resistance past a hundred does.
     fn apply(&self, hit: &Hit<A>, defender: &Defender, resistances: &Resistances, kinds: &Registry<DamageKind>, amount: i32) -> i32;
+
+    /// Whether this stage rounds by chance, reading [`Defender::draw`]. A
+    /// draw is taken from the game's stream for each hit only when some
+    /// stage says so, so a game with none keeps the stream it had.
+    fn draws(&self) -> bool {
+        false
+    }
 }
 
 /// Removes the defender's resistance percentage. Immunity stops the hit;
@@ -349,7 +371,7 @@ mod tests {
         let kinetic = k.expect("kinetic");
         let mut r = Resistances::new();
         r.set(kinetic, 50);
-        let defender = Defender { armor: 3, blocked: false };
+        let defender = Defender::new(3);
         let hit = Hit::by(1u32, kinetic, 20);
         let plain = resolve(&hit, &defender, &r, &k, &[&ApplyResistance, &SubtractArmor]);
         assert_eq!(plain, 7, "20 halved to 10, minus 3 armor");
@@ -357,7 +379,7 @@ mod tests {
         crit.critical = true;
         let doubled = resolve(&crit, &defender, &r, &k, &[&ApplyResistance, &SubtractArmor, &CritDoubles]);
         assert_eq!(doubled, 14);
-        let blocked = resolve(&hit, &Defender { armor: 3, blocked: true }, &r, &k, &[&ApplyResistance, &SubtractArmor, &HalveIfBlocked]);
+        let blocked = resolve(&hit, &Defender { blocked: true, ..Defender::new(3) }, &r, &k, &[&ApplyResistance, &SubtractArmor, &HalveIfBlocked]);
         assert_eq!(blocked, 3);
     }
 
@@ -367,7 +389,7 @@ mod tests {
         let k = kinds();
         let kinetic = k.expect("kinetic");
         let ladder = TieredResistance::new(-1, &[150, 100, 50, 25, 10]).immune_at(100);
-        let defender = Defender { armor: 0, blocked: false };
+        let defender = Defender::new(0);
         let deal = |amount: i32, tier: i32| {
             let mut r = Resistances::new();
             r.set(kinetic, tier);
@@ -387,7 +409,7 @@ mod tests {
         let k = kinds();
         let burn = k.expect("burn");
         let mut r = Resistances::new();
-        let defender = Defender { armor: 100, blocked: false };
+        let defender = Defender::new(100);
         let hit = Hit::from_source(Some(7u32), burn, 9);
         assert_eq!(resolve(&hit, &defender, &r, &k, &[&ApplyResistance, &SubtractArmor]), 9);
         assert_eq!(hit.attacker, None, "a burn triggers no riders");
@@ -410,7 +432,7 @@ mod tests {
         let kinetic = k.expect("kinetic");
         let mut r = Resistances::new();
         let stages: [&dyn DamageStage<u32>; 3] = [&ApplyResistance, &SubtractArmor, &HalveIfBlocked];
-        let braced = Defender { armor: 4, blocked: true };
+        let braced = Defender { blocked: true, ..Defender::new(4) };
         assert_eq!(resolve(&Hit::by(1u32, kinetic, -6), &braced, &r, &k, &stages), 0, "a negative hit restores nothing");
         r.set(kinetic, 150);
         assert_eq!(resolve(&Hit::by(1u32, kinetic, 6), &braced, &r, &k, &stages), -3, "half again resistant absorbs half, armor and block aside");
@@ -464,7 +486,7 @@ mod tests {
         let k = kinds();
         let kinetic = k.expect("kinetic");
         let r = Resistances::new();
-        let defender = Defender { armor: 8, blocked: false };
+        let defender = Defender::new(8);
         let dealt = |pct: u32| resolve(&Hit::by(1u32, kinetic, 10).piercing(pct), &defender, &r, &k, &[&SubtractArmor]);
         assert_eq!(dealt(50), 6, "half of eight armor is ignored, so four comes off");
         assert_eq!(dealt(100), 10, "all of it ignored, so none comes off");

@@ -349,6 +349,11 @@ pub struct Level {
     /// wearer.
     #[serde(default)]
     pub dark_sight: Option<i32>,
+    /// Tenths of a percent each level scales the thing's attacks by,
+    /// compounding: 65 is 6.5% a level, so a thing three levels up scales
+    /// by 1.065 cubed. Absent, its level scales no attack.
+    #[serde(default)]
+    pub compound: Option<u32>,
     /// What a level adds to each named stat of its wearer's while it is
     /// worn.
     #[serde(default)]
@@ -378,6 +383,7 @@ impl Level {
             pulse: self.pulse.or(under.pulse),
             charges: self.charges.or(under.charges),
             dark_sight: self.dark_sight.or(under.dark_sight),
+            compound: self.compound.or(under.compound),
             stats,
         }
     }

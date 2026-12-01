@@ -3229,10 +3229,18 @@ mod tests {
         stage.press(KeyCode::ArrowDown);
         assert_eq!(said(&stage), ["unknown", "goes on the finger"], "not its armor, and where it goes");
         stage.press(KeyCode::ArrowUp);
+        // Each use is read the frame it is pressed: a message lives only
+        // until the second update after it, and how many frames pass
+        // before the next fixed step, which rotates it away, is the wall
+        // clock's to say.
+        let used =
+            |stage: &mut Stage| -> Vec<Entity> { stage.app.world_mut().resource_mut::<Messages<Intent<UseItem>>>().drain().map(|i| i.action.0).collect() };
+        stage.press(KeyCode::Enter);
+        assert_eq!(used(&mut stage), vec![draught], "and confirm uses it as what it is");
+        stage.press(KeyCode::KeyI);
         stage.press(KeyCode::Enter);
         stage.press(KeyCode::KeyU);
-        let uses: Vec<Entity> = stage.app.world_mut().resource_mut::<Messages<Intent<UseItem>>>().drain().map(|i| i.action.0).collect();
-        assert_eq!(uses, vec![draught], "and it is used as what it is");
+        assert_eq!(used(&mut stage), vec![draught], "as does the use key");
     }
 
     /// A game that knows what a thing not yet known seems says so in place

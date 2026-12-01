@@ -218,6 +218,80 @@ pub fn scale_pct(amount: i32, pct: i32) -> i32 {
     (i64::from(amount) * (100 + i64::from(pct)) / 100).clamp(0, i64::from(i32::MAX)) as i32
 }
 
+/// A multiplier in ten-thousandths: `Scale(10_000)` is whole, `Scale(10_650)`
+/// a rise of 6.5%.
+///
+/// Deterministic and float-free, so a replay and a saved run agree on every
+/// machine; the one place a rate a level is compounded is [`Scale::compounding`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Scale(pub u32);
+
+/// The fixed point [`Scale::compounding`] works in: a trillionth.
+const FIXED: u128 = 1_000_000_000_000;
+
+/// The most a fixed-point value may be, a little over the largest [`Scale`],
+/// so the product of two never overflows `u128` and the answer saturates.
+const FIXED_CAP: u128 = 1_000_000_000_000_000_000;
+
+impl Scale {
+    /// One whole, the scale that changes nothing.
+    pub const WHOLE: Scale = Scale(10_000);
+
+    /// A rate of `per_level` tenths of a percent a level (`65` is 6.5%),
+    /// compounded over `quarters` quarter levels, which may be negative.
+    ///
+    /// Worked in integers on a trillionth fixed point: the quarter-level root
+    /// of the rate is found by binary search, raised to the number of
+    /// quarters by squaring, and inverted for a negative count; the result is
+    /// rounded to ten-thousandths and saturates at `u32::MAX`. Deterministic
+    /// and float-free, so no machine rounds it differently.
+    pub fn compounding(per_level: u32, quarters: i32) -> Scale {
+        let base = (FIXED + u128::from(per_level) * (FIXED / 1000)).min(FIXED_CAP);
+        // The largest `r` with `r^4 <= base`, each power rescaled.
+        let (mut low, mut high) = (FIXED, base.min(100 * FIXED) + 1);
+        while high - low > 1 {
+            let mid = (low + high) / 2;
+            let square = mid * mid / FIXED;
+            if square * square / FIXED <= base {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        let mut power = FIXED;
+        let mut square = low;
+        let mut left = quarters.unsigned_abs();
+        while left > 0 {
+            if left & 1 == 1 {
+                power = (power * square / FIXED).min(FIXED_CAP);
+            }
+            left >>= 1;
+            if left > 0 {
+                square = (square * square / FIXED).min(FIXED_CAP);
+            }
+        }
+        if quarters < 0 {
+            power = FIXED * FIXED / power;
+        }
+        let rounded = (power + FIXED / 20_000) / (FIXED / 10_000);
+        Scale(u32::try_from(rounded).unwrap_or(u32::MAX))
+    }
+
+    /// `amount` times this scale, rounded to the nearest and a half away from
+    /// nought, so a sign never flips; saturating at the ends of `i32`.
+    pub fn of(self, amount: i32) -> i32 {
+        let product = i64::from(amount) * i64::from(self.0);
+        let half = if product < 0 { -5_000 } else { 5_000 };
+        ((product + half) / 10_000).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    }
+
+    /// The scale as a whole percent, rounded to the nearest and a half up:
+    /// `Scale(10_650)` is 107.
+    pub fn percent(self) -> u32 {
+        ((u64::from(self.0) + 50) / 100) as u32
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,5 +441,34 @@ mod tests {
         assert_eq!(scale_pct(10, -150), 0);
         assert_eq!(scale_pct(10, 0), 10, "nought percent changes nothing");
         assert_eq!(scale_pct(i32::MAX, 100), i32::MAX, "saturates rather than wrapping");
+    }
+
+    #[test]
+    fn a_compounding_scale_is_one_point_oh_six_five_to_the_level_in_quarters() {
+        let at = |q| Scale::compounding(65, q).0;
+        assert_eq!([at(0), at(1), at(2), at(4), at(12), at(40), at(60)], [10_000, 10_159, 10_320, 10_650, 12_079, 18_771, 25_718]);
+        assert_eq!([at(-10), at(-40)], [8_543, 5_327]);
+    }
+
+    #[test]
+    fn a_scale_of_nought_per_level_is_whole_at_any_level() {
+        assert!((-200..=200).all(|q| Scale::compounding(0, q) == Scale::WHOLE));
+    }
+
+    #[test]
+    fn a_scale_rounds_an_amount_to_the_nearest_and_never_flips_its_sign() {
+        assert_eq!(Scale(12_079).of(4), 5);
+        assert_eq!(Scale(5_327).of(1), 1);
+        assert_eq!(Scale(5_327).of(-3), -2);
+        assert_eq!(Scale(10_000).of(7), 7);
+        assert_eq!(Scale(12_079).percent(), 121);
+        assert_eq!(Scale(10_650).percent(), 107);
+    }
+
+    #[test]
+    fn a_compounding_scale_never_overflows_at_any_level_a_game_could_reach() {
+        for q in -2_000..=2_000 {
+            let _ = Scale::compounding(65, q);
+        }
     }
 }

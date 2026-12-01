@@ -18,6 +18,7 @@ use atglyph_core::turn::BASE_ACTION_COST;
 use atglyph_core::{DiceRoll, Point};
 use atglyph_grid::{Footprint, TargetMode};
 use atglyph_rules::Hit;
+use atglyph_rules::arms::Scale;
 use atglyph_rules::damage::DamageKindId;
 use bevy::prelude::*;
 
@@ -183,6 +184,12 @@ pub struct ThrowAs {
     /// throw by hand. Nought from [`resolve`], which reads no item's;
     /// [`ThrowRules::by`] fills it in.
     pub accuracy: i32,
+    /// What its whole strike and its accuracy are scaled by for the level
+    /// of what it is made with, as [`Loadout::attack_scale`](crate::combat::Loadout::attack_scale)
+    /// reads one: the launcher's for a shot, its own for a throw by hand,
+    /// and [`Scale::WHOLE`] for a thing that does not compound. Whole from
+    /// [`resolve`], which reads no item's; [`ThrowRules::by`] fills it in.
+    pub scale: Scale,
 }
 
 /// How `own` flies from a thrower who reaches `reach`, launched by
@@ -207,6 +214,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
             penetration: l.penetration,
             scales_with: l.scales_with,
             accuracy: 0,
+            scale: Scale::WHOLE,
         });
     }
     let range = own.range.or(reach)?;
@@ -219,6 +227,7 @@ pub fn resolve(own: &Throwable, reach: Option<i32>, launcher: Option<(Entity, &L
         penetration: own.penetration,
         scales_with: own.scales_with,
         accuracy: 0,
+        scale: Scale::WHOLE,
     })
 }
 
@@ -237,6 +246,10 @@ pub struct ThrowRules<'w, 's> {
     launchers: Query<'w, 's, &'static Launcher>,
     tagged: Query<'w, 's, &'static Tagged>,
     accuracies: Query<'w, 's, &'static crate::combat::Accuracy>,
+    levels: Query<'w, 's, &'static crate::parts::ItemLevel>,
+    compounds: Query<'w, 's, &'static crate::combat::Compounds>,
+    requires: Query<'w, 's, &'static crate::combat::Requires>,
+    meets: Query<'w, 's, (), With<crate::combat::MeetsRequirements>>,
 }
 
 impl ThrowRules<'_, '_> {
@@ -256,6 +269,17 @@ impl ThrowRules<'_, '_> {
             self.registries.as_deref(),
             atglyph_rules::accuracy::Delivery::Thrown,
         )
+    }
+
+    /// What an attack `thrower` makes with `item` is scaled by, by the rule
+    /// [`Loadout::attack_scale`](crate::combat::Loadout::attack_scale)
+    /// reads, which needs what is worn and so is not to be had here.
+    fn scale(&self, thrower: Entity, item: Entity) -> Scale {
+        let Ok(rate) = self.compounds.get(item) else { return Scale::WHOLE };
+        let level = self.levels.get(item).map_or(0, |l| l.0);
+        let wielder = crate::combat::Wielder { stats: self.stats.get(thrower).ok().map(|s| &s.0), meets: self.meets.contains(thrower) };
+        let quarters = crate::combat::quarters_at(level, self.requires.get(item).ok(), wielder, self.combat.as_deref(), self.registries.as_deref());
+        Scale::compounding(rate.0, quarters)
     }
 
     /// Whether the game rolls a throw to hit before its target's shield is asked.
@@ -279,8 +303,10 @@ impl ThrowRules<'_, '_> {
         let launcher = worn.and_then(|w| w.worn().find_map(|(_, e)| self.launchers.get(e).ok().filter(|l| tags.contains(&l.ammo)).map(|l| (e, l))));
         let thrown = resolve(self.missiles.get(item).ok()?, self.reach(thrower), launcher)?;
         let lands_on_struck = self.landings.get(item).is_ok_and(crate::effects::Triggers::lands_on_struck);
-        let accuracy = self.accuracies.get(thrown.launched.unwrap_or(item)).map_or(0, |a| a.0);
-        Some(ThrowAs { aimed: thrown.aimed || lands_on_struck, accuracy, ..thrown })
+        // What it is made with: the launcher for a shot, itself by hand.
+        let with = thrown.launched.unwrap_or(item);
+        let accuracy = self.accuracies.get(with).map_or(0, |a| a.0);
+        Some(ThrowAs { aimed: thrown.aimed || lands_on_struck, accuracy, scale: self.scale(thrower, with), ..thrown })
     }
 }
 
@@ -418,7 +444,10 @@ pub(crate) struct ThrowLanding {
     penetration: u32,
     /// The percent its hit is scaled by, read as it left the hand, `None`
     /// for a throw that scales with no stat.
-    scale: Option<i32>,
+    scale_pct: Option<i32>,
+    /// What its strike's roll is scaled by for the level of what it is
+    /// made with, as [`ThrowAs::scale`].
+    scale: Scale,
 }
 
 impl crate::cue::Lands for ThrowLanding {}
@@ -487,7 +516,7 @@ pub(crate) fn resolve_throws(
             );
             atglyph_core::turn::scaled_cost(BASE_ACTION_COST, pace)
         };
-        let ThrowAs { range, strike, aimed, launched, penetration, scales_with, .. } = thrown_as;
+        let ThrowAs { range, strike, aimed, launched, penetration, scales_with, scale, .. } = thrown_as;
         let spares = |who: Entity| crate::combat::spared(throws.combat.as_deref(), &sides, actor, who);
         let Flight { struck, rests, .. } = flight(&map, &occupancy, pos.0, at, range, spares);
 
@@ -508,14 +537,14 @@ pub(crate) fn resolve_throws(
         // The flight, in the item's own glyph, landing on whoever it struck
         // wherever they are by the time it is seen.
         let struck = struck.filter(|who| alive.contains(*who));
-        let odds = struck.and_then(|who| marks.odds(actor, who, crate::accuracy::Attempt::Throw(&thrown_as), 0));
+        let odds = struck.and_then(|who| marks.odds(actor, who, crate::accuracy::Attempt::Throw(&thrown_as), 0, scale, 0));
         let to = struck.map(|who| Anchor::on(who, rests)).unwrap_or(Anchor::cell(rests));
         cues.write(Cued { actor, cue: Cue::Flight { from: Anchor::on(actor, pos.0), to, look: LookOf::Item(thrown) } });
-        let scale = scales_with.map(|stat| throws.scale_pct(actor, Some(stat)));
+        let scale_pct = scales_with.map(|stat| throws.scale_pct(actor, Some(stat)));
         // On the roll's bonus, as a blow's is, so it is floored where it is rolled.
         let bonus = throws.attack_bonus(actor);
         let strike = strike.map(|(kind, dice)| (kind, DiceRoll { bonus: dice.bonus + bonus, ..dice }));
-        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, aimed, launched, odds, penetration, scale };
+        let landing = ThrowLanding { actor, item: thrown, rests, struck, strike, aimed, launched, odds, penetration, scale_pct, scale };
         resolution.done_as(actor, cost, crate::turn::Pace::Attack);
         // The turn is spent on the throw. With something watching, the
         // knife is in the air until its flight has been seen, and lies
@@ -575,7 +604,7 @@ impl Defenders<'_, '_, '_> {
 /// by that moment and gone before anyone could pick it up; anything else
 /// lies where it came to rest.
 fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut CombatRng, on: &mut Defenders, reports: &mut ThrowReports) {
-    let ThrowLanding { actor, item, rests, struck, strike, aimed, launched, odds, penetration, scale } = landing;
+    let ThrowLanding { actor, item, rests, struck, strike, aimed, launched, odds, penetration, scale_pct, scale } = landing;
     commands.entity(item).insert((Position(rests), OnMap(map)));
     let target = struck.filter(|who| on.alive.contains(*who));
     // Rolled where the damage is rolled, as it lands, so a watched throw
@@ -604,9 +633,10 @@ fn land(landing: ThrowLanding, map: MapId, commands: &mut Commands, rng: &mut Co
     let struck = if missed || blocked.is_some() { None } else { target };
     if let (Some(target), Some((kind, dice))) = (struck, strike) {
         // Floored where it is rolled, as a blow is: a throw that rolls
-        // below nothing has missed, not healed.
-        let amount = dice.roll(&mut **rng).max(0);
-        let amount = scale.map_or(amount, |pct| atglyph_rules::arms::scale_pct(amount, pct));
+        // below nothing has missed, not healed. The whole roll is the
+        // thing's, so its level scales all of it.
+        let amount = scale.of(dice.roll(&mut **rng)).max(0);
+        let amount = scale_pct.map_or(amount, |pct| atglyph_rules::arms::scale_pct(amount, pct));
         reports.damage.write(DamageEvent::arriving(target, Hit::by(actor, kind, amount).piercing(penetration), crate::combat::DamageRoute::Thrown));
     }
     reports.events.write(ItemEvent::Thrown { actor, item, at: Position(rests), struck });
@@ -861,17 +891,17 @@ mod tests {
         let rangeless = Throwable::new(None, strike);
         assert_eq!(
             resolve(&rangeless, Some(6), None),
-            Some(ThrowAs { range: 6, effective: 2, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
+            Some(ThrowAs { range: 6, effective: 2, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0, scale: Scale::WHOLE })
         );
         assert_eq!(resolve(&rangeless, None, None), None, "no range and no reach: it cannot be thrown");
         let ranged = Throwable::new(Some(9), strike).effective_to(4);
         assert_eq!(
             resolve(&ranged, Some(6), None),
-            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0, scale: Scale::WHOLE })
         );
         assert_eq!(
             resolve(&ranged, None, None),
-            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0 })
+            Some(ThrowAs { range: 9, effective: 4, strike, aimed: true, launched: None, penetration: 0, scales_with: None, accuracy: 0, scale: Scale::WHOLE })
         );
     }
 
@@ -966,7 +996,8 @@ mod tests {
                 launched: Some(bow),
                 penetration: 0,
                 scales_with: None,
-                accuracy: 0
+                accuracy: 0,
+                scale: Scale::WHOLE
             })
         );
         assert_eq!(
@@ -979,7 +1010,8 @@ mod tests {
                 launched: None,
                 penetration: 0,
                 scales_with: None,
-                accuracy: 0
+                accuracy: 0,
+                scale: Scale::WHOLE
             })
         );
     }
@@ -1009,6 +1041,7 @@ mod tests {
             penetration: 0,
             scales_with: None,
             accuracy: 0,
+            scale: Scale::WHOLE,
         });
         let rangeless = Throwable::new(None, Some((kind, DiceRoll::flat(2))));
         assert_eq!(resolve(&rangeless, Some(5), Some((e, &launcher))), shot, "not the reach added to");
@@ -1120,6 +1153,43 @@ mod tests {
         let before = rig.hp(target);
         rig.throw(missile, 4);
         assert_eq!(rig.hp(target), before - 8, "the launcher's stat, not the arrow's: ten, twenty percent less");
+    }
+
+    /// A shot is scaled by its launcher's level and a throw by hand by the
+    /// level of the thing thrown, each the whole of its strike: a flat ten
+    /// at plus one is eleven, shot from a bow at plus one whatever the
+    /// arrow's own, or thrown as a dagger at plus one; a stone, which does
+    /// not compound, strikes for its ten.
+    #[test]
+    fn a_launched_shot_scales_by_its_launcher_and_a_throw_by_the_thing_thrown() {
+        use crate::combat::Compounds;
+        use crate::parts::ItemLevel;
+        let mut rig = Rig::new();
+        let kind = rig.sides.kind;
+        let ten = DiceRoll::flat(10);
+        let target = rig.mark(4);
+        rig.app.world_mut().entity_mut(target).insert(Health::full(100));
+        let bag = |rig: &mut Rig, bundle: (Throwable, Name)| {
+            let e = rig.app.world_mut().spawn((Item, bundle)).id();
+            rig.app.world_mut().get_mut::<Inventory>(rig.player).unwrap().items.push(e);
+            e
+        };
+        let bow = rig.launcher(0, true);
+        let shot = Launcher { ammo: atglyph_rules::TagId::from_raw(0), effective: 3, range: 9, strike: (kind, ten), penetration: 0, scales_with: None };
+        rig.app.world_mut().entity_mut(bow).insert((shot, ItemLevel(1), Compounds(65)));
+        let arrow = bag(&mut rig, (Throwable::new(Some(6), Some((kind, ten))), Name::new("arrow")));
+        rig.app.world_mut().entity_mut(arrow).insert((crate::items::Tagged(vec![atglyph_rules::TagId::from_raw(0)]), ItemLevel(10), Compounds(65)));
+        let dagger = bag(&mut rig, (Throwable::new(Some(6), Some((kind, ten))), Name::new("dagger")));
+        rig.app.world_mut().entity_mut(dagger).insert((ItemLevel(1), Compounds(65)));
+        let stone = bag(&mut rig, (Throwable::new(Some(6), Some((kind, ten))), Name::new("stone")));
+        let dealt = |rig: &mut Rig, item: Entity| {
+            let before = rig.hp(target);
+            rig.throw(item, 4);
+            before - rig.hp(target)
+        };
+        assert_eq!(dealt(&mut rig, arrow), 11, "the bow's level, not the arrow's");
+        assert_eq!(dealt(&mut rig, dagger), 11, "the dagger's own");
+        assert_eq!(dealt(&mut rig, stone), 10, "nothing to scale by");
     }
 
     /// A launched thing strikes for the launcher's roll alone: its own,

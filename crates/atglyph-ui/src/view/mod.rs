@@ -76,8 +76,8 @@ use crate::facet::Facet;
 /// a game's. A game that hides some of a thing's numbers keeps this on an
 /// actor before [`ViewSet::Collect`](crate::ViewSet::Collect), keeping on
 /// each wearer, say, what the level of every worn thing not yet known adds
-/// past its kind's plain numbers. Absent, or all nought, the
-/// panels show the true numbers, which is every game without the idea.
+/// past its kind's plain numbers. Absent, or all nought, the panels show
+/// the true numbers, which is every game without the idea.
 ///
 /// Each figure is taken off the true one: `armor` off the vitals' armor
 /// and the forecast's, `blow` and `shot` off the first roll of the blow and
@@ -87,9 +87,15 @@ use crate::facet::Facet;
 /// struck with lends it, and `shot_aim` off a shot's and a launched
 /// throw's, what the gun or the launcher lends, since a thing's own
 /// [`Accuracy`](atglyph_bevy::combat::Accuracy) counts only for the
-/// attacks made with it. A throw by hand takes off `accuracy` alone: what
-/// the thing thrown lends is its own, and one not yet known gives no
-/// chance at all. A view that took anything off says so with its
+/// attacks made with it. `blow_level` and `shot_level` are the levels of
+/// the thing struck with and of the gun or the launcher that are not known,
+/// taken off the level a [`Compounds`](atglyph_bevy::combat::Compounds)
+/// thing scales its attack's roll and accuracy by. A throw by hand takes
+/// off `accuracy` alone: what the thing thrown lends is its own, and one
+/// not yet known gives no chance at all. `evasion` is the other side's: it
+/// comes off the wearer's evasion in every chance to hit worked out
+/// against it, among the stat's adds, so a hold a status keeps it at holds
+/// as it does in play. A view that took anything off says so with its
 /// `seeming` flag, so the game can say why in its own words.
 #[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Seems {
@@ -107,14 +113,32 @@ pub struct Seems {
     /// Accuracy the gun or the launcher truly lends a shot past what it
     /// seems to.
     pub shot_aim: i32,
+    /// Levels of the thing struck with that are not known.
+    pub blow_level: i32,
+    /// Levels of the gun or the launcher that are not known.
+    pub shot_level: i32,
+    /// Evasion truly lent the wearer past what it seems to be.
+    pub evasion: i32,
 }
 
 impl Seems {
-    /// What a panel takes off the accuracy it shows each kind of attack
-    /// at, as [`Marksmanship::at_distance`](atglyph_bevy::accuracy::Marksmanship::at_distance)
-    /// takes it.
-    pub fn aim_shift(&self) -> atglyph_bevy::accuracy::AimShift {
-        atglyph_bevy::accuracy::AimShift { blow: -(self.accuracy + self.blow_aim), shot: -(self.accuracy + self.shot_aim) }
+    /// What a panel takes off the chance of `attacker` landing an attack
+    /// on `target`, as [`Marksmanship::at_distance`](atglyph_bevy::accuracy::Marksmanship::at_distance)
+    /// takes it: the attacker's accuracy and levels as its `Seems` says,
+    /// and the target's evasion as its own says. One with no `Seems` is
+    /// taken as it truly is.
+    ///
+    /// The one read of both sides, so a panel showing a chance to hit
+    /// cannot take the attacker's unknowns off and forget the target's.
+    pub fn aim(seems: &Query<&Seems>, attacker: Entity, target: Entity) -> atglyph_bevy::accuracy::AimShift {
+        let mine = seems.get(attacker).copied().unwrap_or_default();
+        atglyph_bevy::accuracy::AimShift {
+            blow: -(mine.accuracy + mine.blow_aim),
+            shot: -(mine.accuracy + mine.shot_aim),
+            blow_levels: mine.blow_level,
+            shot_levels: mine.shot_level,
+            evasion: seems.get(target).map_or(0, |theirs| theirs.evasion),
+        }
     }
 }
 
