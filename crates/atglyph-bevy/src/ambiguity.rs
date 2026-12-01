@@ -58,6 +58,7 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
         crate::remains::RemainsPlugin,
         crate::trade::TradePlugin,
         crate::tile_change::TileChangePlugin,
+        crate::search::SearchPlugin::light(30),
     ))
     .add_engine_effects();
     app
@@ -65,7 +66,7 @@ fn engine(stealth: crate::stealth::StealthPlugin) -> App {
 
 /// A name for each system an allowance names, for a failure to read by.
 fn names() -> Vec<(&'static str, TypeId)> {
-    use crate::{ability, combat, items, props, throwing};
+    use crate::{ability, combat, items, props, search, throwing};
     vec![
         ("items::resolve_items", id(items::resolve_items)),
         ("props::resolve_interactions", id(props::resolve_interactions)),
@@ -77,6 +78,7 @@ fn names() -> Vec<(&'static str, TypeId)> {
         ("throwing::land_throws", id(throwing::land_throws)),
         ("ability::resolve_abilities", id(ability::resolve_abilities)),
         ("ability::land_abilities", id(ability::land_abilities)),
+        ("search::resolve_searches", id(search::resolve_searches)),
     ]
 }
 
@@ -137,6 +139,7 @@ fn allowed(world: &World) -> Vec<Allowed> {
     let (attack, shot) = (id(combat::resolve_attacks), id(combat::land_shots));
     let (throw, thrown) = (id(throwing::resolve_throws), id(throwing::land_throws));
     let (ability, cast) = (id(ability::resolve_abilities), id(ability::land_abilities));
+    let search = id(crate::search::resolve_searches);
     let effects =
         ["Messages<Cued>", "Messages<DamageEvent>", "Messages<Heal>", "Messages<ApplyStatus>", "Messages<RemoveStatus>", "Messages<Plunged>", "EffectRng"];
     let pack = ["Messages<ItemEvent>", "Inventory", "Equipped", "Stack"];
@@ -192,7 +195,10 @@ fn allowed(world: &World) -> Vec<Allowed> {
             claimed(&[&pack[1..], &["Occupancy", "CueWait", "Messages<Cued>", "Messages<DamageEvent>", "Position", "Viewshed"]].concat()),
             resolved,
         ),
+        Allowed::pair(interact, search, claimed(&["Position", "Viewshed"]), resolved),
+        Allowed::pair(ability, search, claimed(&["Position", "Viewshed"]), resolved),
         // A resolver and what lands.
+        Allowed::pair(search, cast, on(&["Position", "Viewshed"]), landed),
         Allowed::pair(items, cast, on(&["Occupancy", "Position", "Viewshed"]), landed),
         Allowed::pair(items, thrown, on(&[&pack[..], &["Messages<Fired>"]].concat()), landed),
         Allowed::pair(items, shot, on(&["Messages<Fired>"]), landed),

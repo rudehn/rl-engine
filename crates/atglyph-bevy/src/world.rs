@@ -47,6 +47,9 @@ pub struct PlaceMap {
     pub locks: Vec<Lock>,
     /// Every cell still hiding what it is, walled over in its tiles.
     pub secrets: Vec<Secret>,
+    /// Every cell the light search has been made from, by its offset from
+    /// the place's top-left; empty, and no grid at all, until the first.
+    searched: BitGrid,
     /// The light everywhere in it before anything is lit, as its builder
     /// chose.
     pub ambient: atglyph_grid::Light,
@@ -75,6 +78,13 @@ impl PlaceMap {
     /// The whole place, in its own coordinates, loaded or not.
     pub fn bounds(&self) -> GridRect {
         self.ground.bounds()
+    }
+
+    /// Whether the light search has been made from `at`, which it is once
+    /// a cell for good, as [`SearchPlugin::light`](crate::search::SearchPlugin::light)
+    /// makes it.
+    pub fn searched_from(&self, at: Point) -> bool {
+        self.searched.contains(at - self.ground.bounds().origin())
     }
 
     /// The tile at `p`, or `None` off the place or, on a streamed place, on
@@ -324,6 +334,7 @@ impl WorldMap {
             spots: build.spots,
             locks: build.locks,
             secrets,
+            searched: BitGrid::new(0, 0),
             ambient: build.ambient,
             peaceful: build.peaceful,
             visited: false,
@@ -381,6 +392,25 @@ impl WorldMap {
             self.cost_epoch += 1;
         }
         found
+    }
+
+    /// Notes that the light search has been made from `at` on `map`, and
+    /// answers whether it had not been before: a cell off the place, or on
+    /// no place built, is never searched from.
+    ///
+    /// A grid the size of the place, made the first time one is noted, so
+    /// a place nobody searched keeps none and saves none.
+    pub(crate) fn note_searched_from(&mut self, map: MapId, at: Point) -> bool {
+        let Some(place) = self.places.get_mut(&map) else { return false };
+        let bounds = place.ground.bounds();
+        if !bounds.contains(at) {
+            return false;
+        }
+        if place.searched.width() != bounds.width || place.searched.height() != bounds.height {
+            place.searched = BitGrid::new(bounds.width, bounds.height);
+        }
+        let local = at - bounds.origin();
+        !place.searched.contains(local) && place.searched.insert(local)
     }
 
     /// Every built place whose tiles' own light is not up yet: each one
@@ -444,6 +474,7 @@ impl WorldMap {
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
+            searched: BitGrid::new(0, 0),
             ambient: layout.ambient,
             peaceful: layout.peaceful,
             visited: false,
@@ -779,6 +810,7 @@ impl WorldMap {
                         spots: p.spots.clone(),
                         locks: p.locks.clone(),
                         secrets: p.secrets.clone(),
+                        searched: p.searched.clone(),
                         ambient: p.ambient,
                         peaceful: p.peaceful,
                         visited: p.visited,
@@ -814,6 +846,7 @@ impl WorldMap {
                     spots: p.spots,
                     locks: p.locks,
                     secrets,
+                    searched: p.searched,
                     ambient: p.ambient,
                     peaceful: p.peaceful,
                     visited: p.visited,
@@ -894,6 +927,11 @@ pub struct PlaceSave {
     /// places had secrets, whose walls then stay walls.
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Every cell the light search has been made from; none in a save
+    /// written before there was one, and left out of a save where none
+    /// has.
+    #[serde(default = "unsearched", skip_serializing_if = "BitGrid::is_clear")]
+    pub searched: BitGrid,
     /// The light everywhere in it before anything is lit; dark in a save
     /// written before places carried their own.
     #[serde(default)]
@@ -911,6 +949,11 @@ pub struct PlaceSave {
 
 fn visited_by_default() -> bool {
     true
+}
+
+/// No cell searched from, and no grid to hold one.
+fn unsearched() -> BitGrid {
+    BitGrid::new(0, 0)
 }
 
 /// A streamed place as saved: its layout, the edits of every chunk that

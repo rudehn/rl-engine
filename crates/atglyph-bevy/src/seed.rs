@@ -150,6 +150,7 @@ pub(crate) const GAS_BREATH: SeedDomain = SeedDomain::engine(b"gas.breath");
 pub(crate) const TILE_CHANGE: SeedDomain = SeedDomain::engine(b"tiles.change");
 pub(crate) const CYCLE: SeedDomain = SeedDomain::engine(b"cycle");
 pub(crate) const RESTART: SeedDomain = SeedDomain::engine(b"restart");
+pub(crate) const SEARCH: SeedDomain = SeedDomain::engine(b"search");
 
 /// Every domain the engine draws under, by name: its streams, a place's
 /// loot and a piece's contents, the salts fire, gas and changing tiles hash a turn from,
@@ -181,6 +182,7 @@ pub const ENGINE_DOMAINS: &[(&str, SeedDomain)] = &[
     ("atglyph.tiles.change", TILE_CHANGE),
     ("atglyph.cycle", CYCLE),
     ("atglyph.restart", RESTART),
+    ("atglyph.search", SEARCH),
     ("atglyph.place", SeedDomain::engine(b"place")),
 ];
 

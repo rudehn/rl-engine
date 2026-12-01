@@ -114,6 +114,8 @@
 //! - [`trade`]: what a deal comes to, why it is refused and which pieces a
 //!   purse is drawn down by.
 //! - [`travel`]: who goes through a way behind whoever took it.
+//! - [`search`]: how likely a search of a strength is to find a hidden
+//!   cell at a distance, and how far it reaches.
 //! - [`accuracy`]: whether an attack lands, as a [`HitModel`] the game
 //!   chooses turning plain facts into [`Odds`] and the lines behind them.
 //!
@@ -121,7 +123,7 @@
 //! dependency weight and these all weigh the same: core, grid, serde and
 //! ron. The modules keep the seams the crates had. The older items are also
 //! re-exported at the root; the rule functions of [`arms`], [`bump`],
-//! [`charges`], [`effects`], [`items`], [`tiles`], [`trade`] and [`travel`], and the
+//! [`charges`], [`effects`], [`items`], [`search`], [`tiles`], [`trade`] and [`travel`], and the
 //! free functions the other modules gained with them, are reached through
 //! their module path.
 //!
@@ -160,6 +162,7 @@ pub mod pool;
 pub mod prefab;
 pub mod prop;
 pub mod role;
+pub mod search;
 pub mod stats;
 pub mod status;
 pub mod tag;

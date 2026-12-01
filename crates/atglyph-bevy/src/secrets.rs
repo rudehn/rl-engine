@@ -14,7 +14,11 @@
 //! Finding one is the spotting roll's, in [`props`](crate::props), which
 //! rolls for hidden props and secrets alike from the one stream: a secret
 //! is rolled for while any cell of it is in the player's sight, once for
-//! its whole group.
+//! its whole group. A game with [`SearchPlugin`](crate::search::SearchPlugin)
+//! finds them by searching too, a turn spent looking or the light search
+//! made once from every cell stood on, which rolls once for a group in
+//! sight and lit by how far its nearest such cell is. Both say what they
+//! found with the same [`Spotted`](crate::props::Spotted).
 //!
 //! A secret is kept by the place rather than spawned as an entity, the way
 //! a [`Lock`](crate::places::Lock) is, because it is a fact about a cell of
@@ -58,6 +62,33 @@ pub struct Secret {
     /// The opening it hides. Every cell of one shares it, and is found
     /// together.
     pub group: u32,
+}
+
+/// Every group among `cells`, as its cell nearest `from`, in group order:
+/// what one roll for a whole group is weighed by.
+///
+/// A `BTreeMap` by group, so the groups are rolled for in the same order
+/// on every run of a seed, whatever order their cells were listed in.
+/// Nearest by Chebyshev distance, the one a roll weighs, and among cells
+/// at the same distance by the straight line, so the cell named is the one
+/// square ahead rather than whichever was listed first. The caller passes
+/// only the cells a roll may reach, those in sight, so an unseen end of a
+/// wide mouth is never the one weighed.
+pub(crate) fn nearest_of_each_group<'a>(cells: impl IntoIterator<Item = &'a Secret>, from: Point) -> Vec<Secret> {
+    let mut groups: std::collections::BTreeMap<u32, Secret> = std::collections::BTreeMap::new();
+    for s in cells {
+        let nearest = groups.entry(s.group).or_insert(*s);
+        if nearness(from, s.at) < nearness(from, nearest.at) {
+            *nearest = *s;
+        }
+    }
+    groups.into_values().collect()
+}
+
+/// How near `at` is to `from`: Chebyshev first, then the straight line.
+fn nearness(from: Point, at: Point) -> (i32, i32) {
+    let (dx, dy) = (at.x - from.x, at.y - from.y);
+    (atglyph_core::geometry::chebyshev(from, at), dx * dx + dy * dy)
 }
 
 impl Secret {
