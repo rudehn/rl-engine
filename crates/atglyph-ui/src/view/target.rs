@@ -779,9 +779,9 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // Point blank is struck as a blow, so its odds are the blow's, at
         // the accuracy the user seems to have.
         let seems = reach.seems.get(user).copied().unwrap_or_default().aim_shift();
-        let shift = if point_blank { seems.blow } else { seems.shot };
-        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, shift));
-        view.seeming = shift != 0 && view.odds.is_some();
+        let (shift, levels) = if point_blank { (seems.blow, seems.blow_levels) } else { (seems.shot, seems.shot_levels) };
+        view.odds = target.filter(|_| legal).and_then(|who| reach.marks.fire_odds(&reach.loadout, user, who, view.cursor, &gun, seems));
+        view.seeming = (shift != 0 || levels != 0) && view.odds.is_some();
         view.targets.extend(target.filter(|_| legal).and_then(|who| reach.row(user, from, who)));
         view.cells = flies.landing.into_iter().collect();
         view.beyond = beyond(flies.landing.unwrap_or(from), view.cursor);
@@ -813,10 +813,16 @@ pub(crate) fn collect_target(mut view: ResMut<TargetView>, modals: Res<Modals>, 
         // one not yet known gives no chance, as its bag row gives no strike.
         // A launched throw is the launcher's shot, and one thrown by hand
         // lends what it lends itself, which is counted as it is.
+        // A launched throw is scaled by its launcher at the level it seems
+        // to have, and one by hand by its own, which is known or not
+        // shown at all.
         let seems = reach.seems.get(user).copied().unwrap_or_default();
-        let shift = if throwable.launched.is_some() { seems.aim_shift().shot } else { -seems.accuracy };
-        view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift));
-        view.seeming = shift != 0 && view.odds.is_some();
+        let (shift, scale, levels) = match throwable.launched {
+            Some(launcher) => (seems.aim_shift().shot, reach.loadout.attack_scale(user, launcher, seems.shot_level), seems.shot_level),
+            None => (-seems.accuracy, throwable.scale, 0),
+        };
+        view.odds = struck.filter(|_| !view.unknown).and_then(|who| reach.marks.odds(user, who, Attempt::Throw(&throwable), shift, scale));
+        view.seeming = (shift != 0 || levels != 0) && view.odds.is_some();
         // It lands on whoever it strikes, or wherever it comes to rest.
         let lands = match (thrown.struck, thrown.path.last()) {
             (Some(_), Some(end)) => *end,

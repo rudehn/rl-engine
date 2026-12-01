@@ -99,7 +99,7 @@ pub mod combat {
     pub use atglyph_rules::ability::{
         AbilityDef, AbilityId, Aim, Asks, Blocked, Cost, EffectArea, EffectSpec, Gates, Purse, Requirement, Targeting, TriggerSpec, blocked, read_args,
     };
-    pub use atglyph_rules::arms::ArmorRoll;
+    pub use atglyph_rules::arms::{ArmorRoll, Scale};
     pub use atglyph_rules::damage::{DamageStage, Hit, Resistances, TieredResistance, resolve};
     pub use atglyph_rules::forecast::{Combatant, Duel, Outlook, duel};
     pub use atglyph_rules::stats::{Modifier, ModifierSource, Op, StatChange, StatDef, StatId, Stats};

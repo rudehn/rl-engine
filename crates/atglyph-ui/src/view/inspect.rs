@@ -19,6 +19,7 @@ use atglyph_core::{DiceRoll, Point, geometry};
 use atglyph_render::Glyph;
 use atglyph_rules::Odds;
 use atglyph_rules::Relation;
+use atglyph_rules::arms::Scale;
 use atglyph_rules::forecast::{Combatant, Duel, duel};
 use bevy::prelude::*;
 
@@ -347,12 +348,18 @@ impl Duelists<'_, '_> {
         // Each side's blows are timed at its attack pace, which is its one
         // speed unless the paces are split.
         let (my_pace, their_pace) = (self.speeds.pace(me, Pace::Attack), self.speeds.pace(them, Pace::Attack));
+        // Each side's roll scaled by the level of the thing it would fight
+        // with once in reach, at the level its side seems to have.
+        let (my_scale, their_scale) =
+            (self.scale(me, &my_arms, apart, my_launch.as_ref(), &my_seems), self.scale(them, &their_arms, apart, their_launch.as_ref(), &their_seems));
         let mut asker = Combatant::closing(mine, self.loadout.armor(me).average() - my_seems.armor, my_pace, &my_resists, &my_arms, apart)
             .hitting(my_odds.as_ref().map_or(100, Odds::percent))
-            .guarding(my_guard);
+            .guarding(my_guard)
+            .scaled(my_scale);
         let mut other = Combatant::closing(theirs, self.loadout.armor(them).average() - their_seems.armor, their_pace, &their_resists, &their_arms, apart)
             .hitting(their_odds.as_ref().map_or(100, Odds::percent))
-            .guarding(their_guard);
+            .guarding(their_guard)
+            .scaled(their_scale);
         // A worn attack speed slows the blow the forecast counts, as it
         // slows the one that lands.
         asker.blow_cost = Some(self.loadout.attack_cost(me, asker.blow_cost));
@@ -361,6 +368,22 @@ impl Duelists<'_, '_> {
             self.stages.0.iter().map(|s| s.as_ref() as &dyn atglyph_rules::DamageStage<Entity>).collect();
         let forecast = duel(&asker, &other, &self.registries.damage_kinds, &stages);
         (forecast, my_odds, !(my_seems.is_true() && their_seems.is_true()))
+    }
+
+    /// What `who`'s attack is scaled by once in reach of a foe `apart`
+    /// cells off, as the arm `arms` would fight with is made: the thing it
+    /// strikes with for a blow, its gun or the launcher of `launched` for a
+    /// shot, each at the level `seems` says it seems to have.
+    fn scale(&self, who: Entity, arms: &atglyph_rules::forecast::Arms, apart: i32, launched: Option<&ThrowAs>, seems: &Seems) -> Scale {
+        let (with, unknown) = match arms.closing(apart) {
+            Some(atglyph_rules::arms::Reach::Melee) => (self.loadout.melee_with(who).and_then(|(from, _)| from), seems.blow_level),
+            Some(atglyph_rules::arms::Reach::Ranged) => match launched {
+                Some(shot) => (shot.launched, seems.shot_level),
+                None => (self.loadout.ranged_with(who).and_then(|(from, _)| from), seems.shot_level),
+            },
+            None => (None, 0),
+        };
+        with.map_or(Scale::WHOLE, |item| self.loadout.attack_scale(who, item, unknown))
     }
 
     /// The shot a launcher `who` wears has ready, when it has no gun of
@@ -625,7 +648,7 @@ mod tests {
         let rolled = stage
             .app
             .world_mut()
-            .run_system_once(move |marks: Marksmanship| marks.odds(player, rat, atglyph_bevy::Attempt::Blow, 0).map(|o| o.percent()))
+            .run_system_once(move |marks: Marksmanship| marks.odds(player, rat, atglyph_bevy::Attempt::Blow, 0, Scale::WHOLE).map(|o| o.percent()))
             .unwrap();
         assert_eq!((shown, rolled), (100, Some(100)), "the panel shows what the roll uses: a sleeper cannot dodge");
     }
@@ -1113,6 +1136,35 @@ mod tests {
         };
         assert_eq!(blows_to_fell(false), Some(3), "10 health, a blow of 4");
         assert_eq!(blows_to_fell(true), Some(2), "10 health, a blow of 4 grown by 50 percent is 6");
+    }
+
+    /// The look panel's forecast scales the player's blow by its blade's
+    /// compounding level as the player knows it: a flat four at plus ten is
+    /// 7.5 a blow and fells ten health in two, and with all ten levels not
+    /// known it is four and takes three, and the view says it is seeming.
+    #[test]
+    fn the_forecast_scales_the_players_blow_by_its_blades_level_as_the_player_knows_it() {
+        let forecast = |unknown: i32| {
+            let mut stage = stage();
+            let kind = stage.kind;
+            stage.actor("a weakling", 'w', 1, 0);
+            let shape = atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0));
+            let blade = stage
+                .app
+                .world_mut()
+                .spawn((Item, Wearable(shape.clone()), MeleeAttack::new(kind, atglyph_core::DiceRoll::flat(4)), ItemLevel(10), Compounds(65)))
+                .id();
+            let mut worn = atglyph_rules::Equipment::with_slot_count(1);
+            worn.equip(blade, &shape).unwrap();
+            stage.app.world_mut().entity_mut(stage.player).insert(Equipped(worn));
+            stage.app.world_mut().entity_mut(stage.player).insert(Seems { blow_level: unknown, ..Default::default() });
+            stage.tick();
+            stage.press(CursorKeys::default().look);
+            let view = stage.app.world().resource::<InspectView>();
+            (view.duel.expect("a duel").turns_to_fell, view.seeming)
+        };
+        assert_eq!(forecast(0), (Some(2), false), "at its level");
+        assert_eq!(forecast(10), (Some(3), true), "as it seems");
     }
 
     /// A subject that adds its own blow to the blade it wears is forecast

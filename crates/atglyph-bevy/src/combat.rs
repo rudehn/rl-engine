@@ -1240,13 +1240,8 @@ impl Loadout<'_, '_> {
     /// set no rate.
     pub fn attack_quarters(&self, who: Entity, item: Entity, unknown: i32) -> i32 {
         let level = self.levels.get(item).map_or(0, |l| l.0);
-        let quarters = 4 * (level - unknown);
-        let (Ok(need), Some(rules), Some(registries)) = (self.requires.get(item), self.rules.as_deref(), self.registries.as_deref()) else { return quarters };
-        if self.meets.contains(who) {
-            return quarters;
-        }
-        let value = self.stats.get(who).map_or(0, |s| s.0.value(need.stat, &registries.stats));
-        quarters + if value >= need.at { (value - need.at) * rules.over_quarters } else { -(need.at - value) * rules.short_quarters }
+        let wielder = Wielder { stats: self.stats.get(who).ok().map(|s| &s.0), meets: self.meets.contains(who) };
+        quarters_at(level - unknown, self.requires.get(item).ok(), wielder, self.rules.as_deref(), self.registries.as_deref())
     }
 
     /// What an attack `who` makes with `item` is scaled by: its
@@ -1555,6 +1550,30 @@ pub fn attack_scale_pct(stats: Option<&atglyph_rules::Stats>, registries: Option
     }
 }
 
+/// Who wields a thing, as what it needs is weighed against them: their
+/// stats, and whether they meet every need whatever their stats.
+pub(crate) struct Wielder<'a> {
+    pub(crate) stats: Option<&'a atglyph_rules::Stats>,
+    pub(crate) meets: bool,
+}
+
+/// The quarter levels an attack with a thing at `level` counts as being at:
+/// four a level, plus [`CombatRules::over_quarters`] a point of the
+/// wielder's stat over what `need` asks and less
+/// [`CombatRules::short_quarters`] a point short, unless the wielder
+/// meets every need or there are no rules or no registries to read the
+/// stat by. The one rule [`Loadout::attack_quarters`] and a throw's scale
+/// share, so a blow and a throw with one thing agree.
+pub(crate) fn quarters_at(level: i32, need: Option<&Requires>, wielder: Wielder, rules: Option<&CombatRules>, registries: Option<&Registries>) -> i32 {
+    let quarters = 4 * level;
+    let (Some(need), Some(rules), Some(registries)) = (need, rules, registries) else { return quarters };
+    if wielder.meets {
+        return quarters;
+    }
+    let value = wielder.stats.map_or(0, |s| s.value(need.stat, &registries.stats));
+    quarters + if value >= need.at { (value - need.at) * rules.over_quarters } else { -(need.at - value) * rules.short_quarters }
+}
+
 /// The value of the attack stat `rules` names for `delivery` on an attacker
 /// with `stats`, to add to the bonus of the roll it strikes with; zero when
 /// the game names none, the attacker has no stats, or there is no registry.
@@ -1592,7 +1611,7 @@ struct ChosenAttack {
     penetration: u32,
     /// The percent its whole hit is scaled by, `None` for an attack that
     /// scales with no stat.
-    scale: Option<i32>,
+    scale_pct: Option<i32>,
 }
 
 /// Turns attack intents into damage events: a melee strike on an
@@ -1683,7 +1702,7 @@ pub(crate) fn resolve_attacks(
                 shape: m.shape,
                 unaware: m.unaware.or(house),
                 penetration: m.penetration,
-                scale: m.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
+                scale_pct: m.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
             }),
             Some(atglyph_rules::arms::Reach::Ranged) => gun.map(|(from, r)| ChosenAttack {
                 from,
@@ -1696,11 +1715,11 @@ pub(crate) fn resolve_attacks(
                 shape: r.shape,
                 unaware: None,
                 penetration: r.penetration,
-                scale: r.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
+                scale_pct: r.scales_with.map(|stat| loadout.scale_pct(actor, Some(stat))),
             }),
             None => None,
         };
-        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware, penetration, scale }) = chosen else {
+        let Some(ChosenAttack { from, ranged, kind, dice, also, cost, look, shape, unaware, penetration, scale_pct }) = chosen else {
             resolution.done(actor, atglyph_core::turn::BASE_ACTION_COST);
             continue;
         };
@@ -1741,7 +1760,10 @@ pub(crate) fn resolve_attacks(
             strikes: loadout.strikes(actor),
             penetration,
             unaware,
-            scale,
+            scale_pct,
+            // Scaled by the thing it is made with, its roll and its
+            // accuracy alike; an attack of the attacker's own is whole.
+            scale: from.map_or(Scale::WHOLE, |item| loadout.attack_scale(actor, item, 0)),
             carried,
             own,
         };
@@ -1796,7 +1818,11 @@ struct Swing<'a> {
     penetration: u32,
     /// What it is worth on the unaware, in percent, `None` nothing more.
     unaware: Option<u32>,
-    scale: Option<i32>,
+    /// The percent its whole hit is scaled by for the stat it grows with.
+    scale_pct: Option<i32>,
+    /// What `dice`'s roll and the accuracy are scaled by for the level of
+    /// the thing it is made with: [`Loadout::attack_scale`].
+    scale: Scale,
     /// The thing's triggers that answer `hit`, taken as it struck.
     carried: Option<crate::effects::Triggers>,
     /// The attacker's own triggers that answer `hit`.
@@ -1837,11 +1863,11 @@ fn meet(
     // the hit is drawn first and the shield is asked only of a blow that
     // would have hit.
     let (blocked, wide) = if dodge_first {
-        let wide = marks.odds(actor, foe, swing.attempt, swing.accuracy).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale).is_some_and(|odds| !odds.roll(&mut **rng));
         (if wide { None } else { guarding.block(foe, actor, swing.reach, rng) }, wide)
     } else {
         let blocked = guarding.block(foe, actor, swing.reach, rng);
-        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, swing.accuracy).is_some_and(|odds| !odds.roll(&mut **rng));
+        let wide = blocked.is_none() && marks.odds(actor, foe, swing.attempt, swing.accuracy, swing.scale).is_some_and(|odds| !odds.roll(&mut **rng));
         (blocked, wide)
     };
     // Read as the blow is rolled. The blow is what wakes the one it lands
@@ -1855,11 +1881,15 @@ fn meet(
         // missed, and the pipeline would read a negative one as a heal. A
         // roll beside it is summed in first, so the two are one hit and
         // armor meets them once. Rolled best of `tries`, each floored as a
-        // single roll is.
+        // single roll is. The thing's own roll is scaled by its level, and
+        // what is beside it, an own blow and the extra strikes, is not.
         let rolled = (0..swing.tries)
-            .map(|_| match swing.also {
-                Some(also) => (swing.dice.roll(&mut **rng) + also.roll(&mut **rng)).max(0),
-                None => swing.dice.roll_at_least(&mut **rng, 0),
+            .map(|_| {
+                let own = swing.scale.of(swing.dice.roll(&mut **rng));
+                match swing.also {
+                    Some(also) => (own + also.roll(&mut **rng)).max(0),
+                    None => own.max(0),
+                }
             })
             .max()
             .unwrap_or(0);
@@ -1867,7 +1897,7 @@ fn meet(
         hits.extend(swing.strikes.iter().map(|(kind, dice)| Hit::by(actor, *kind, dice.roll_at_least(&mut **rng, 0)).piercing(swing.penetration)));
         for hit in &mut hits {
             hit.amount = atglyph_rules::arms::scale_unaware(hit.amount, worth);
-            if let Some(pct) = swing.scale {
+            if let Some(pct) = swing.scale_pct {
                 hit.amount = atglyph_rules::arms::scale_pct(hit.amount, pct);
             }
         }
@@ -2008,7 +2038,8 @@ pub(crate) fn resolve_free_strikes(
             strikes: Vec::new(),
             penetration: blow.penetration,
             unaware: blow.unaware.or(house),
-            scale: blow.scales_with.map(|stat| loadout.scale_pct(attacker, Some(stat))),
+            scale_pct: blow.scales_with.map(|stat| loadout.scale_pct(attacker, Some(stat))),
+            scale: loadout.attack_scale(attacker, with, 0),
             carried,
             own,
         };
@@ -4758,6 +4789,110 @@ mod tests {
         }
     }
 
+    /// What a thing's compounding level, and what its wielder has of what
+    /// it needs, do to the blows struck with it.
+    mod scaled_blows {
+        use super::*;
+        use crate::parts::ItemLevel;
+        use atglyph_rules::StatDef;
+        use atglyph_rules::arms::Scale;
+
+        /// A player whose own blow is a flat five, marked [`AddsOwnBlow`]
+        /// when `adds`, wielding a flat ten at `level` that compounds 6.5%
+        /// a level and, when `needs`, needs 14 of strength, with `strength`
+        /// of it and an accuracy of a hundred, beside a foe of a thousand
+        /// health. A point over a need is a quarter level and a point short
+        /// ten. Every attack's accuracy is kept in the [`Asked`] given back.
+        fn wielding(level: i32, adds: bool, strength: i32, needs: bool) -> (App, Entity, Entity, Asked) {
+            use atglyph_rules::{EquipShape, Equipment, SlotId};
+            let (mut app, _, player, foes) = crowd_with(|_| {}, 0, |kind| MeleeAttack::new(kind, DiceRoll::flat(5)), &[((1, 0), THEIRS)]);
+            let kind = app.world().get::<MeleeAttack>(player).unwrap().kind;
+            let stats = Registry::from_defs(vec![StatDef::new("strength", 0), StatDef::new("accuracy", 0)]).unwrap();
+            let (might, aim) = (stats.expect("strength"), stats.expect("accuracy"));
+            app.world_mut().resource_mut::<Registries>().stats = stats;
+            {
+                let mut rules = app.world_mut().resource_mut::<CombatRules>();
+                rules.accuracy = Some(aim);
+                rules.over_quarters = 1;
+                rules.short_quarters = 10;
+            }
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(might, strength);
+            block.set_base(aim, 100);
+            let hand = EquipShape::in_slot(SlotId::from_raw(0));
+            let blade = app
+                .world_mut()
+                .spawn((crate::items::Item, MeleeAttack::new(kind, DiceRoll::flat(10)), crate::items::Wearable(hand.clone()), ItemLevel(level), Compounds(65)))
+                .id();
+            if needs {
+                app.world_mut().entity_mut(blade).insert(Requires { stat: might, at: 14 });
+            }
+            let mut worn = Equipment::with_slot_count(1);
+            worn.equip(blade, &hand).unwrap();
+            app.world_mut().entity_mut(player).insert((crate::items::Inventory { items: vec![blade] }, crate::items::Equipped(worn), StatBlock(block)));
+            if adds {
+                app.world_mut().entity_mut(player).insert(AddsOwnBlow);
+            }
+            let asked = Asked::default();
+            app.insert_resource(crate::accuracy::HitRules(Box::new(asked.clone())));
+            app.update();
+            (app, player, foes[0], asked)
+        }
+
+        /// A flat ten at plus ten lands nineteen: ten times 1.065 to the
+        /// tenth, 1.8771, rounded.
+        #[test]
+        fn a_blow_with_a_compounding_weapon_lands_its_roll_scaled_by_the_level() {
+            assert_eq!(Scale::compounding(65, 40).of(10), 19);
+            let (mut app, player, foe, _) = wielding(10, false, 14, false);
+            attack(&mut app, player, foe);
+            assert_eq!(1000 - hp(&app, foe), 19);
+        }
+
+        /// An actor that adds its own blow to its weapon's strikes for the
+        /// weapon's roll scaled and its own as it is: nineteen and five.
+        #[test]
+        fn a_monster_s_own_blow_beside_its_weapon_is_not_scaled() {
+            let (mut app, player, foe, _) = wielding(10, true, 14, false);
+            attack(&mut app, player, foe);
+            assert_eq!(1000 - hp(&app, foe), 24);
+        }
+
+        /// One of a hundred accuracy striking with a thing at plus one is
+        /// rolled at 106.5, rounded up.
+        #[test]
+        fn the_accuracy_a_model_sees_is_scaled_by_the_attack_s_level() {
+            let (mut app, player, foe, asked) = wielding(1, false, 14, false);
+            attack(&mut app, player, foe);
+            assert_eq!(*asked.0.lock().unwrap(), vec![Some(107)]);
+        }
+
+        /// Four short of fourteen is forty quarter levels down, ten levels:
+        /// both the blow's ten and the accuracy's hundred are taken to
+        /// 0.5327 of themselves.
+        #[test]
+        fn a_shortfall_lowers_a_blow_s_damage_and_its_accuracy_together() {
+            let (mut app, player, foe, asked) = wielding(0, false, 10, true);
+            attack(&mut app, player, foe);
+            assert_eq!(1000 - hp(&app, foe), 5, "the blow");
+            assert_eq!(*asked.0.lock().unwrap(), vec![Some(53)], "and its accuracy");
+        }
+    }
+
+    /// A free strike is scaled by the thing it names: the second thing, at
+    /// plus nought, strikes for its two whatever the first is at, and the
+    /// first, a flat five at plus ten, for nine.
+    #[test]
+    fn a_free_strike_scales_by_the_thing_it_strikes_with() {
+        let (mut app, player, [five, two, _], [beside, _]) = free_striker(|_| {});
+        app.world_mut().entity_mut(five).insert((crate::parts::ItemLevel(10), Compounds(65)));
+        app.world_mut().entity_mut(two).insert((crate::parts::ItemLevel(0), Compounds(65)));
+        free_strike(&mut app, player, beside, two, false);
+        assert_eq!(1000 - hp(&app, beside), 2, "the second thing, unscaled");
+        free_strike(&mut app, player, beside, five, false);
+        assert_eq!(1000 - hp(&app, beside), 2 + 9, "the first, at its level");
+    }
+
     /// A stat named for one way of attacking, read by that way alone.
     mod delivery_stats {
         use super::*;
@@ -4814,7 +4949,7 @@ mod tests {
                 Delivery::Shot => crate::accuracy::Attempt::Shot(&gun),
                 Delivery::Thrown => crate::accuracy::Attempt::Throw(&thrown),
             };
-            marks.odds(who, target, attempt, 0).map(|o| o.hits)
+            marks.odds(who, target, attempt, 0, Scale::WHOLE).map(|o| o.hits)
         }
 
         #[test]
