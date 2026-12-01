@@ -510,6 +510,8 @@ mod tests {
         assert!((shielded - 1.5).abs() < 0.01, "one armor takes exactly one, got {shielded}");
     }
 
+    /// A forecast rolls nothing, so a stage that rounds by chance is
+    /// handed the middle of the range.
     #[test]
     fn the_forecast_hands_a_stage_the_even_draw() {
         use std::cell::RefCell;
