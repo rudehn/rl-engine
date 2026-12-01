@@ -601,6 +601,49 @@ mod tests {
         assert_eq!(health(&app, player), before, "and not at all once dead");
     }
 
+    /// A creature on a map that is not the one played counts no time
+    /// towards its pulse while it is there, so it is owed nothing on its
+    /// return.
+    #[test]
+    fn a_creature_on_another_map_counts_no_time_towards_its_pulse() {
+        let (mut app, player, _) = rig(None, None, MEND_ON_USE);
+        let at = app.world().get::<Position>(player).unwrap().0;
+        let creature = pulsing_creature(&mut app, at.offset(1, 0), 300);
+        app.world_mut().entity_mut(creature).insert(crate::places::OnMap(crate::places::MapId(7)));
+        let now = app.world().resource::<Turns>().now();
+        wait_until(&mut app, player, now + 500);
+        assert_eq!(app.world().get::<crate::effects::PulseTimer>(creature).map(|c| c.progress), Some(0), "nothing counted elsewhere");
+        assert_eq!(health(&app, player), 10, "and nothing landed");
+    }
+
+    /// A creature a game gives a pulse trigger itself, its `Triggers`
+    /// inserted outright rather than through `ActorParts`, pulses on its
+    /// period; the same triggers put on again keep the count, and triggers
+    /// with no pulse put on in their place stop it.
+    #[test]
+    fn a_creature_given_a_pulse_trigger_outright_pulses_and_stops_when_its_triggers_lose_it() {
+        let (mut app, player, _) = rig(None, None, MEND_ON_USE);
+        let at = app.world().get::<Position>(player).unwrap().0;
+        let pulsing =
+            triggers_of(&app, r#"[(on: "pulse", every: 100, area: Burst(radius: 1), effects: [(kind: "Harm", args: (kind: "kinetic", roll: "1"))])]"#);
+        let creature = app.world_mut().spawn((Actor, Blocks, Position(at.offset(1, 0)), Health::full(10), pulsing.clone())).id();
+        let now = app.world().resource::<Turns>().now();
+        wait_until(&mut app, player, now + 100);
+        let before = health(&app, player);
+        wait_until(&mut app, player, now + 400);
+        assert_eq!(before - health(&app, player), 3, "once a turn for three turns");
+        let mut clock = app.world_mut().get_mut::<crate::effects::PulseTimer>(creature).expect("a clock from its triggers");
+        clock.progress = 40;
+        app.world_mut().entity_mut(creature).insert(pulsing);
+        assert_eq!(app.world().get::<crate::effects::PulseTimer>(creature).map(|c| c.progress), Some(40), "the same period keeps its count");
+        let quiet = triggers_of(&app, MEND_ON_USE);
+        app.world_mut().entity_mut(creature).insert(quiet);
+        let before = health(&app, player);
+        wait_until(&mut app, player, now + 700);
+        assert_eq!(health(&app, player), before, "and no pulse once its triggers have none");
+        assert!(app.world().get::<crate::effects::PulseTimer>(creature).is_none(), "nor a clock to count one");
+    }
+
     /// A creature that appears with the clock mid-count counts its own
     /// period from where it appeared, not from the clock's nought nor from
     /// whenever the clock last came round to a multiple of it.

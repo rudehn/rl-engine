@@ -914,7 +914,7 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
     /// [`Notice`], [`Hearing`], [`DarkSight`] with its [`OwnDarkSight`], the attacks,
     /// [`LightSource`], [`Grants`], what it holds for life in [`ActiveStatuses`]
     /// and [`StatBlock`], `WhileHolding`, [`Triggers`], [`Resists`], [`Drops`],
-    /// [`LeavesRemains`], [`PulseTimer`](crate::effects::PulseTimer) for a `pulse` trigger and [`Mind`]. `registries` holds the statuses it
+    /// [`LeavesRemains`] and [`Mind`]; the effects keep a [`PulseTimer`](crate::effects::PulseTimer) from the triggers. `registries` holds the statuses it
     /// holds.
     ///
     /// Not [`Actor`](crate::components::Actor) or where it stands: a game spawns those with its own
@@ -978,9 +978,6 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
         }
         if !self.triggers.0.is_empty() {
             e.insert(self.triggers.clone());
-        }
-        if let Some(every) = self.triggers.pulse_every() {
-            e.insert(crate::effects::PulseTimer::every(every.max(1)));
         }
         if self.resists != Resistances::new() {
             e.insert(Resists(self.resists.clone()));

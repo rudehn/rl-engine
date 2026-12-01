@@ -298,16 +298,27 @@ impl Triggers {
     }
 }
 
-/// An actor's own clock: its `pulse` trigger comes round every `every`
+/// An actor's own clock: its `pulse` triggers come round every `every`
 /// hundredths of a step it is alive and on the current map, with `progress`
 /// counted towards the next.
 ///
-/// What a pulse does is the actor's `pulse` trigger, landed over its cell
+/// What a pulse does is the actor's `pulse` triggers, landed over its cell
 /// from the actor as its source, so an aura that lights the cells round it
 /// is a pulse, and the actor itself is passed by as it is by any of its own
-/// triggers. Written when the actor is made from [`ActorParts`], from the
-/// period of its first `pulse` trigger, or by hand with [`PulseTimer::every`].
-/// A worn thing's clock is [`WornTimer`](crate::items::WornTimer).
+/// triggers. Every one of them lands on each pulse, on the period of the
+/// first: a second `pulse` trigger with an `every` of its own is not a
+/// second clock, so an actor that does two things on two periods carries
+/// one trigger at their common period and lets each roll its own odds.
+/// A pulse is the actor's own time, not a turn it acts on: it comes round
+/// while the actor sleeps, is held or is otherwise kept from acting, as it
+/// does for a worn thing whose wearer is.
+///
+/// Kept by [`EffectsPlugin`](crate::effects::EffectsPlugin) from the actor's
+/// [`Triggers`] however they were put on, by [`ActorParts`], by a game's own
+/// insert or by a load: an actor whose triggers carry a pulse gets a clock of
+/// the first pulse's period, one whose triggers no longer carry one loses
+/// it, and triggers put on again with the same period keep the count. A
+/// worn thing's clock is [`WornTimer`](crate::items::WornTimer).
 ///
 /// The count starts at the first pass the actor stands in, as a
 /// worn thing's starts when it is put on, so nobody is owed time from
@@ -327,6 +338,48 @@ impl PulseTimer {
     pub fn every(every: u32) -> Self {
         Self { every, progress: 0 }
     }
+}
+
+/// Keeps an actor's [`PulseTimer`] to its [`Triggers`] when they are put on,
+/// put on again, or taken off, and when the thing carrying them becomes an
+/// actor: observers rather than a system in the turn, so a clock is there
+/// the moment its actor is, for a load to set its count on.
+///
+/// Through a command, since `Remove` is seen while the triggers are still
+/// on, and the clock is decided by what the entity carries once it runs.
+fn keep_pulse_timer(entity: Entity) -> impl FnOnce(&mut World) {
+    move |world: &mut World| {
+        let Ok(mut e) = world.get_entity_mut(entity) else { return };
+        if !e.contains::<crate::components::Actor>() {
+            return;
+        }
+        let every = e.get::<Triggers>().and_then(Triggers::pulse_every).map(|n| n.max(1));
+        match (every, e.get::<PulseTimer>().map(|c| c.every)) {
+            (Some(every), Some(had)) if every == had => {}
+            (Some(every), _) => {
+                e.insert(PulseTimer::every(every));
+            }
+            (None, Some(_)) => {
+                e.remove::<PulseTimer>();
+            }
+            (None, None) => {}
+        }
+    }
+}
+
+/// [`keep_pulse_timer`] for triggers put on, or put on again.
+pub(crate) fn pulse_on_triggers(put: On<Insert, Triggers>, mut commands: Commands) {
+    commands.queue(keep_pulse_timer(put.entity));
+}
+
+/// [`keep_pulse_timer`] for triggers taken off.
+pub(crate) fn pulse_off_triggers(taken: On<Remove, Triggers>, mut commands: Commands) {
+    commands.queue(keep_pulse_timer(taken.entity));
+}
+
+/// [`keep_pulse_timer`] for a carrier of triggers that becomes an actor.
+pub(crate) fn pulse_on_actor(made: On<Add, crate::components::Actor>, mut commands: Commands) {
+    commands.queue(keep_pulse_timer(made.entity));
 }
 
 /// Counts each living actor's [`PulseTimer`] on by the time that passed

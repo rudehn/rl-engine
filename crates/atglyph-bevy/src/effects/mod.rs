@@ -697,6 +697,9 @@ impl Plugin for EffectsPlugin {
             .reads::<Cued>()
             .add_airborne::<UseLanding>()
             // What came down this pass, then what was set off in it.
+            .add_observer(pulse_on_triggers)
+            .add_observer(pulse_off_triggers)
+            .add_observer(pulse_on_actor)
             .add_systems(Turn, (report_remnants, land_aimed_uses, pulse_actors, land_triggers).chain().in_set(ResolveSet::Triggers))
             .add_systems(Turn, report_died.in_set(crate::plugin::TurnSet::React))
             .add_systems(Last, bury_remnants.in_set(crate::plugin::EndOfFrame::Bury));
