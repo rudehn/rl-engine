@@ -35,7 +35,7 @@ use crate::app::EngineApp;
 use atglyph_core::{DiceRoll, Point, geometry};
 use atglyph_rules::ability::ParticleLook;
 use atglyph_rules::accuracy::Delivery;
-use atglyph_rules::arms::{ArmorRoll, Versatile};
+use atglyph_rules::arms::{ArmorRoll, Scale, Versatile};
 use atglyph_rules::damage::{DamageKindId, Defender, SubtractArmor};
 use atglyph_rules::parts::{Melee, Ranged};
 use atglyph_rules::{DamageStage, FactionId, Factions, Hit, Relation, Resistances, StatId, StatusId};
@@ -44,6 +44,7 @@ use bevy::prelude::*;
 use crate::components::{Actor, Blocks, MyTurn, Player, Position};
 use crate::cue::{AddAirborne, Airborne, Anchor, Cue, CueWait, Cued, LookOf};
 use crate::items::{Equipped, Item};
+use crate::parts::ItemLevel;
 use crate::places::{MapId, OnMap};
 use crate::registries::Registries;
 use crate::status::StatBlock;
@@ -437,7 +438,36 @@ pub struct CombatRules {
     /// Whether a target that has not noticed its attacker has no evasion:
     /// see [`unaware_cannot_dodge`](Self::unaware_cannot_dodge).
     pub unaware_cannot_dodge: bool,
+    /// Quarter levels a point of a stat over an item's [`Requires`] adds to
+    /// its attack scale: see [`requirements`](Self::requirements).
+    pub over_quarters: i32,
+    /// Quarter levels a point short of an item's [`Requires`] takes off its
+    /// attack scale: see [`requirements`](Self::requirements).
+    pub short_quarters: i32,
 }
+
+/// What an item asks of whoever wields it: `at` or more of `stat`. A surplus
+/// earns and a shortfall costs quarter levels of attack scale by
+/// [`CombatRules::requirements`]; with no rate set it counts for nothing.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Requires {
+    /// The stat the wielder's value is read from.
+    pub stat: StatId,
+    /// The value that meets the need exactly.
+    pub at: i32,
+}
+
+/// Tenths of a percent an item's attacks scale by a level, compounding: 65
+/// is 1.065 a level. Set from the level part's `compound`; the scale is read
+/// with [`Loadout::attack_scale`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Compounds(pub u32);
+
+/// An actor that meets every requirement exactly, whatever its stats: what
+/// it wields scales by its level alone, as for one who is told what it
+/// needs and never falls short.
+#[derive(Component, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MeetsRequirements;
 
 /// How far an actor throws a thing that names no range of its own: `base`,
 /// plus its value of `stat` when one is named.
@@ -475,6 +505,8 @@ impl CombatRules {
             spares: Vec::new(),
             dodge_first: false,
             unaware_cannot_dodge: false,
+            over_quarters: 0,
+            short_quarters: 0,
         }
     }
 
@@ -496,6 +528,16 @@ impl CombatRules {
     /// or without stealth.
     pub fn unaware_cannot_dodge(mut self) -> Self {
         self.unaware_cannot_dodge = true;
+        self
+    }
+
+    /// A wielder's surplus over an item's [`Requires`] counts `over_quarters`
+    /// quarter levels a point toward its attack scale, and a shortfall takes
+    /// off `short_quarters` a point. Both nought, as in [`new`](Self::new),
+    /// counts a requirement for nothing.
+    pub fn requirements(mut self, over_quarters: i32, short_quarters: i32) -> Self {
+        self.over_quarters = over_quarters;
+        self.short_quarters = short_quarters;
         self
     }
 
@@ -1112,6 +1154,10 @@ pub struct Loadout<'w, 's> {
     spent: Query<'w, 's, &'static crate::consumable::Consumable>,
     dry: Query<'w, 's, (), With<crate::ammo::Dry>>,
     stats: Query<'w, 's, &'static StatBlock>,
+    levels: Query<'w, 's, &'static ItemLevel>,
+    compounds: Query<'w, 's, &'static Compounds>,
+    requires: Query<'w, 's, &'static Requires>,
+    meets: Query<'w, 's, (), With<MeetsRequirements>>,
     rules: Option<Res<'w, CombatRules>>,
     registries: Option<Res<'w, Registries>>,
     /// Whether the paces are split, which decides how attack speeds total
@@ -1185,6 +1231,29 @@ impl Loadout<'_, '_> {
     /// [`Accuracy`], nought for a thing with none.
     pub fn accuracy(&self, item: Entity) -> i32 {
         self.accuracies.get(item).map_or(0, |a| a.0)
+    }
+
+    /// The quarter levels an attack `who` makes with `item` counts as being
+    /// at: four a level, less `unknown` levels a viewer cannot see, plus a
+    /// quarter-level rate a point over the item's [`Requires`] and minus one
+    /// a point short, unless `who` has [`MeetsRequirements`] or the rules
+    /// set no rate.
+    pub fn attack_quarters(&self, who: Entity, item: Entity, unknown: i32) -> i32 {
+        let level = self.levels.get(item).map_or(0, |l| l.0);
+        let quarters = 4 * (level - unknown);
+        let (Ok(need), Some(rules), Some(registries)) = (self.requires.get(item), self.rules.as_deref(), self.registries.as_deref()) else { return quarters };
+        if self.meets.contains(who) {
+            return quarters;
+        }
+        let value = self.stats.get(who).map_or(0, |s| s.0.value(need.stat, &registries.stats));
+        quarters + if value >= need.at { (value - need.at) * rules.over_quarters } else { -(need.at - value) * rules.short_quarters }
+    }
+
+    /// What an attack `who` makes with `item` is scaled by: its
+    /// [`Compounds`] rate over [`attack_quarters`](Self::attack_quarters),
+    /// or [`Scale::WHOLE`] for an item that does not compound.
+    pub fn attack_scale(&self, who: Entity, item: Entity, unknown: i32) -> Scale {
+        self.compounds.get(item).map_or(Scale::WHOLE, |c| Scale::compounding(c.0, self.attack_quarters(who, item, unknown)))
     }
 
     /// The percent a hit by `who` is scaled by for `stat`: its value of the
@@ -4565,6 +4634,128 @@ mod tests {
             .iter(world)
             .count();
         assert_eq!(left, 0, "and no stand-in is left over");
+    }
+
+    /// What an item's level and what its wielder lacks of its requirement
+    /// scale an attack by.
+    mod compounding {
+        use super::*;
+        use crate::parts::{ItemLevel, ItemParts, insert_parts, level_up};
+        use atglyph_rules::StatDef;
+        use atglyph_rules::arms::Scale;
+        use atglyph_rules::parts::Level;
+        use bevy::ecs::system::SystemState;
+        use bevy::ecs::world::CommandQueue;
+        use std::sync::Arc;
+
+        /// A game with one stat, strength, and the rules given.
+        fn game(rules: impl FnOnce(CombatRules) -> CombatRules) -> (App, StatId) {
+            let mut app = headless_app();
+            app.add_plugins((crate::fov::FovPlugin, CombatPlugin));
+            crate::testing::two_sides(&mut app);
+            let stats = Registry::from_defs(vec![StatDef::new("strength", 0)]).unwrap();
+            let strength = stats.expect("strength");
+            app.world_mut().resource_mut::<Registries>().stats = stats;
+            let configured = rules(CombatRules::new());
+            let mut live = app.world_mut().resource_mut::<CombatRules>();
+            live.over_quarters = configured.over_quarters;
+            live.short_quarters = configured.short_quarters;
+            (app, strength)
+        }
+
+        fn wielder(app: &mut App, strength: StatId, value: i32) -> Entity {
+            let mut block = atglyph_rules::Stats::new();
+            block.set_base(strength, value);
+            app.world_mut().spawn((Actor, StatBlock(block))).id()
+        }
+
+        /// An item at `level` whose level part compounds 6.5% where `compound`
+        /// says, and which needs 14 of strength.
+        fn item(app: &mut App, strength: StatId, level: Level, level_at: i32, needs: bool) -> Entity {
+            let parts = Arc::new(ItemParts { level: Some(level), requires: needs.then_some((strength, 14)), ..ItemParts::default() });
+            let world = app.world_mut();
+            let mut queue = CommandQueue::default();
+            let made = {
+                let mut commands = Commands::new(&mut queue, world);
+                let mut e = commands.spawn_empty();
+                insert_parts(&mut e, &parts, level_at);
+                e.id()
+            };
+            queue.apply(world);
+            made
+        }
+
+        fn compounding() -> Level {
+            Level { compound: Some(65), ..Level::default() }
+        }
+
+        fn scale(app: &mut App, who: Entity, item: Entity, unknown: i32) -> Scale {
+            let mut state: SystemState<Loadout> = SystemState::new(app.world_mut());
+            let loadout = state.get(app.world()).expect("every input is optional");
+            loadout.attack_scale(who, item, unknown)
+        }
+
+        #[test]
+        fn a_compounding_item_scales_its_wielder_s_attack_by_its_level() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let who = wielder(&mut app, strength, 14);
+            let sword = item(&mut app, strength, compounding(), 3, true);
+            assert_eq!(app.world().get::<ItemLevel>(sword), Some(&ItemLevel(3)));
+            assert_eq!(scale(&mut app, who, sword, 0), Scale(12_079));
+        }
+
+        #[test]
+        fn each_point_over_a_requirement_is_a_quarter_level_and_each_short_ten_quarters() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let sword = item(&mut app, strength, compounding(), 0, true);
+            let strong = wielder(&mut app, strength, 16);
+            let weak = wielder(&mut app, strength, 12);
+            assert_eq!(scale(&mut app, strong, sword, 0), Scale(10_320));
+            assert_eq!(scale(&mut app, weak, sword, 0), Scale::compounding(65, -20));
+        }
+
+        #[test]
+        fn an_actor_that_meets_requirements_scales_by_the_level_alone() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let who = wielder(&mut app, strength, 6);
+            app.world_mut().entity_mut(who).insert(MeetsRequirements);
+            let sword = item(&mut app, strength, compounding(), 3, true);
+            assert_eq!(scale(&mut app, who, sword, 0), Scale(12_079));
+        }
+
+        #[test]
+        fn levels_a_viewer_does_not_know_are_taken_off_the_scale() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let who = wielder(&mut app, strength, 14);
+            let sword = item(&mut app, strength, compounding(), 3, true);
+            assert_eq!(scale(&mut app, who, sword, 3), Scale::WHOLE);
+        }
+
+        #[test]
+        fn an_item_with_no_compounding_level_scales_nothing() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let who = wielder(&mut app, strength, 14);
+            let mail = item(&mut app, strength, Level { armor: Some(1), ..Level::default() }, 4, true);
+            assert_eq!(scale(&mut app, who, mail, 0), Scale::WHOLE);
+        }
+
+        #[test]
+        fn a_level_raised_refits_the_scale() {
+            let (mut app, strength) = game(|r| r.requirements(1, 10));
+            let who = wielder(&mut app, strength, 14);
+            let sword = item(&mut app, strength, compounding(), 1, true);
+            assert_eq!(scale(&mut app, who, sword, 0), Scale::compounding(65, 4));
+            assert_eq!(level_up(app.world_mut(), sword, 2), Some(3));
+            assert_eq!(scale(&mut app, who, sword, 0), Scale(12_079));
+        }
+
+        #[test]
+        fn requirements_count_for_nothing_under_rules_that_set_no_rate() {
+            let (mut app, strength) = game(|r| r);
+            let who = wielder(&mut app, strength, 6);
+            let sword = item(&mut app, strength, compounding(), 3, true);
+            assert_eq!(scale(&mut app, who, sword, 0), Scale(12_079));
+        }
     }
 
     /// A stat named for one way of attacking, read by that way alone.

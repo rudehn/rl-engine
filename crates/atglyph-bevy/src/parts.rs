@@ -41,7 +41,7 @@ use bevy::prelude::*;
 
 use crate::ability::Grants;
 use crate::ammo::Ammo;
-use crate::combat::{Armor, AttackSpeed, BenchedAttack, Faction, Health, MeleeAttack, RangedAttack, Resists};
+use crate::combat::{Armor, AttackSpeed, BenchedAttack, Compounds, Faction, Health, MeleeAttack, RangedAttack, Requires, Resists};
 use crate::components::Speed;
 use crate::consumable::{Attuned, Consumable};
 use crate::effects::{EffectBonus, TriggerKindId, TriggerKinds, Triggers};
@@ -217,6 +217,11 @@ pub struct ItemParts {
     pub dark_sight: Option<i32>,
     /// What one level adds, for a thing that takes levels.
     pub level: Option<Level>,
+    /// The stat its wielder needs and the value of it that meets the need.
+    /// What a shortfall costs and a surplus earns is the game's
+    /// [`CombatRules::requirements`](crate::combat::CombatRules::requirements);
+    /// `None` needs nothing.
+    pub requires: Option<(StatId, i32)>,
 }
 
 /// When a thing's light shines.
@@ -447,7 +452,7 @@ pub struct ItemLevel(pub i32);
 /// nought for a thing that takes none, whatever `level` says.
 ///
 /// [`Item`], `MadeOf`, and where the parts say so, [`ItemLevel`],
-/// [`Tagged`], [`Triggers`], [`WornTimer`], [`Consumable`] and [`Attuned`],
+/// [`Compounds`] and [`Requires`], [`Tagged`], [`Triggers`], [`WornTimer`], [`Consumable`] and [`Attuned`],
 /// [`Wearable`], [`Ammo`], [`Armor`], [`Resists`], the attacks and their
 /// [`Accuracy`](crate::combat::Accuracy),
 /// [`AttackSpeed`], [`Shield`],
@@ -463,6 +468,12 @@ pub fn insert_parts(e: &mut EntityCommands, parts: &Arc<ItemParts>, level: i32) 
         e.insert(ItemLevel(level));
     }
     let level = level.unwrap_or(0);
+    if let Some(rate) = parts.level.as_ref().and_then(|l| l.compound) {
+        e.insert(Compounds(rate));
+    }
+    if let Some((stat, at)) = parts.requires {
+        e.insert(Requires { stat, at });
+    }
     if !parts.tags.is_empty() {
         e.insert(Tagged(parts.tags.clone()));
     }
