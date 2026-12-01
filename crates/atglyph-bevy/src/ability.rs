@@ -973,13 +973,15 @@ pub(crate) fn offer_abilities(
 }
 
 /// Tells the mind holding the turn what it may use: what the gate offered
-/// it, in [`PerceiveSet::Annotate`](crate::plugin::PerceiveSet::Annotate),
+/// it, and what weight it gives each kind of outcome, in [`PerceiveSet::Annotate`](crate::plugin::PerceiveSet::Annotate),
 /// so a tactic is never offered an ability the resolver would refuse.
-pub(crate) fn perceive_abilities(mut thinking: ResMut<crate::minds::Thinking>, offered: Res<UsableAbilities>) {
+pub(crate) fn perceive_abilities(mut thinking: ResMut<crate::minds::Thinking>, offered: Res<UsableAbilities>, weights: Query<&crate::components::Weighs>) {
     let Some(thinker) = thinking.actor() else { return };
     let usable = offered.usable_by(thinker).to_vec();
+    let weighs = weights.get(thinker).map(|w| w.0).unwrap_or_default();
     if let Some(snapshot) = thinking.snapshot_mut() {
         snapshot.usable = usable;
+        snapshot.me.cast_weights = weighs;
     }
 }
 

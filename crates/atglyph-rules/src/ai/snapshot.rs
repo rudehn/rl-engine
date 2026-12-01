@@ -5,7 +5,7 @@ use std::fmt::Debug;
 
 use crate::ability::{Targeting, Usable};
 use crate::ai::Wits;
-use crate::ai::valuation::Prediction;
+use crate::ai::valuation::{CastWeights, Prediction};
 use crate::damage::Resistances;
 use crate::{FactionId, StatusId};
 use atglyph_core::{Point, geometry};
@@ -56,12 +56,25 @@ pub struct ActorView<A: Copy> {
     pub statuses: Vec<StatusId>,
     /// The statuses it can never be given.
     pub immune_to: Vec<StatusId>,
+    /// How much it wants each kind of outcome of a use; every weight a
+    /// hundred when it has none.
+    pub cast_weights: CastWeights,
 }
 
 impl<A: Copy> ActorView<A> {
     /// Someone with no health and no side.
     pub fn at(id: A, pos: Point) -> Self {
-        Self { id, pos, health: None, faction: None, resists: Resistances::new(), armor: 0, statuses: Vec::new(), immune_to: Vec::new() }
+        Self {
+            id,
+            pos,
+            health: None,
+            faction: None,
+            resists: Resistances::new(),
+            armor: 0,
+            statuses: Vec::new(),
+            immune_to: Vec::new(),
+            cast_weights: CastWeights::default(),
+        }
     }
 
     /// Someone with `health`, if any, of `faction`, if any, and nothing

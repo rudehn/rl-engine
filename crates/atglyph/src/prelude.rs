@@ -125,14 +125,15 @@ pub mod items {
 /// What the monsters think with: minds and their tactics, factions,
 /// stealth and noticing, and noise and hearing.
 pub mod minds {
+    pub use atglyph_bevy::components::Weighs;
     pub use atglyph_bevy::minds::{Ground, GroundRule, Herd, Intelligence, JoinStamp, LastTactic, Leader, MindChose, Moves, Profile, Rounds, Thinking};
     pub use atglyph_bevy::noise::{Footfall, Heard, Hearing, MakeNoise, NoiseHeard, NoisePlugin, NoiseRules, SoundId, SoundNames, Sounds, earshot};
     pub use atglyph_bevy::stealth::{Aware, Hides, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
     pub use atglyph_rules::ai::tactics::{Herded, Idle, Movement, Moving, OnGround, OnRounds, WalkRounds};
     pub use atglyph_rules::ai::{
-        ActorView, Awareness, Carried, Choice, Decision, Expected, Fields, HearingStats, Impact, ItemView, Missile, MovementProfile, Muffle, NoFields,
-        NoticeStats, Party, Prediction, Prospect, RangeRules, Recipient, Repertoire, Sense, Snapshot, Standard, StandardBrain, StandardValuation, StealthStats,
-        Tactic, TacticCtx, Valuation, Vitals, Wits, notices, tactics,
+        ActorView, Awareness, Carried, CastWeights, Choice, Decision, Expected, Fields, HearingStats, Impact, ItemView, Missile, MovementProfile, Muffle,
+        NoFields, NoticeStats, Party, Prediction, Prospect, RangeRules, Recipient, Repertoire, Sense, Snapshot, Standard, StandardBrain, StandardValuation,
+        StealthStats, Tactic, TacticCtx, Valuation, Vitals, Weighted, Wits, notices, tactics,
     };
     pub use atglyph_rules::faction::{Factions, Relation};
 }

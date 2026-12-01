@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::ability::{Aim, Usable};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, ItemView, Snapshot};
-use crate::ai::valuation::{Party, StandardValuation, Valuation, helps};
+use crate::ai::valuation::{Party, StandardValuation, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
 
@@ -1288,7 +1288,9 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
         // Ties go to the ability declared first, and to the nearest aim,
         // so two runs of one seed agree.
         let snapshot = ctx.snapshot;
-        let values: &dyn Valuation = self.values.as_deref().unwrap_or(&StandardValuation);
+        let own: &dyn Valuation = self.values.as_deref().unwrap_or(&StandardValuation);
+        let weighted = Weighted::new(own, snapshot.me.cast_weights);
+        let values: &dyn Valuation = if snapshot.me.cast_weights.is_even() { own } else { &weighted };
         let mut best: Option<(i32, Usable, Point)> = None;
         for usable in &snapshot.usable {
             if let Some((score, aim)) = best_foreseen_aim(usable, ctx, values)
@@ -1606,7 +1608,7 @@ mod tests {
     use crate::StatusId;
     use crate::ai::brain::{Brain, Fields, NoFields};
     use crate::ai::snapshot::{ActorView, Carried, Missile, Snapshot, Vitals};
-    use crate::ai::valuation::{Expected, Impact, Party, Prediction, Prospect, Recipient, Valuation};
+    use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, Valuation};
     use atglyph_core::Id;
     use atglyph_grid::{DijkstraMap, PathRules, Terrain, TileRegistry};
     use rand::{SeedableRng, rngs::StdRng};
@@ -2942,6 +2944,70 @@ mod tests {
         };
         assert_eq!(which(&UseAbility::default()), Some(0), "the engine's own: the heavy blow");
         assert_eq!(which(&UseAbility::default().valuing(std::sync::Arc::new(Statuses))), Some(1), "the game's: the status");
+    }
+
+    /// The ability a caster with `weights` would use over `s`.
+    fn cast_with(weights: Option<CastWeights>, mut s: Snapshot<u32>) -> Option<usize> {
+        if let Some(weights) = weights {
+            s.me.cast_weights = weights;
+        }
+        match choose(&UseAbility::default(), &s) {
+            Some(Decision::Ability { ability, .. }) => Some(ability.index()),
+            _ => None,
+        }
+    }
+
+    /// A caster that knows a boon for an ally and a bolt for a foe, with
+    /// the bolt worth more than the boon, an unhurt ally and a foe in sight.
+    fn boon_or_bolt() -> Snapshot<u32> {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        s.allies = vec![view(3, 0, 8, 10)];
+        s.usable = vec![bolt(0, Aim::Ally), bolt(1, Aim::Foe)];
+        let boon = Impact::Status { id: StatusId::from_raw(0), boon: true };
+        s.predicted = vec![foresee(0, 3, boon, Impact::Nothing), foresee(1, 2, Impact::Damage(400), Impact::Nothing)];
+        s
+    }
+
+    #[test]
+    fn a_creature_weighted_toward_boons_buffs_an_ally_before_it_strikes() {
+        assert_eq!(cast_with(None, boon_or_bolt()), Some(1), "unweighted, the bolt is worth more");
+        assert_eq!(cast_with(Some(CastWeights { boon: 300, ..CastWeights::default() }), boon_or_bolt()), Some(0), "weighted, the boon");
+        assert_eq!(cast_with(Some(CastWeights { boon: 120, ..CastWeights::default() }), boon_or_bolt()), Some(1), "a weight that does not tip it");
+    }
+
+    #[test]
+    fn a_weight_never_scales_a_cost() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        s.allies = vec![view(3, 4, 6, 10)];
+        s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing), foresee(0, 3, Impact::Damage(100), Impact::Nothing)];
+        let score = |cells: &[Point], weights: CastWeights| {
+            let values = Weighted::new(&StandardValuation, weights);
+            foreseen_worth(Id::from_raw(0), Aim::Ground, cells, &s, &values).unwrap()
+        };
+        let (foe, both) = ([Point::new(4, 5)], [Point::new(4, 5), Point::new(4, 6)]);
+        let harsh = CastWeights { harm: 1000, ..CastWeights::default() };
+        assert_eq!(score(&foe, harsh), 5000, "harm to a foe, ten times");
+        assert_eq!(score(&both, harsh), 5000 - 150, "the friend caught costs its full weight, half again its damage");
+        assert!(score(&both, harsh) < score(&foe, harsh));
+    }
+
+    #[test]
+    fn weights_of_a_hundred_score_as_none() {
+        let hundred = Some(CastWeights { harm: 100, mend: 100, boon: 100, bane: 100 });
+        assert_eq!(cast_with(hundred, boon_or_bolt()), cast_with(None, boon_or_bolt()));
+        assert_eq!(CastWeights::default(), CastWeights { harm: 100, mend: 100, boon: 100, bane: 100 });
+        let who = ActorView { health: Some(Vitals { current: 3, max: 10 }), ..ActorView::at(1u32, Point::ZERO) };
+        let weighed = Weighted::new(&StandardValuation, CastWeights::default());
+        let id = StatusId::from_raw(0);
+        for change in
+            [Impact::Damage(500), Impact::Heal(500), Impact::Status { id, boon: true }, Impact::Status { id, boon: false }, Impact::Cleanse { id, boon: false }]
+        {
+            for to in [Party::Foe, Party::Ally, Party::Myself, Party::Neutral] {
+                assert_eq!(weighed.worth(change, to, &who.recipient()), StandardValuation.worth(change, to, &who.recipient()));
+            }
+        }
     }
 
     fn missile(item: u32, range: i32) -> Missile<u32> {

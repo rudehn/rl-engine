@@ -190,6 +190,83 @@ pub trait Valuation: Debug + Send + Sync {
     }
 }
 
+/// How much a creature wants each kind of outcome of a use, in percent of
+/// what its [`Valuation`] says it is worth; a hundred is the valuation's own.
+///
+/// Applied by [`Weighted`] to what is worth doing only: a cost, harm to a
+/// friend or a bane on one, keeps its full weight whatever the weights say,
+/// so a weight makes a creature eager and never careless.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CastWeights {
+    /// Damage to a foe, or to a neutral where the valuation prizes it.
+    pub harm: u32,
+    /// Health given back to a friend: an ally or itself.
+    pub mend: u32,
+    /// A boon put on a friend, or a bane taken off one.
+    pub boon: u32,
+    /// A bane put on a foe, or a boon taken off one.
+    pub bane: u32,
+}
+
+impl Default for CastWeights {
+    fn default() -> Self {
+        Self { harm: 100, mend: 100, boon: 100, bane: 100 }
+    }
+}
+
+impl CastWeights {
+    /// Whether every weight is a hundred, so that [`Weighted`] changes nothing.
+    pub fn is_even(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A [`Valuation`] with a creature's [`CastWeights`] laid over it: what it
+/// scores above nothing is scaled by the weight of its kind, and what it
+/// scores at nothing or below is left as it is.
+///
+/// One wrapper rather than a change to each valuation, so a game's own
+/// valuation is weighed the same way as the engine's. The kind of a good
+/// outcome is read off the change: damage is `harm`, a heal `mend`, a boon
+/// given or a bane taken off `boon` and a bane given or a boon taken off
+/// `bane`.
+#[derive(Debug, Clone, Copy)]
+pub struct Weighted<'a> {
+    inner: &'a dyn Valuation,
+    weights: CastWeights,
+}
+
+impl<'a> Weighted<'a> {
+    /// `inner`, weighted by `weights`.
+    pub fn new(inner: &'a dyn Valuation, weights: CastWeights) -> Self {
+        Self { inner, weights }
+    }
+
+    /// `worth` times `pct` percent when it is worth doing.
+    fn scaled(worth: i32, pct: u32) -> i32 {
+        if worth <= 0 { worth } else { (i64::from(worth) * i64::from(pct) / 100).clamp(0, i64::from(i32::MAX)) as i32 }
+    }
+}
+
+impl Valuation for Weighted<'_> {
+    fn damage(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32 {
+        Self::scaled(self.inner.damage(hundredths, to, who), self.weights.harm)
+    }
+
+    fn heal(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32 {
+        Self::scaled(self.inner.heal(hundredths, to, who), self.weights.mend)
+    }
+
+    fn status(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32 {
+        Self::scaled(self.inner.status(id, boon, to, who), if boon { self.weights.boon } else { self.weights.bane })
+    }
+
+    fn cleanse(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32 {
+        // A bane off a friend is a boon's kind, a boon off a foe a bane's.
+        Self::scaled(self.inner.cleanse(id, boon, to, who), if boon { self.weights.bane } else { self.weights.boon })
+    }
+}
+
 /// What a status given or taken is worth by [`StandardValuation`], in
 /// hundredths: three points of health, about one good blow early on.
 pub const STATUS_WORTH: i32 = 300;

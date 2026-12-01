@@ -42,7 +42,7 @@ use bevy::prelude::*;
 use crate::ability::Grants;
 use crate::ammo::Ammo;
 use crate::combat::{Armor, AttackSpeed, BenchedAttack, Faction, Health, MeleeAttack, RangedAttack, Resists};
-use crate::components::{CastSpeed, Speed};
+use crate::components::{CastSpeed, Speed, Weighs};
 use crate::consumable::{Attuned, Consumable};
 use crate::effects::{EffectBonus, TriggerKindId, TriggerKinds, Triggers};
 use crate::items::{Bestows, Equipped, Item, LitWhenWorn, Stack, StackLimit, Tagged, Wearable, WornStatuses, WornTimer};
@@ -57,6 +57,7 @@ use crate::status::{ActiveStatuses, StatBlock, StatusImmunities, WhileHolding};
 use crate::stealth::Notice;
 use crate::throwing::{Launcher, Throwable};
 use crate::turn::Passes;
+use atglyph_rules::ai::CastWeights;
 
 /// The stat each attack of a thing grows with, set in code by a game:
 /// [`ItemParts::scale_blow`], [`scale_shot`](ItemParts::scale_shot) and
@@ -652,6 +653,9 @@ pub struct ActorParts<I: Send + Sync + 'static> {
     /// [`TurnRules::casting`](crate::turn::TurnRules::casting); absent, a
     /// hundred.
     pub cast_speed: Option<u32>,
+    /// How much its mind wants each kind of outcome of an ability, its
+    /// [`Weighs`]; absent, every weight a hundred, the valuation's own.
+    pub cast_weights: Option<CastWeights>,
     /// How far it sees, in tiles; absent, [`DEFAULT_PERCEPTION`](crate::minds::DEFAULT_PERCEPTION).
     pub perception: Option<i32>,
     /// Percent health at or below which it runs: what a brain's
@@ -710,6 +714,7 @@ impl<I: Send + Sync + 'static> Default for ActorParts<I> {
             faction: None,
             speed: None,
             cast_speed: None,
+            cast_weights: None,
             perception: None,
             flee_at: None,
             wits: None,
@@ -741,6 +746,7 @@ impl<I: Send + Sync + 'static> Clone for ActorParts<I> {
             faction: self.faction,
             speed: self.speed,
             cast_speed: self.cast_speed,
+            cast_weights: self.cast_weights,
             perception: self.perception,
             flee_at: self.flee_at,
             wits: self.wits,
@@ -774,6 +780,7 @@ impl<I: Send + Sync + 'static> std::fmt::Debug for ActorParts<I> {
             .field("faction", &self.faction)
             .field("speed", &self.speed)
             .field("cast_speed", &self.cast_speed)
+            .field("cast_weights", &self.cast_weights)
             .field("perception", &self.perception)
             .field("flee_at", &self.flee_at)
             .field("wits", &self.wits)
@@ -826,6 +833,7 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
             faction: self.faction.or(under.faction),
             speed: self.speed.or(under.speed),
             cast_speed: self.cast_speed.or(under.cast_speed),
+            cast_weights: self.cast_weights.or(under.cast_weights),
             perception: self.perception.or(under.perception),
             flee_at: self.flee_at.or(under.flee_at),
             wits: self.wits.or(under.wits),
@@ -936,6 +944,9 @@ impl<I: Send + Sync + 'static> ActorParts<I> {
         }
         if let Some(speed) = self.cast_speed {
             e.insert(CastSpeed(speed));
+        }
+        if let Some(weights) = self.cast_weights {
+            e.insert(Weighs(weights));
         }
         if let Some(cells) = self.perception {
             e.insert(Perception(cells));
@@ -1454,6 +1465,23 @@ mod tests {
         let active = &both.get::<ActiveStatuses>(one).unwrap().0;
         assert!(!active.has(poisoned) && active.has(bleeding), "the one it is immune to left off");
         assert!(world.get::<StatusImmunities>(plain).is_none(), "immune to nothing, no component");
+    }
+
+    #[test]
+    fn cast_weights_are_set_through_actor_parts() {
+        let (keen, plain) = (CastWeights { boon: 300, ..CastWeights::default() }, CastWeights { harm: 50, ..CastWeights::default() });
+        let defaults: ActorParts<()> = ActorParts { cast_weights: Some(plain), ..ActorParts::default() };
+        let kind: ActorParts<()> = ActorParts { cast_weights: Some(keen), ..ActorParts::default() };
+        assert_eq!(kind.clone().over(&defaults).cast_weights, Some(keen), "the kind's own");
+        assert_eq!(ActorParts::<()>::default().over(&defaults).cast_weights, Some(plain), "else the defaults'");
+        let mut world = World::new();
+        let registries = Registries::default();
+        let (weighted, bare) = (world.spawn_empty().id(), world.spawn_empty().id());
+        kind.insert(&mut world.commands().entity(weighted), &registries);
+        ActorParts::<()>::default().insert(&mut world.commands().entity(bare), &registries);
+        world.flush();
+        assert_eq!(world.get::<Weighs>(weighted), Some(&Weighs(keen)));
+        assert!(world.get::<Weighs>(bare).is_none(), "none written, no component");
     }
 
     /// What a kind passes is its own, else its defaults', and is put on

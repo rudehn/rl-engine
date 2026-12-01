@@ -77,6 +77,17 @@ impl Default for CastSpeed {
     }
 }
 
+/// How much the actor wants each kind of outcome of an ability it uses, as
+/// [`CastWeights`](atglyph_rules::ai::CastWeights): what its mind scales the
+/// worth of a foreseen damage, mend, boon or bane by, a hundred each when
+/// it has none. Costs are never scaled.
+///
+/// Read into the mind's view of its own actor by
+/// [`perceive_abilities`](crate::ability), and set from content through
+/// [`ActorParts::cast_weights`](crate::parts::ActorParts::cast_weights).
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Weighs(pub atglyph_rules::ai::CastWeights);
+
 /// Worn by the actor whose turn it is. While an actor wears this it is out
 /// of the queue; the scheduler puts it back when its action is done.
 #[derive(Component, Debug, Clone, Copy, Default)]
