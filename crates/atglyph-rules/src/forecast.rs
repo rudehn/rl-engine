@@ -303,7 +303,7 @@ pub(crate) fn expected_damage<A: Copy>(
     kinds: &Registry<DamageKind>,
     stages: &[&dyn DamageStage<A>],
 ) -> f32 {
-    let shield = Defender { armor: defender.armor, blocked: false };
+    let shield = Defender::new(defender.armor);
     let getting_through = getting_through(attacker, defender);
     attacker
         .strikes
@@ -508,6 +508,31 @@ mod tests {
         let shielded = expected_damage::<u32>(&attacker, &armored, &kinds, &stages);
         assert!((open - 2.5).abs() < 0.01, "1d4 averages 2.5, got {open}");
         assert!((shielded - 1.5).abs() < 0.01, "one armor takes exactly one, got {shielded}");
+    }
+
+    #[test]
+    fn the_forecast_hands_a_stage_the_even_draw() {
+        use std::cell::RefCell;
+        struct Records(RefCell<Vec<u32>>);
+        impl DamageStage<u32> for Records {
+            fn draws(&self) -> bool {
+                true
+            }
+            fn apply(&self, _: &Hit<u32>, defender: &Defender, _: &Resistances, _: &Registry<DamageKind>, amount: i32) -> i32 {
+                self.0.borrow_mut().push(defender.draw);
+                amount
+            }
+        }
+        let kinds = kinds();
+        let none = Resistances::new();
+        let strikes = [(kinds.expect("kinetic"), DiceRoll::flat(6))];
+        let attacker = Combatant { strikes: &strikes, ..Combatant::unarmed(10, 0, 100, &none) };
+        let defender = Combatant::unarmed(10, 2, 100, &none);
+        let records = Records(RefCell::new(Vec::new()));
+        expected_damage::<u32>(&attacker, &defender, &kinds, &[&records]);
+        let seen = records.0.borrow();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|d| *d == Defender::EVEN_DRAW), "{seen:?}");
     }
 
     #[test]

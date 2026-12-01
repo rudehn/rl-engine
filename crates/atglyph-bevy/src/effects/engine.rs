@@ -73,7 +73,7 @@ impl Effect for Harm {
         let fallback = crate::combat::DamageStages::default();
         let stages = ctx.world.get_resource::<crate::combat::DamageStages>().unwrap_or(&fallback);
         let stages: Vec<&dyn atglyph_rules::DamageStage<Entity>> = stages.0.iter().map(|s| s.as_ref() as &dyn atglyph_rules::DamageStage<Entity>).collect();
-        let defender = atglyph_rules::damage::Defender { armor: on.armor, blocked: false };
+        let defender = atglyph_rules::damage::Defender::new(on.armor);
         let lands = |amount: i32| {
             let hit = Hit::by(user.id, self.kind, amount.max(0));
             atglyph_rules::resolve(&hit, &defender, &on.resists, &ctx.registries.damage_kinds, &stages)

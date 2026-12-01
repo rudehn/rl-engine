@@ -2290,12 +2290,16 @@ impl Mitigation<'_, '_> {
     /// The target's armor is rolled here, once for this hit, so a blow and
     /// the extra strike beside it each meet a roll of their own. Flat
     /// armor draws nothing, so a game whose armor is all flat keeps the
-    /// stream it had.
+    /// stream it had. A draw for a stage that rounds by chance is taken
+    /// the same way, once per hit, and only when some stage asks.
     fn lands(&mut self, hit: &Hit<Entity>, target: Entity, invulnerable: bool, map: MapId) -> i32 {
         let armor = self.loadout.armor(target).roll(&mut self.rng.0);
-        let defender = Defender { armor, blocked: false };
         let resists = self.loadout.resistances(target);
         let stages: Vec<&dyn DamageStage<Entity>> = self.stages.0.iter().map(|s| s.as_ref() as &dyn DamageStage<Entity>).collect();
+        let mut defender = Defender::new(armor);
+        if stages.iter().any(|s| s.draws()) {
+            defender.draw = rand::Rng::random_range(&mut self.rng.0, 0..10_000);
+        }
         let amount = atglyph_rules::resolve(hit, &defender, &resists, &self.registries.damage_kinds, &stages);
         atglyph_rules::damage::mitigate(amount, invulnerable, self.map.is_peaceful(map))
     }
@@ -3079,6 +3083,45 @@ mod tests {
                 assert_eq!(next(&app), before, "flat armor draws nothing");
             }
         }
+    }
+
+    /// A stage that rounds by chance is handed a draw taken from
+    /// `CombatRng` for each hit, uniform below ten thousand.
+    #[test]
+    fn a_stage_that_draws_is_handed_a_fresh_draw_for_each_hit() {
+        use atglyph_rules::damage::DamageKind;
+        use std::sync::{Arc, Mutex};
+        struct Rounds(Arc<Mutex<Vec<u32>>>);
+        impl DamageStage<Entity> for Rounds {
+            fn draws(&self) -> bool {
+                true
+            }
+            fn apply(&self, _: &Hit<Entity>, defender: &Defender, _: &Resistances, _: &Registry<DamageKind>, amount: i32) -> i32 {
+                self.0.lock().unwrap().push(defender.draw);
+                amount
+            }
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (mut app, _, player, target) = duel(1, false, |kind| MeleeAttack::new(kind, DiceRoll::flat(10)));
+        app.insert_resource(DamageStages(vec![Box::new(Rounds(seen.clone()))]));
+        strikes_dealt(&mut app, player, target, 200);
+        let draws = seen.lock().unwrap().clone();
+        let distinct: std::collections::BTreeSet<u32> = draws.iter().copied().collect();
+        assert!(draws.len() >= 200, "a draw for every hit: {}", draws.len());
+        assert!(distinct.len() > 50, "fresh each hit: {}", distinct.len());
+        assert!(draws.iter().all(|d| *d < 10_000), "below ten thousand");
+    }
+
+    /// With no stage that asks, a hit takes nothing from the stream.
+    #[test]
+    fn no_draw_is_taken_when_no_stage_rounds_by_chance() {
+        use rand::RngCore;
+        let next = |app: &App| app.world().resource::<CombatRng>().0.clone().next_u64();
+        let (mut app, _, player, target) = duel(1, false, |kind| MeleeAttack::new(kind, DiceRoll::flat(10)));
+        app.insert_resource(DamageStages(vec![Box::new(SubtractArmor)]));
+        let before = next(&app);
+        strikes_dealt(&mut app, player, target, 10);
+        assert_eq!(next(&app), before, "armor of a number alone draws nothing");
     }
 
     /// A worn blade is swung in place of the fist, a worn pistol fired, and
