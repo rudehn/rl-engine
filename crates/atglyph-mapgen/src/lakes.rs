@@ -216,9 +216,10 @@ pub enum BridgeWorth {
     /// judges its bridges: the walk in moves eight ways times 100 over the
     /// length from bank to bank, the far bank counted, past a ratio drawn
     /// each round, crossings tried in an order drawn each round. Each range
-    /// is `(fewest, most)`, inclusive; Brogue's grow with depth, which the
-    /// game names and the engine does not, so the game gives the ranges
-    /// for the depth it builds.
+    /// is `(fewest, most)`, inclusive, and one whose fewest is past its most
+    /// fails the pass; Brogue's grow with depth, which the game names and
+    /// the engine does not, so the game gives the ranges for the depth it
+    /// builds.
     Ratio {
         /// The range of the ratio for a crossing west to east.
         across: (u32, u32),
@@ -849,6 +850,13 @@ impl Pass for Bridges {
     fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
         if self.tile == self.across {
             return Err(BuildError::new(self.name, "a bridge laid as the liquid it crosses crosses nothing"));
+        }
+        if let BridgeWorth::Ratio { across, down } = self.worth {
+            for (way, (fewest, most)) in [("across", across), ("down", down)] {
+                if fewest > most {
+                    return Err(BuildError::new(self.name, format!("the ratio {way} is ({fewest}, {most}), whose fewest is past its most")));
+                }
+            }
         }
         let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
         let barred = landings_barred(ctx);
@@ -1588,6 +1596,17 @@ mod tests {
 
     fn ratio(r: &Rig, across: u32, down: u32) -> Bridges {
         Bridges { longest: 40, worth: BridgeWorth::Ratio { across: (across, across), down: (down, down) }, ..bridges(r) }
+    }
+
+    #[test]
+    fn a_ratio_range_whose_fewest_is_past_its_most_fails_naming_the_pass() {
+        let r = rig_with_water();
+        for (across, down) in [((300, 200), (100, 100)), ((100, 100), (5, 4))] {
+            let pass = Bridges { longest: 40, worth: BridgeWorth::Ratio { across, down }, ..bridges(&r) };
+            let err = bridged_over(&r, &ringed(), pass).unwrap_err();
+            assert_eq!(err.pass, "bridges", "{across:?} {down:?}");
+            assert!(err.reason.contains("ratio"), "{}", err.reason);
+        }
     }
 
     #[test]
