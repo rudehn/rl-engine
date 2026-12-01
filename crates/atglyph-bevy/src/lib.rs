@@ -25,9 +25,10 @@
 //! - [`world`], [`places`], [`knowledge`] and [`fov`]: the map every reader
 //!   reads, the places it is made of and travel between them, what the
 //!   player has seen, and who sees what.
-//! - [`lighting`], [`doors`], [`secrets`], [`props`] and [`work`]: what is
-//!   on a map besides its actors and items, and what an actor does there
-//!   across many turns.
+//! - [`lighting`], [`doors`], [`secrets`], [`search`], [`props`] and
+//!   [`work`]: what is on a map besides its actors and items, how what is
+//!   hidden there is looked for, and what an actor does there across many
+//!   turns.
 //! - [`fields`], [`fire`] and [`gas`]: what spreads over the map, stepped
 //!   by the rules in `atglyph-rules`; [`tile_change`], the tiles that
 //!   change under a body or by chance; and [`cycles`], the cycles a tile
@@ -43,7 +44,8 @@
 //! - [`minds`], [`stealth`] and [`noise`]: what decides everyone else's
 //!   turn, who has noticed whom, and what was heard.
 //! - [`cue`] and [`settings`]: what a turn did that is worth showing, with
-//!   the wait while it is shown, and what a player chooses once.
+//!   the wait while it is shown, a flare round a cell for a moment, and
+//!   what a player chooses once.
 //! - [`events`], [`records`], [`remains`] and [`trade`]: facts and quests,
 //!   what a run comes to, what the dead leave, and trade between two
 //!   actors.
@@ -88,6 +90,7 @@ pub mod records;
 pub mod registries;
 pub mod remains;
 pub mod replay;
+pub mod search;
 pub mod secrets;
 pub mod seed;
 pub mod settings;
@@ -120,7 +123,7 @@ pub use combat::{
 };
 pub use components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
 pub use consumable::{Attuned, Consumable, Recharge, SpendingMoments, Spent, WhenEmpty};
-pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
+pub use cue::{Airborne, Anchor, Cue, CueWait, Cued, Flare, Lands, LookOf};
 pub use cycles::TileCycles;
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
@@ -170,6 +173,7 @@ pub use records::{RecordOutcome, RecordRun, RecordSection, RecordsPlugin, RunRec
 pub use registries::Registries;
 pub use remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, RevivalTwin, ReviveCommands, Revived, revive};
 pub use replay::{Pressed, Recording};
+pub use search::{Search, SearchDomain, SearchPlugin, SearchRng, Searched};
 pub use secrets::Secret;
 pub use seed::{ENGINE_DOMAINS, LaunchArgs, RunRng, Seed, Stream, StreamDomain};
 pub use settings::{Setting, SettingId, Settings};
@@ -209,7 +213,7 @@ pub mod prelude {
     };
     pub use crate::components::{Actor, Blocks, MyTurn, Player, Position, RevealsMap, Speed, Viewshed};
     pub use crate::consumable::{Attuned, Consumable, WhenEmpty};
-    pub use crate::cue::{Airborne, Anchor, Cue, CueWait, Cued, Lands, LookOf};
+    pub use crate::cue::{Airborne, Anchor, Cue, CueWait, Cued, Flare, Lands, LookOf};
     pub use crate::doors::{Close, DoorEvent, DoorRules, Open};
 
     pub use crate::effects::{
@@ -260,6 +264,7 @@ pub mod prelude {
     pub use crate::registries::Registries;
     pub use crate::remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived};
 
+    pub use crate::search::{Search, SearchPlugin, Searched};
     pub use crate::seed::{LaunchArgs, Seed};
     pub use crate::settings::{Setting, SettingId, Settings};
     pub use crate::shields::{AttackBlocked, BlocksSpent, Guarding, Shield, ShieldsPlugin};

@@ -88,7 +88,7 @@ impl Cave {
 
 /// The piece whose body is `cells`, inside a box of `w` by `h`, with only
 /// the sites the rock round the box can reach without crossing the body.
-fn facing_out(cells: Vec<Point>, w: i32, h: i32) -> Piece {
+pub(crate) fn facing_out(cells: Vec<Point>, w: i32, h: i32) -> Piece {
     let mut piece = Piece::from_cells(cells);
     // The box with a ring of rock round it, so every site is on it and the
     // ring joins everything outside the rim into one region.
@@ -131,7 +131,7 @@ impl Shape for Cave {
 mod tests {
     use super::*;
     use crate::accrete::tests::{Rig, build, rig, walkable};
-    use crate::accrete::{Accrete, Area, District, Rectangle, bounds_of};
+    use crate::accrete::{Accrete, Area, District, DoorSites, GrowthBudget, OpeningAt, Rectangle, bounds_of};
     use crate::chain::{BuildError, Chain};
     use crate::context::BaseContext;
     use crate::dungeon::{FarthestExit, RandomStart};
@@ -242,16 +242,18 @@ mod tests {
             districts,
             mix,
             districts_per_10k: 7,
-            open_pct: 35,
-            patience: 300,
+            budget: GrowthBudget::Open { open_pct: 35, patience: 300 },
             barriers: Vec::new(),
             locked: rig.door,
             sealed: rig.door,
             pieces: Vec::new(),
             late_pct: 0,
             first: None,
-            opening: None,
+            opening: Vec::new(),
+            opening_at: OpeningAt::Anywhere,
+            doors: DoorSites::Any,
             reserve: None,
+            hallway: None,
         }
     }
 
@@ -303,7 +305,7 @@ mod tests {
         }
         // A share caves cannot be packed to fails by name, and does not hang.
         let mut greedy = accrete(&rig, false);
-        greedy.open_pct = 90;
+        greedy.budget = GrowthBudget::Open { open_pct: 90, patience: 300 };
         let once = Chain::new().then(greedy).run_retrying(|| BaseContext::blank(84, 48, rig.tiles.clone(), rig.wall), RunSeed(1), 1);
         assert_eq!(once.expect_err("90% open is out of reach").pass, "accrete");
     }

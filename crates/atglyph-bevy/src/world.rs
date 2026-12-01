@@ -33,16 +33,23 @@ pub struct PlaceMap {
     /// What lies on them. Kept beside the ground rather than in it, so a
     /// streamed place keeps it whichever chunks are loaded.
     surface: SurfaceLayer,
-    /// Where an arrival from above stands.
+    /// The way in: where an arrival from above stands, or the stair it
+    /// arrives by when [`landings`](Self::landings) names one.
     pub entry: Point,
-    /// Where an arrival from below stands, if it goes deeper.
+    /// The way out, if it goes deeper, read as the entry is.
     pub exit: Option<Point>,
+    /// Each stair set into a wall and the open cell in front of it, where
+    /// an arrival by it stands, as its builder said.
+    pub landings: Vec<(Point, Point)>,
     /// The builder's points of interest.
     pub spots: Vec<Spot>,
     /// Every lock and seal not yet opened or lifted.
     pub locks: Vec<Lock>,
     /// Every cell still hiding what it is, walled over in its tiles.
     pub secrets: Vec<Secret>,
+    /// Every cell the light search has been made from, by its offset from
+    /// the place's top-left; empty, and no grid at all, until the first.
+    searched: BitGrid,
     /// The light everywhere in it before anything is lit, as its builder
     /// chose.
     pub ambient: atglyph_grid::Light,
@@ -61,9 +68,23 @@ pub struct PlaceMap {
 }
 
 impl PlaceMap {
+    /// Where an arrival by the way in or out at `stair` stands: its
+    /// landing, when its builder set it into a wall, and the stair itself
+    /// otherwise.
+    pub fn landing(&self, stair: Point) -> Point {
+        self.landings.iter().find(|(s, _)| *s == stair).map_or(stair, |(_, at)| *at)
+    }
+
     /// The whole place, in its own coordinates, loaded or not.
     pub fn bounds(&self) -> GridRect {
         self.ground.bounds()
+    }
+
+    /// Whether the light search has been made from `at`, which it is once
+    /// a cell for good, as [`SearchPlugin::light`](crate::search::SearchPlugin::light)
+    /// makes it.
+    pub fn searched_from(&self, at: Point) -> bool {
+        self.searched.contains(at - self.ground.bounds().origin())
     }
 
     /// The tile at `p`, or `None` off the place or, on a streamed place, on
@@ -135,8 +156,8 @@ pub struct WorldMap {
     surface_lights: BTreeSet<(MapId, Point)>,
     /// The cells of the current map's window holding each watched tile, in
     /// either layer, so a rule over every cell of a tile reads those and
-    /// not the whole map: what changes by chance, and whatever else asks
-    /// with [`watch`](Self::watch). Never saved, since the tiles say it
+    /// not the whole map: what changes by chance, a door that shuts, and
+    /// whatever else asks with [`watch`](Self::watch). Never saved, since the tiles say it
     /// all: built again on every arrival, window move and load, and kept by
     /// every edit between. Ordered sets, so the cells come in one order
     /// every run.
@@ -146,7 +167,7 @@ pub struct WorldMap {
 impl WorldMap {
     /// An empty map: no place built, and none current.
     pub fn new(tables: TileTables) -> Self {
-        let changing: Vec<TileId> = tables.becomes.iter().enumerate().filter(|(_, b)| b.is_some()).map(|(i, _)| TileId(i as u16)).collect();
+        let changing: Vec<TileId> = (0..tables.becomes.len()).filter(|&i| tables.becomes[i].is_some() || tables.shuts[i]).map(|i| TileId(i as u16)).collect();
         let mut map = Self {
             generation: 0,
             arrival: 0,
@@ -166,8 +187,9 @@ impl WorldMap {
     }
 
     /// Indexes the current map's cells of `tile` from now on, as every
-    /// tile that [`becomes`](atglyph_grid::TileProps::becomes) another is
-    /// from the start, for a rule that visits every cell of it each turn.
+    /// tile that [`becomes`](atglyph_grid::TileProps::becomes) another or
+    /// [`shuts`](atglyph_grid::TileProps::shuts) is from the start, for a
+    /// rule that visits every cell of it each turn.
     pub(crate) fn watch(&mut self, tile: TileId) {
         if let std::collections::btree_map::Entry::Vacant(unwatched) = self.watched.entry(tile) {
             unwatched.insert(BTreeSet::new());
@@ -309,9 +331,11 @@ impl WorldMap {
             surface: build.surface,
             entry: build.entry,
             exit: build.exit,
+            landings: build.landings,
             spots: build.spots,
             locks: build.locks,
             secrets,
+            searched: BitGrid::new(0, 0),
             ambient: build.ambient,
             peaceful: build.peaceful,
             visited: false,
@@ -371,6 +395,25 @@ impl WorldMap {
         found
     }
 
+    /// Notes that the light search has been made from `at` on `map`, and
+    /// answers whether it had not been before: a cell off the place, or on
+    /// no place built, is never searched from.
+    ///
+    /// A grid the size of the place, made the first time one is noted, so
+    /// a place nobody searched keeps none and saves none.
+    pub(crate) fn note_searched_from(&mut self, map: MapId, at: Point) -> bool {
+        let Some(place) = self.places.get_mut(&map) else { return false };
+        let bounds = place.ground.bounds();
+        if !bounds.contains(at) {
+            return false;
+        }
+        if place.searched.width() != bounds.width || place.searched.height() != bounds.height {
+            place.searched = BitGrid::new(bounds.width, bounds.height);
+        }
+        let local = at - bounds.origin();
+        !place.searched.contains(local) && place.searched.insert(local)
+    }
+
     /// Every built place whose tiles' own light is not up yet: each one
     /// built or restored since the lighting last looked.
     pub(crate) fn unlit_places(&self) -> impl Iterator<Item = MapId> + '_ {
@@ -428,9 +471,11 @@ impl WorldMap {
             surface: SurfaceLayer::default(),
             entry: layout.entry,
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
+            searched: BitGrid::new(0, 0),
             ambient: layout.ambient,
             peaceful: layout.peaceful,
             visited: false,
@@ -762,9 +807,11 @@ impl WorldMap {
                         streamed,
                         entry: p.entry,
                         exit: p.exit,
+                        landings: p.landings.clone(),
                         spots: p.spots.clone(),
                         locks: p.locks.clone(),
                         secrets: p.secrets.clone(),
+                        searched: p.searched.clone(),
                         ambient: p.ambient,
                         peaceful: p.peaceful,
                         visited: p.visited,
@@ -796,9 +843,11 @@ impl WorldMap {
                     surface: p.surface,
                     entry: p.entry,
                     exit: p.exit,
+                    landings: p.landings,
                     spots: p.spots,
                     locks: p.locks,
                     secrets,
+                    searched: p.searched,
                     ambient: p.ambient,
                     peaceful: p.peaceful,
                     visited: p.visited,
@@ -865,6 +914,10 @@ pub struct PlaceSave {
     pub entry: Point,
     /// The exit.
     pub exit: Option<Point>,
+    /// Each stair set into a wall and its landing; none in a save written
+    /// before stairs had landings, and left out of a save where none does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub landings: Vec<(Point, Point)>,
     /// The builder's spots.
     pub spots: Vec<Spot>,
     /// Every lock and seal still shut; none in a save written before
@@ -875,6 +928,11 @@ pub struct PlaceSave {
     /// places had secrets, whose walls then stay walls.
     #[serde(default)]
     pub secrets: Vec<Secret>,
+    /// Every cell the light search has been made from; none in a save
+    /// written before there was one, and left out of a save where none
+    /// has.
+    #[serde(default = "unsearched", skip_serializing_if = "BitGrid::is_clear")]
+    pub searched: BitGrid,
     /// The light everywhere in it before anything is lit; dark in a save
     /// written before places carried their own.
     #[serde(default)]
@@ -892,6 +950,11 @@ pub struct PlaceSave {
 
 fn visited_by_default() -> bool {
     true
+}
+
+/// No cell searched from, and no grid to hold one.
+fn unsearched() -> BitGrid {
+    BitGrid::new(0, 0)
 }
 
 /// A streamed place as saved: its layout, the edits of every chunk that
@@ -1013,6 +1076,7 @@ mod tests {
             terrain: Terrain::filled(9, 3, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: locks.to_vec(),
             secrets: Vec::new(),
@@ -1055,6 +1119,7 @@ mod tests {
             terrain: Terrain::filled(4, 4, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1087,6 +1152,7 @@ mod tests {
             terrain: Terrain::filled(8, 4, tiles.expect("floor")),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1165,6 +1231,7 @@ mod tests {
             terrain,
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -1261,6 +1328,7 @@ mod tests {
             terrain: Terrain::filled(4, 4, floor),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),

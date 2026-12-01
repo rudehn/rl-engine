@@ -315,6 +315,7 @@ mod tests {
                     terrain,
                     entry: Point::new(1, 1),
                     exit: None,
+                    landings: Vec::new(),
                     spots: Vec::new(),
                     locks: Vec::new(),
                     secrets,
@@ -338,6 +339,41 @@ mod tests {
         assert_eq!(map.tile(shut), Some(door), "and the hidden one is still there to find");
     }
 
+    /// A place keeps the landing in front of each stair set into its walls
+    /// through a save, so an arrival in a continued run stands where it
+    /// would have.
+    #[test]
+    fn a_place_keeps_its_stair_landings_through_a_save() {
+        let place = atglyph_bevy::MapId(1);
+        let floor = atglyph_grid::TileRegistry::standard().expect("floor");
+        let landings = vec![(Point::new(1, 0), Point::new(1, 1)), (Point::new(7, 2), Point::new(6, 2))];
+        let (mut app, _) = fresh();
+        app.world_mut().resource_mut::<WorldMap>().install_place(
+            place,
+            atglyph_bevy::PlaceBuild {
+                surface: Default::default(),
+                terrain: atglyph_grid::Terrain::filled(8, 5, floor),
+                entry: Point::new(1, 0),
+                exit: Some(Point::new(7, 2)),
+                landings: landings.clone(),
+                spots: Vec::new(),
+                locks: Vec::new(),
+                secrets: Vec::new(),
+                ambient: atglyph_grid::Light::DARK,
+                peaceful: false,
+            },
+        );
+        app.insert_resource(Seed(RunSeed(5)));
+        let save = EngineSave::capture(app.world_mut(), &mut EntityRemap::new());
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+        let (mut app2, _) = fresh();
+        back.restore(app2.world_mut(), &EntityRemap::new());
+        let map = app2.world().resource::<WorldMap>();
+        let kept = map.place(place).expect("the place came back");
+        assert_eq!(kept.landings, landings);
+        assert_eq!((kept.landing(Point::new(7, 2)), kept.landing(Point::new(3, 3))), (Point::new(6, 2), Point::new(3, 3)), "a cell with no landing is its own");
+    }
+
     /// A place keeps the ambient its builder gave it through a save, and a
     /// continued run onto it is lit by it from its first frame, with
     /// nothing of the game's writing the light; a save written before
@@ -351,6 +387,7 @@ mod tests {
             terrain: atglyph_grid::Terrain::filled(8, 5, floor),
             entry: Point::new(1, 1),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),

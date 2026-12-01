@@ -37,7 +37,8 @@ pub enum Prefer {
     /// An area with one way in.
     DeadEnd,
     /// An area reached only through a secret: the dead-end side of a
-    /// [`SecretCell`]'s [`joins`](SecretCell::joins).
+    /// [`SecretCell`]'s [`joins`](SecretCell::joins), when they are two
+    /// different areas.
     Hidden,
     /// An area three ways or more lead out of.
     Junction,
@@ -136,7 +137,11 @@ impl Pass for StampPicks {
         let secrets: Vec<SecretCell> = ctx.outputs().iter::<SecretCell>().copied().collect();
         let walked = walk_through_doors(ctx, start, true);
         let facts = |i: usize| surveyed.areas.get(i).copied();
-        let hidden = |a: &Area| secrets.iter().any(|s| (s.joins.0 == a.index || s.joins.1 == a.index) && facts(a.index).is_some_and(|f| f.dead_end));
+        // A secret through a dead end's own wall is a loop's shortcut
+        // inside it, and hides nothing.
+        let hidden = |a: &Area| {
+            secrets.iter().any(|s| s.joins.0 != s.joins.1 && (s.joins.0 == a.index || s.joins.1 == a.index) && facts(a.index).is_some_and(|f| f.dead_end))
+        };
         let reached = |a: &Area| a.cells.iter().any(|c| walked.value(*c).is_some());
         let prefers = |a: &Area, prefer: Prefer| match prefer {
             Prefer::Hidden => hidden(a),
@@ -322,6 +327,18 @@ mod tests {
             let two = landed(plain(), vec![pick("a", 3, Prefer::Secluded, true), pick("b", 3, Prefer::Secluded, true)], seed).unwrap();
             assert_eq!(two, vec![3, most_secluded(&plain(), &[0, 1, 2, 4])], "seed {seed}");
         }
+    }
+
+    /// A secret through a dead end's own wall, a loop round inside it
+    /// hidden, is a shortcut: the dead end is still walked into through
+    /// its open door, so nothing is hidden. Where its cell lies is no part
+    /// of what the pick reads.
+    #[test]
+    fn a_secret_through_an_areas_own_wall_hides_nothing() {
+        let mut ctx = place(|_, _| {}, Join::Door, false);
+        let floor = ctx.tiles().expect("floor");
+        ctx.emit(SecretCell { at: Point::new(6, 9), is: floor, spot: 6, group: 0, joins: (4, 4) });
+        assert!(landed(ctx, vec![pick("p", 3, Prefer::Hidden, false)], 0).unwrap().is_empty());
     }
 
     #[test]

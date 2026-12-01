@@ -134,6 +134,7 @@ mod tests {
                     terrain,
                     entry: Point::new(1, 1),
                     exit: None,
+                    landings: Vec::new(),
                     spots: Vec::new(),
                     locks: Vec::new(),
                     secrets: Vec::new(),

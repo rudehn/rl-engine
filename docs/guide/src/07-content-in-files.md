@@ -292,6 +292,8 @@ The rat king is placed by name, on the crack of daylight.
 //   move_cost:          optional; hundredths of a step to enter; 100
 //   opens_to:           optional; the tile it becomes when opened, by name
 //   closes_to:          optional; the tile it becomes when closed, by name
+//   shuts:              optional; whether it closes into closes_to by itself once
+//                       nothing stands or lies in it; false
 //   burn:               optional; (catch_pct:, turns:, leaves:), how it burns
 //   light:              optional; (intensity:, radius:, color: (r:, g:, b:))
 // How it looks:

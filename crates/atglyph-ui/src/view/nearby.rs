@@ -21,6 +21,7 @@
 //! kind of bug that survives to a release.
 
 use atglyph_bevy::prelude::*;
+use atglyph_core::Point;
 use atglyph_render::Glyph;
 use atglyph_rules::Relation;
 use bevy::prelude::*;
@@ -45,6 +46,9 @@ pub struct NearbyView {
     /// The row picked out, and where it stands: what [`Focus`] names, when
     /// that is in either list.
     pub focused: Option<Sighting>,
+    /// Where the player stands, which the line out to the row picked out
+    /// is drawn from.
+    pub from: Option<Point>,
 }
 
 impl NearbyView {
@@ -265,7 +269,9 @@ pub(crate) fn collect_nearby(mut view: ResMut<NearbyView>, around: Around) {
     view.actors.clear();
     view.things.clear();
     view.focused = None;
-    let Some((me, _)) = around.sight.viewer() else { return };
+    view.from = None;
+    let Some((me, from)) = around.sight.viewer() else { return };
+    view.from = Some(from);
     let mine = around.factions.get(me).ok();
     let list = around.sighted.list();
     view.focused = around.focus.within(list).copied();

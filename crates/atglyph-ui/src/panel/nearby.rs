@@ -2,8 +2,10 @@
 //!
 //! The row picked out is drawn on the selection tone, and so is the map
 //! tile it names while no cursor is up, so a player stepping down the list
-//! with Tab sees which glyph each row is. A cursor draws its own mark on
-//! the map, and the rail leaves the map to it.
+//! with Tab sees which glyph each row is, and the look cursor's line runs
+//! out to it from the player, so Tab alone shows the way there that `look`
+//! and Tab show. A cursor draws its own mark on the map, and the rail leaves
+//! the map to it.
 
 use std::collections::BTreeMap;
 
@@ -16,6 +18,7 @@ use bevy::prelude::*;
 use crate::cursor::{CursorMap, CursorStyle};
 use crate::facet::Facet;
 use crate::modal::Modals;
+use crate::panel::target::draw_line;
 use crate::panel::{clear, clip, frame, section, wrap};
 use crate::tone::{Palette, ToneId, Tones};
 use crate::view::{Alert, NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin, Row};
@@ -46,6 +49,9 @@ pub(crate) struct NearbyLayout {
     /// default, since the rail's own highlight is a glow and the two read
     /// as one thing.
     pub cursor: CursorStyle,
+    /// The tone of the line from the player out to the row picked out,
+    /// the look cursor's line, or `None` for no line.
+    pub line: Option<ToneId>,
     /// The facets drawn on lines of their own beneath a row, by key,
     /// rather than after its name: a note too long to share a line with
     /// a name on a narrow rail, such as what someone carries. Empty draws
@@ -142,6 +148,7 @@ impl NearbyPanel {
                 alerts: AlertWords::default(),
                 activities: ActivityWords::default(),
                 cursor: CursorStyle::glow(Tones::SELECT),
+                line: Some(Tones::MUTED),
                 beneath: Vec::new(),
             },
             NearbyFollowers::Listed,
@@ -159,6 +166,15 @@ impl NearbyPanel {
     /// Sets how the cell of the row picked out is marked on the map.
     pub fn cursor(mut self, style: CursorStyle) -> Self {
         self.0.cursor = style;
+        self
+    }
+
+    /// Sets the tone of the line from the player out to the row picked
+    /// out, or `None` for no line. [`Tones::MUTED`] by default, the look
+    /// cursor's own, so stepping down the rail with Tab shows the same line
+    /// the look cursor does.
+    pub fn line(mut self, tone: Option<ToneId>) -> Self {
+        self.0.line = tone;
         self
     }
 
@@ -245,15 +261,22 @@ pub(crate) struct Rail<'w> {
     view: Res<'w, NearbyView>,
 }
 
-/// Paints the rail, and the tile of the row picked out.
+/// Paints the rail, and the tile of the row picked out with the line out
+/// to it.
 pub(crate) fn draw_nearby(mut terminal: ResMut<Terminal>, rail: Rail, palette: Res<Palette>, modals: Res<Modals>, map: CursorMap, time: Res<Time>) {
     let (layout, view) = (&*rail.layout, &*rail.view);
     if let Some(focused) = view.picked()
         && !modals.any_open()
     {
+        let t = time.elapsed_secs();
+        // The look cursor's line, under the mark, so Tab alone shows the
+        // way to the row picked out as `look` and Tab do.
+        if let (Some(tone), Some(from), Some(on_map)) = (layout.line, view.from, map.view()) {
+            draw_line(&mut terminal, on_map, (from, focused.at), tone, t, &palette);
+        }
         // The same mark the look cursor and the targeting cursor use, so
         // the row picked out and the cell it stands on read as one thing.
-        map.mark(&mut terminal, focused.at, layout.cursor, &palette, time.elapsed_secs());
+        map.mark(&mut terminal, focused.at, layout.cursor, &palette, t);
     }
     let rect = layout.rect;
     if rect.width < 6 || rect.height < 4 {
@@ -504,7 +527,7 @@ mod tests {
     use super::*;
     use crate::cursor::CursorKeys;
     use crate::harness::Stage;
-    use atglyph_render::MapView;
+    use atglyph_render::{MapView, MapViewPlugin};
 
     #[test]
     fn the_rail_prints_a_heading_a_glyph_a_name_and_the_row_itself_is_the_health_bar() {
@@ -802,6 +825,54 @@ mod tests {
         stage.press(CursorKeys::default().close);
         assert_eq!(bg(&stage, 45, 3), unpicked, "let go, and back to its own health wash");
         assert_ne!(bg(&stage, tile.x, tile.y), select);
+    }
+
+    fn railed(panel: NearbyPanel) -> Stage {
+        Stage::new_with(panel.titled(""), |app| {
+            app.add_plugins(MapViewPlugin::new(GridRect::new(0, 0, 40, 20)));
+        })
+        .screen(64, 20)
+    }
+
+    fn bg_at(stage: &Stage, world: atglyph_core::Point) -> Color {
+        let tile = stage.app.world().resource::<MapView>().to_screen(world).expect("on the map");
+        bg(stage, tile.x, tile.y)
+    }
+
+    /// Tab alone, no cursor opened, runs the look cursor's line from the
+    /// player out to the row picked out, each cell on its pulse, neither end
+    /// tinted, and letting go takes it away.
+    #[test]
+    fn tab_alone_draws_the_look_line_from_the_player_to_the_row_picked_out() {
+        let mut stage = railed(NearbyPanel::new(GridRect::new(40, 0, 24, 10)));
+        stage.actor("crab", 'c', 3, 0);
+        stage.tick();
+        let at = stage.at;
+        let before: Vec<Color> = (0..=2).map(|dx| bg_at(&stage, at.offset(dx, 0))).collect();
+        stage.press(CursorKeys::default().next);
+        let lined = |index| {
+            let t = stage.app.world().resource::<Time>().elapsed_secs();
+            crate::panel::target::pulsed(Tones::MUTED, index, t, stage.app.world().resource::<Palette>())
+        };
+        assert_eq!(bg_at(&stage, at.offset(1, 0)), lined(0), "the first cell out, on the pulse");
+        assert_eq!(bg_at(&stage, at.offset(2, 0)), lined(1), "the second, a step along it");
+        assert_eq!(bg_at(&stage, at), before[0], "the player's own cell keeps its look");
+        let select = stage.app.world().resource::<Palette>().get(Tones::SELECT);
+        assert_eq!(bg_at(&stage, at.offset(3, 0)), select, "and the crab's carries the pick's mark");
+
+        stage.press(CursorKeys::default().close);
+        assert_eq!([bg_at(&stage, at.offset(1, 0)), bg_at(&stage, at.offset(2, 0))], [before[1], before[2]], "let go, and the line goes");
+    }
+
+    /// A game may leave the rail's pick without a line.
+    #[test]
+    fn a_game_may_leave_the_rails_pick_without_the_line() {
+        let mut stage = railed(NearbyPanel::new(GridRect::new(40, 0, 24, 10)).line(None));
+        stage.actor("crab", 'c', 3, 0);
+        stage.tick();
+        let plain = bg_at(&stage, stage.at.offset(1, 0));
+        stage.press(CursorKeys::default().next);
+        assert_eq!(bg_at(&stage, stage.at.offset(1, 0)), plain, "no line");
     }
 
     #[test]

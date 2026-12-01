@@ -1255,29 +1255,11 @@ impl Stillness<'_, '_> {
 /// Every group of `secrets` with a cell in `sight`, as its cell in sight
 /// nearest `from`, in group order.
 ///
-/// A `BTreeMap` by group, so the groups are rolled for in the same order
-/// on every run of a seed, whatever order their cells were listed in.
-/// Nearest by Chebyshev distance, the one the roll weighs, and among
-/// cells at the same distance by the straight line, so the cell named is
-/// the one square ahead rather than whichever was listed first. Only a
-/// cell in sight is measured: the end of a wide mouth round a corner is
-/// nearer than the end the finder looks at, and weighing it would find
-/// the mouth from closer than anything of it that is seen.
+/// Only a cell in sight is measured: the end of a wide mouth round a
+/// corner is nearer than the end the finder looks at, and weighing it
+/// would find the mouth from closer than anything of it that is seen.
 fn groups_in_sight(secrets: &[crate::secrets::Secret], sight: &crate::components::Viewshed, from: Point) -> Vec<crate::secrets::Secret> {
-    let mut groups: std::collections::BTreeMap<u32, crate::secrets::Secret> = std::collections::BTreeMap::new();
-    for s in secrets.iter().filter(|s| sight.can_see(s.at)) {
-        let nearest = groups.entry(s.group).or_insert(*s);
-        if nearness(from, s.at) < nearness(from, nearest.at) {
-            *nearest = *s;
-        }
-    }
-    groups.into_values().collect()
-}
-
-/// How near `at` is to `from`: Chebyshev first, then the straight line.
-fn nearness(from: Point, at: Point) -> (i32, i32) {
-    let (dx, dy) = (at.x - from.x, at.y - from.y);
-    (geometry::chebyshev(from, at), dx * dx + dy * dy)
+    crate::secrets::nearest_of_each_group(secrets.iter().filter(|s| sight.can_see(s.at)), from)
 }
 
 /// Set once a prop with nothing to show has been reported, so the report
@@ -2825,6 +2807,7 @@ mod spotting {
                 terrain,
                 entry: START,
                 exit: None,
+                landings: Vec::new(),
                 spots: Vec::new(),
                 locks: Vec::new(),
                 secrets,

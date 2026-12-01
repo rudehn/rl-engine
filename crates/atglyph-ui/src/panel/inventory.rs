@@ -37,17 +37,18 @@
 //! [`ItemEvent::Used`] is used by the game's own key, since the bag cannot
 //! know it does anything and a use that did nothing would spend a turn.
 //! It is drawn as two framed boxes, each only as tall as it needs within
-//! the rectangle the game gives it: the list, and beside it the detail box
-//! for the row highlighted. The list's foot offers its letters and the key
-//! that opens, or nothing while navigating. The detail box names the
-//! thing, describes it, and offers its actions as buttons along its last
-//! row, `[e] wear`, only those that do something: wear or take off, use,
-//! throw and drop, and for a worn thing that will not come off, none that
-//! would take it off. On the list the buttons are muted, the letters being
-//! the rows'; while navigating they are live, and the detail box's foot
-//! offers the key that goes back.
+//! the rectangle the game gives it: the list, and beside it, while a row is
+//! opened, the detail box for that row. On the list the list stands alone,
+//! so the close key that goes back from a row puts its detail away with it.
+//! The list's foot offers its letters and the key that opens, or nothing
+//! while navigating. The detail box names the thing, describes it, and
+//! offers its actions as buttons along its last row, `[e] wear`, only those
+//! that do something: wear or take off, use, throw and drop, and for a worn
+//! thing that will not come off, none that would take it off; its foot
+//! offers the key that goes back. Choosing, the detail box is up for the
+//! choice the cursor is on, its one button the one that chooses.
 //!
-//! The row highlighted is described from its own components: the blow it is
+//! The row opened is described from its own components: the blow it is
 //! swung with, the shot it fires, what it adds to armor or a stat, what it
 //! resists, how far it flies, where it is worn or could be and what else it
 //! takes, whether it will come off, what it does at each of its moments and
@@ -138,7 +139,7 @@ pub(crate) struct InventoryLayout {
     /// The most the list's box may take, from its top left corner: it is
     /// drawn only as tall as its rows need.
     pub list: GridRect,
-    /// The most the detail box, for the row highlighted, may take, from its
+    /// The most the detail box, for the row opened, may take, from its
     /// top left corner: it is drawn only as tall as what it says needs.
     pub detail: GridRect,
     /// Drawn in the top border. The engine has no word for a sea chest.
@@ -287,14 +288,14 @@ pub(crate) fn stepped(at: usize, by: i32, rows: usize) -> usize {
 }
 
 /// Draws [`InventoryView`] as two framed boxes, the list and the detail of
-/// the row highlighted, its actions as buttons, and runs the screen.
+/// the row opened, its actions as buttons, and runs the screen.
 ///
 /// Adds [`InventoryViewPlugin`] if the game has not, and declares the
 /// `inventory` modal.
 pub struct InventoryPanel(InventoryLayout);
 
 impl InventoryPanel {
-    /// The bag's list in `list` and the detail of the row highlighted in
+    /// The bag's list in `list` and the detail of the row opened in
     /// `detail`, each the most its box may take from its top left corner,
     /// since each is drawn only as tall as it needs. A game sets them side
     /// by side, as [`RailScreen::pack`](crate::RailScreen::pack) does.
@@ -715,18 +716,17 @@ fn buttons(row: &ItemRow, binds: &InventoryKeys, words: PackWords) -> Vec<(Strin
 }
 
 /// Draws `buttons` along row `y` from `x`, no further than `right`, one
-/// cell between them: each `[key] word`, the key in the title tone, or all
-/// of it muted when `live` is false, as on the list, where the letters are
-/// the rows'. A button that would not fit is left off whole.
-fn draw_buttons(terminal: &mut Terminal, (x, y, right): (i32, i32, i32), buttons: &[(String, String)], live: bool, palette: &Palette) {
+/// cell between them: each `[key] word`, the key in the title tone, on the
+/// selection tone. A button that would not fit is left off whole.
+fn draw_buttons(terminal: &mut Terminal, (x, y, right): (i32, i32, i32), buttons: &[(String, String)], palette: &Palette) {
     let mut at = x;
     for (key, word) in buttons {
         let width = (key.chars().count() + word.chars().count() + 3) as i32;
         if at + width > right {
             return;
         }
-        let tone = |t: ToneId| palette.get(if live { t } else { Tones::MUTED });
-        let bg = palette.get(if live { Tones::SELECT } else { Tones::SURFACE });
+        let tone = |t: ToneId| palette.get(t);
+        let bg = palette.get(Tones::SELECT);
         terminal.print_on(at, y, "[", tone(Tones::MUTED), bg);
         terminal.print_on(at + 1, y, key, tone(Tones::TITLE), bg);
         let after = at + 1 + key.chars().count() as i32;
@@ -1179,9 +1179,9 @@ pub(crate) struct BagScreen<'w> {
     map: Option<Res<'w, atglyph_render::MapView>>,
 }
 
-/// Paints the bag while its modal is open: the list in its box, and the
-/// row highlighted in the detail box, named, described, and its actions
-/// offered as buttons. Each box is drawn only as tall as it needs, within
+/// Paints the bag while its modal is open: the list in its box, and while
+/// a row is opened, that row in the detail box, named, described, and its
+/// actions offered as buttons. Each box is drawn only as tall as it needs, within
 /// its rectangle. Choosing what a use is made on, the list is titled with
 /// the use's prompt and lists only what it may be made on, and the detail
 /// box offers the one button that chooses. Rows past the list's room are
@@ -1283,14 +1283,19 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
     };
     more(&mut terminal, rect.bottom() - 1, rect.x + 1, hinted, '\u{25bc}', rows.len() - first - list_rows, palette);
 
+    // The detail box is the row opened, or the choice being made: on the
+    // list there is the list alone, so the close key that goes back from a
+    // row puts its detail away with it.
+    if !menu.opened && choosing.is_none() {
+        return;
+    }
     let Some(row) = rows.get(at) else { return };
-    let live = menu.opened || choosing.is_some();
     let buttons = match &choosing {
         Some(_) => vec![(confirm.clone(), "choose".to_string())],
         None => buttons(row, binds, words),
     };
-    let border = if menu.opened && choosing.is_none() { format!("{close} back") } else { String::new() };
-    draw_detail(&mut terminal, layout, row, (&buttons, live), &border, palette);
+    let border = if choosing.is_none() { format!("{close} back") } else { String::new() };
+    draw_detail(&mut terminal, layout, row, &buttons, &border, palette);
 }
 
 /// Mixes every cell the map drew towards the surface by [`PACK_DIM`],
@@ -1318,14 +1323,7 @@ fn list_box(list: GridRect, rows: usize) -> GridRect {
 /// tall as it needs: the thing's name in the title tone, what the bag says
 /// of it, and its buttons on the last row inside, a blank row before each
 /// of the last two, and `border` in its bottom border.
-fn draw_detail(
-    terminal: &mut Terminal,
-    layout: &InventoryLayout,
-    row: &ItemRow,
-    (buttons, live): (&[(String, String)], bool),
-    border: &str,
-    palette: &Palette,
-) {
+fn draw_detail(terminal: &mut Terminal, layout: &InventoryLayout, row: &ItemRow, buttons: &[(String, String)], border: &str, palette: &Palette) {
     let detail = layout.detail;
     if detail.width < 12 || detail.height < 6 {
         return;
@@ -1348,7 +1346,7 @@ fn draw_detail(
         print_lines(terminal, (inner.x, inner.y + 2, foot), width, &lines, palette);
     }
     if !buttons.is_empty() {
-        draw_buttons(terminal, (inner.x, inner.bottom() - 1, inner.right()), buttons, live, palette);
+        draw_buttons(terminal, (inner.x, inner.bottom() - 1, inner.right()), buttons, palette);
     }
 }
 
@@ -1475,6 +1473,7 @@ mod tests {
         stage.app.world_mut().entity_mut(player).insert((Inventory { items: vec![axe] }, Equipped(Equipment::with_slot_count(2))));
         stage.tick();
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(said(&stage).iter().any(|l| l == "goes on the main hand and the off hand"), "{:?}", said(&stage));
 
         stage.app.world_mut().get_mut::<Equipped>(player).unwrap().equip(axe, &shape).unwrap();
@@ -1610,6 +1609,7 @@ mod tests {
         w.entity_mut(player).insert((Inventory { items: vec![mail, leather] }, worn));
         stage.tick();
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         let lines = described(&stage);
         let texts: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
         assert_eq!(texts, ["armor 1d8", "goes on the body", "replaces: leather", "  armor 1d3 -> 1d8 (+2.5 avg)"]);
@@ -1685,8 +1685,8 @@ mod tests {
         stage.app.world().resource::<Registries>().slots.expect(name)
     }
 
-    /// The player carrying `bag` and wearing `worn`, the bag open on the
-    /// row of `picked`.
+    /// The player carrying `bag` and wearing `worn`, the bag up with the
+    /// row of `picked` opened.
     fn dress(stage: &mut Stage, bag: Vec<Entity>, worn: &[(Entity, EquipShape)], picked: Entity) {
         let mut equipped = Equipped(Equipment::with_slot_count(4));
         for (thing, shape) in worn {
@@ -1697,7 +1697,7 @@ mod tests {
         stage.app.world_mut().entity_mut(player).insert((Inventory { items: bag }, equipped));
         stage.tick();
         stage.press(KeyCode::KeyI);
-        stage.app.world_mut().resource_mut::<InventoryMenu>().selected = at;
+        stage.app.world_mut().resource_mut::<InventoryMenu>().open(at);
         stage.tick();
     }
 
@@ -2142,7 +2142,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bag_opens_lists_what_is_carried_and_describes_the_row_picked_out() {
+    fn the_bag_opens_lists_what_is_carried_and_describes_the_row_opened() {
         let (mut stage, _, _, _) = staged();
         assert!(stage.rows().iter().all(|r| r.is_empty()), "nothing until the key");
         stage.press(KeyCode::KeyI);
@@ -2152,11 +2152,10 @@ mod tests {
         assert_eq!(inside(&stage, 2), "b) a hat");
         assert_eq!(inside(&stage, 3), "c) 3 knives", "a stack says how many");
         assert!(list_foot(&stage).contains("a-c enter open \u{2022} esc close"), "the list offers its letters: {:?}", list_foot(&stage));
-        assert_eq!(detail(&stage)[0], "a blade", "the detail box names the row highlighted");
-        assert_eq!(said(&stage), ["1d6 kinetic", "worn on the hand"], "the blade's own blow, and where it is worn");
-        assert_eq!(buttons_row(&stage), "[e] take off [d] drop", "its buttons, muted on the list");
-        assert!(!detail_foot(&stage).contains("back"), "nothing to go back from: {:?}", detail_foot(&stage));
+        assert!(no_detail(&stage), "the list alone until a row is opened: {:#?}", stage.rows());
         stage.press(KeyCode::Enter);
+        assert_eq!(detail(&stage)[0], "a blade", "the detail box names the row opened");
+        assert_eq!(said(&stage), ["1d6 kinetic", "worn on the hand"], "the blade's own blow, and where it is worn");
         assert_eq!(buttons_row(&stage), "[e] take off [d] drop", "the worn blade can come off or be dropped");
         assert!(detail_foot(&stage).contains("esc back"), "{:?}", detail_foot(&stage));
         assert!(!list_foot(&stage).contains("open"), "the list's letters are not offered while navigating: {:?}", list_foot(&stage));
@@ -2378,6 +2377,7 @@ mod tests {
         let (on_map, below) = ((player.x, player.y), (1, 22));
         let (before, before_below) = (cell(&stage, on_map.0, on_map.1), cell(&stage, below.0, below.1));
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         let palette = stage.app.world().resource::<Palette>().clone();
         let after = cell(&stage, on_map.0, on_map.1);
         assert_eq!(after.glyph, before.glyph, "the player still shows");
@@ -2431,21 +2431,37 @@ mod tests {
         assert!(foot.trim_end().ends_with('\u{2518}') && foot.chars().count() <= 60, "its right edge on the list's: {foot:?}");
     }
 
-    /// On the fresh list the detail box's buttons are drawn but muted,
-    /// since the letters there are the rows'; navigating, they are live.
+    /// Whether nothing is drawn where the detail box would stand, on a
+    /// stage with no map under it.
+    fn no_detail(stage: &Stage) -> bool {
+        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
+        (top..stage.rows().len() as i32).all(|y| stage.row(y).is_empty())
+    }
+
+    /// The detail box is the row opened, a row's key in the title tone,
+    /// and the close key, going back from the row to the list, puts the
+    /// detail box away with it: the map shows again where it stood, as it
+    /// did on the fresh list, and the list stays up on the row it was on.
     #[test]
-    fn on_the_fresh_list_the_buttons_are_muted_and_live_while_navigating() {
-        let (mut stage, _, _, _) = staged();
-        stage.press(KeyCode::KeyI);
-        let key_fg = |stage: &Stage| {
-            let top = stage.app.world().resource::<InventoryLayout>().detail.y;
-            stage.app.world().resource::<Terminal>().get(3, foot(stage, top) - 1).map(|c| c.fg)
+    fn the_detail_box_is_up_while_a_row_is_opened_and_esc_puts_it_away() {
+        let mut stage = over_a_map();
+        let detail_rect = |stage: &Stage| -> Vec<Cell> {
+            let terminal = stage.app.world().resource::<Terminal>();
+            (0..12).flat_map(|y| (4..24).map(move |x| (x, y))).map(|(x, y)| terminal.get(x, y).unwrap()).collect()
         };
-        let palette = stage.app.world().resource::<Palette>().clone();
-        assert_eq!(buttons_row(&stage), "[e] take off [d] drop");
-        assert_eq!(key_fg(&stage), Some(palette.get(Tones::MUTED)), "the key muted on the list");
+        let at = |stage: &Stage, x, y| stage.app.world().resource::<Terminal>().get(x, y).unwrap();
+        let title = stage.app.world().resource::<Palette>().get(Tones::TITLE);
+        stage.press(KeyCode::KeyI);
+        let list_alone = detail_rect(&stage);
+        assert_ne!(at(&stage, 4, 0).glyph, '\u{250c}', "no detail box on the fresh list");
         stage.press(KeyCode::Enter);
-        assert_eq!(key_fg(&stage), Some(palette.get(Tones::TITLE)), "and in the title tone while navigating");
+        assert_eq!((at(&stage, 4, 0).glyph, at(&stage, 6, 1).fg), ('\u{250c}', title), "opened, its box and its name");
+        assert_eq!((at(&stage, 7, 3).glyph, at(&stage, 7, 3).fg), ('d', title), "and its key in the title tone: {:#?}", stage.rows());
+        stage.press(KeyCode::Escape);
+        assert_eq!((menu(&stage), up(&stage)), ((0, false), true), "back on the list, on the same row");
+        assert!(detail_rect(&stage) == list_alone, "and the list alone, the map where the detail stood: {:#?}", stage.rows());
+        stage.press(KeyCode::Enter);
+        assert_eq!(at(&stage, 6, 1).fg, title, "opened again, the detail is back");
     }
 
     /// Each box is drawn only as tall as it needs, inside its rectangle.
@@ -2453,6 +2469,7 @@ mod tests {
     fn each_box_is_only_as_tall_as_it_needs() {
         let mut stage = carrying(2);
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert_eq!(foot(&stage, 0), 3, "two rows inside the list's frame");
         let top = stage.app.world().resource::<InventoryLayout>().detail.y;
         assert_eq!(detail(&stage), ["thing 0", "", "[d] drop"], "a plain thing: its name, a blank row and its one button");
@@ -2467,8 +2484,7 @@ mod tests {
         stage.press(KeyCode::KeyI);
         assert_eq!(inside(&stage, 1), "Nothing.");
         assert!(list_foot(&stage).contains("esc close") && !list_foot(&stage).contains("open"), "{:?}", list_foot(&stage));
-        let top = stage.app.world().resource::<InventoryLayout>().detail.y;
-        assert!((top..stage.rows().len() as i32).all(|y| stage.row(y).is_empty()), "no detail box: {:#?}", stage.rows());
+        assert!(no_detail(&stage), "no detail box: {:#?}", stage.rows());
     }
 
     /// An arrow on the fresh list moves the highlight and starts
@@ -2716,6 +2732,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert_eq!(inside(&stage, 1), "a) 2 poultices");
         assert!(detail(&stage).iter().any(|l| l == "use: mends 5"), "described by what it does: {:?}", detail(&stage));
         assert!(stage.app.world().resource::<InventoryView>().rows[0].usable(), "and the row knows it is used");
@@ -2738,6 +2755,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(detail(&stage).iter().any(|l| l == "on landing: 3 kinetic in a burst of 1"), "{:?}", detail(&stage));
         assert!(!stage.app.world().resource::<InventoryView>().rows[0].usable(), "nothing to use");
         stage.press(KeyCode::KeyA);
@@ -2757,6 +2775,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(detail(&stage).iter().any(|l| l == "3/5 charges"), "{:?}", detail(&stage));
         stage.press(KeyCode::ArrowDown);
         assert!(detail(&stage).iter().any(|l| l == "empty"), "{:?}", detail(&stage));
@@ -2789,6 +2808,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(detail(&stage).iter().any(|l| l == "ready in 30 turns"), "{:?}", detail(&stage));
         stage.press(KeyCode::ArrowDown);
         assert!(detail(&stage).iter().any(|l| l == "empties when put on; charges only while worn"), "{:?}", detail(&stage));
@@ -2814,6 +2834,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(detail(&stage).iter().any(|l| l == "aimed at a foe, a bolt up to 6 away"), "{:?}", detail(&stage));
         stage.press(KeyCode::KeyA);
         stage.press(KeyCode::KeyU);
@@ -3203,6 +3224,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert_eq!(said(&stage), ["unknown"], "not what it does, nor what it holds");
         stage.press(KeyCode::ArrowDown);
         assert_eq!(said(&stage), ["unknown", "goes on the finger"], "not its armor, and where it goes");
@@ -3246,6 +3268,7 @@ mod tests {
         );
         stage.tick();
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert_eq!(said(&stage), ["worth not yet known", "known in 3 turns", "armor +3", "goes on the body"], "in place of the bare word");
         let tones: Vec<ToneId> = described(&stage).into_iter().map(|(_, t)| t).collect();
         assert_eq!(tones[..2], [Tones::MUTED, Tones::BAD], "each in its own tone");
@@ -3285,6 +3308,7 @@ mod tests {
         stage.tick();
 
         stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Enter);
         assert!(detail(&stage).iter().any(|l| l == "ready in 1 turn"), "{:?}", detail(&stage));
     }
 

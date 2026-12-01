@@ -13,7 +13,8 @@
 //! promised across engine versions.
 //!
 //! A place's own streams come from its [`PlaceSeed`], derived from the run's
-//! seed and the place's number, so places can be built in any order.
+//! seed and the place's number, so places can be built in any order. What two
+//! places must agree on is drawn from the [`SharedSeed`] every place carries.
 //!
 //! Where iteration order could leak into a draw, use [`position_hash`] or
 //! `pair_hash` instead of a stream: they depend only on their inputs, so
@@ -99,31 +100,63 @@ impl RunSeed {
 /// floor 2 before floor 1 cannot change floor 1, and a game never mixes a
 /// depth into its seed by hand. It is a seed in its own right rather than
 /// the run's seed and an index carried together, so a generator handed one
-/// cannot reach the run's other streams by mistake.
+/// cannot reach the run's other streams by mistake. The one thing it
+/// carries beyond the place's own streams is the run's [`SharedSeed`], for
+/// what two places must agree on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct PlaceSeed(RunSeed);
+pub struct PlaceSeed {
+    /// The place's own root, which every stream of [`PlaceSeed::rng`] derives from.
+    own: RunSeed,
+    /// The root every place of the run carries alike.
+    shared: SharedSeed,
+}
 
 impl PlaceSeed {
     /// The seed of place `map` in the run seeded by `run`.
     pub const fn of(run: RunSeed, map: u32) -> PlaceSeed {
-        PlaceSeed(RunSeed(run.derive(SeedDomain::engine(b"place"), map as u64)))
+        PlaceSeed {
+            own: RunSeed(run.derive(SeedDomain::engine(b"place"), map as u64)),
+            shared: SharedSeed(RunSeed(run.derive(SeedDomain::engine(b"shared"), 0))),
+        }
     }
 
     /// A generator for one domain at one index, inside this place.
     pub fn rng(self, domain: SeedDomain, index: u64) -> StdRng {
-        self.0.rng(domain, index)
+        self.own.rng(domain, index)
     }
 
     /// The place's seed as a root other derivations start from, such as a
     /// generation chain's.
     pub const fn run_seed(self) -> RunSeed {
-        self.0
+        self.own
+    }
+
+    /// The seed every place of this run shares, for a draw two places must
+    /// make the same, such as where the stairs of neighbouring floors meet.
+    pub const fn shared(self) -> SharedSeed {
+        self.shared
     }
 }
 
 impl From<PlaceSeed> for RunSeed {
     fn from(place: PlaceSeed) -> RunSeed {
-        place.0
+        place.own
+    }
+}
+
+/// A seed the same for every place of a run, and for no other run.
+///
+/// A separate type so a place's own streams cannot be drawn from it by
+/// accident: a draw two places must agree on is made here deliberately, and
+/// nothing else is. It reaches no stream of the run beyond its own, since it
+/// is derived under a domain no game can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct SharedSeed(RunSeed);
+
+impl SharedSeed {
+    /// A generator for one domain at one index, the same in every place of the run.
+    pub fn rng(self, domain: SeedDomain, index: u64) -> StdRng {
+        self.0.rng(domain, index)
     }
 }
 
@@ -369,6 +402,23 @@ mod tests {
         let run = RunSeed(4242);
         assert_ne!(PlaceSeed::of(run, 0).run_seed(), run);
         assert_eq!(RunSeed::from(PlaceSeed::of(run, 0)), PlaceSeed::of(run, 0).run_seed());
+    }
+
+    #[test]
+    fn every_place_of_a_run_shares_one_seed_and_two_runs_do_not() {
+        let run = RunSeed(7);
+        let a = PlaceSeed::of(run, 1).shared().rng(SeedDomain::new(b"t"), 0).random::<u64>();
+        let b = PlaceSeed::of(run, 9).shared().rng(SeedDomain::new(b"t"), 0).random::<u64>();
+        let c = PlaceSeed::of(RunSeed(8), 1).shared().rng(SeedDomain::new(b"t"), 0).random::<u64>();
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn a_place_s_own_streams_are_as_they_were() {
+        // The place's own stream must not move, or every saved run's floors change.
+        let before = RunSeed(RunSeed(7).derive(SeedDomain::engine(b"place"), 3)).rng(SeedDomain::new(b"t"), 0).random::<u64>();
+        assert_eq!(PlaceSeed::of(RunSeed(7), 3).rng(SeedDomain::new(b"t"), 0).random::<u64>(), before);
     }
 
     #[test]

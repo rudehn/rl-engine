@@ -47,17 +47,36 @@
 //! round any [`Barrier`] present, and publishes an [`Area`] per piece and
 //! an [`Opening`] per [`Join`];
 //! [`OpenLoops`] then cuts the longest detours through, so there is more
-//! than one way round. [`Lakes`] lays water or anything else over the
+//! than one way round, or, by its [`LoopOrder`] and [`LoopPairs`], every
+//! long one in a shuffled order as Brogue does, an area's own wall
+//! included. [`Lakes`] lays water or anything else over the
 //! floor without ever parting it, and [`Bridges`] crosses it where
-//! walking round is long. [`Liquids`] lays water, chasms and lava as
-//! Brogue does, across rock and rooms and never parting the floor. A [`Cave`] is a shape not built of rectangles,
-//! drawn by the cellular automaton, grown and joined like any other, and
+//! walking round is long, or, by its [`BridgeWorth`] and [`BridgeFlanks`],
+//! where Brogue would, beside a wall too. [`Liquids`] lays water, chasms and lava as
+//! Brogue does, across rock and rooms and never parting the floor, over
+//! the floor alone or, by its [`LiquidsOver`], over anything, and
+//! [`MergeLiquids`] joins its bodies a thin wall parts. A [`Cave`] is a shape not built of rectangles,
+//! drawn by the cellular automaton, grown and joined like any other;
+//! [`Circle`](accrete::Circle), [`Chunky`](accrete::Chunky) and
+//! [`Blob`](accrete::Blob) are Brogue's round room, its chunky room and
+//! its caves, the blob grown by [`grow_blob`], as `Liquids` grows its
+//! lakes; and
 //! a [`PrefabShape`](prefab::PrefabShape) is a hand-drawn piece grown as an
 //! area of its own, entered only through the entries its file draws.
+//! It grows for its [`GrowthBudget`], to a share of the map or for Brogue's
+//! number of attempts, and may open with a piece laid where an
+//! [`OpeningAt`] says, anywhere or centred, and a piece may be joined at
+//! any of its sites or at one a side, as its [`DoorSites`] says, and
+//! reached down a straight [`Hallway`] it comes with.
 //! A [`FirstPiece`] is one laid before anything grows, at a placement, for
 //! a place to grow round, and published as a [`Landmark`] whose
 //! [`Sides`] the way in and the way down may keep to, as
 //! [`Stairs`](dungeon::Stairs) says.
+//! [`WallStairs`](dungeon::WallStairs) sets the way in and the way down
+//! into walls nearest their targets, as Brogue sets its stairs, each with
+//! the [`StairLanding`](dungeon::StairLanding) in front of it that an
+//! arrival stands on, a cell beside a straight wall by
+//! [`passable_arc_count`](dungeon::passable_arc_count).
 //! A place may instead be carved out of solid rock a cell at a time:
 //! [`DrunkardsWalk`] opens a broad hall with rock standing in it, and
 //! [`Aggregate`] grows branching tunnels, both in one piece by their
@@ -66,7 +85,9 @@
 //! [`Surveyed`] with an [`AreaFacts`] per area, and [`Require`] fails a
 //! place that falls short, for [`Chain::run_retrying`] to build again.
 //! [`HideOpenings`] walls over a loop's shortcut or a dead end's one door
-//! and publishes each cell as a [`SecretCell`], never one the way down needs.
+//! and publishes each cell as a [`SecretCell`], never one the way down needs;
+//! [`FinishDoors`] opens the doors that guard nothing, keeps the rest at a
+//! share and hides some of those, with no such promise, as Brogue does.
 //! [`StampPicks`] places the picks a run's pool drew for a place in the
 //! areas each [`Prefer`]s, the most secluded, a dead end, a junction or a
 //! room behind a secret, a piece stamped and a dressing published as a
@@ -105,12 +126,14 @@
 
 pub mod accrete;
 pub mod basin;
+pub mod blob;
 pub mod carve;
 pub mod cave;
 pub mod chain;
 pub mod context;
 pub mod dress;
 pub mod dungeon;
+pub mod finish;
 pub mod lakes;
 pub mod liquids;
 pub mod loops;
@@ -121,21 +144,27 @@ pub mod pool;
 pub mod prefab;
 pub mod ruins;
 pub mod secrets;
+mod solid;
 pub mod survey;
 pub mod testing;
 mod walk;
 pub mod winding;
 
-pub use accrete::{Accrete, Area, Barrier, District, FirstPiece, Join, LaidBarrier, Landmark, Opening, Piece, Reserve, Reserved, Shape, Side, Sides};
+pub use accrete::{
+    Accrete, Area, Barrier, District, DoorSites, FirstPiece, GrowthBudget, Hallway, Join, LaidBarrier, Landmark, Opening, OpeningAt, Piece, Reserve, Reserved,
+    Shape, Side, Sides,
+};
 pub use basin::{Basin, Spit};
+pub use blob::{BlobRule, grow_blob};
 pub use carve::{Aggregate, DrunkardsWalk, Origin};
 pub use cave::Cave;
 pub use chain::{BuildError, Chain, Pass, Phase};
 pub use context::{BaseContext, Outputs};
 pub use dress::{DistrictDressings, Dress, Dressed, Dressing, dress_room};
-pub use lakes::{Bridge, Bridges, Lake, Lakes};
-pub use liquids::{LiquidKind, Liquids, Veins};
-pub use loops::OpenLoops;
+pub use finish::{ExposeWalls, FinishDoors, MergeLiquids, OpenDiagonals};
+pub use lakes::{Bridge, BridgeFlanks, BridgeWorth, Bridges, Lake, Lakes};
+pub use liquids::{LiquidKind, Liquids, LiquidsOver, Veins};
+pub use loops::{LoopOrder, LoopPairs, OpenLoops};
 pub use patches::{DepthCurve, KeepOff, Patch, PatchGround, PatchOn, Patches};
 pub use place::{Climb, Ladder, LadderEnd, LadderStair, Lock, MapId, PlaceBuild, PlaceRules, Spot, StairLook, Streamed};
 pub use pool::{DressAt, Lay, PoolPick, Prefer, StampPicks};

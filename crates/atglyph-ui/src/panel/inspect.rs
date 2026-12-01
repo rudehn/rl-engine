@@ -31,7 +31,7 @@ use crate::cursor::{CursorMap, CursorStyle};
 use crate::modal::Modals;
 use crate::panel::inventory::strike;
 use crate::panel::nearby::relation_tone;
-use crate::panel::target::pulsed;
+use crate::panel::target::draw_line;
 use crate::panel::{bar, clear, clip, frame, hides, other_place, wrap};
 use crate::tone::{Palette, ToneId, Tones};
 use crate::view::inspect::inspect_modal;
@@ -269,10 +269,7 @@ pub(crate) fn draw_inspect(
     // pulse, under the mark so the ticks stay on top. Both ends are left
     // alone: the player keeps its own look and the cell its mark.
     if let (Some(tone), Some(from), Some(on_map)) = (layout.line, view.from, map.view()) {
-        let cells: Vec<Point> = atglyph_core::geometry::line(from, view.cursor).collect();
-        for (i, cell) in cells.iter().skip(1).take(cells.len().saturating_sub(2)).enumerate() {
-            on_map.wash(&mut terminal, *cell, pulsed(tone, i, t, &palette));
-        }
+        draw_line(&mut terminal, on_map, (from, view.cursor), tone, t, &palette);
     }
     // However the game marks a cell it is pointing at, drawn where the
     // cursor is: one style, shared with the nearby rail's highlight and

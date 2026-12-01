@@ -151,10 +151,11 @@ pub(crate) const GAS_BREATH: SeedDomain = SeedDomain::engine(b"gas.breath");
 pub(crate) const TILE_CHANGE: SeedDomain = SeedDomain::engine(b"tiles.change");
 pub(crate) const CYCLE: SeedDomain = SeedDomain::engine(b"cycle");
 pub(crate) const RESTART: SeedDomain = SeedDomain::engine(b"restart");
+pub(crate) const SEARCH: SeedDomain = SeedDomain::engine(b"search");
 
 /// Every domain the engine draws under, by name: its streams, a place's
 /// loot and a piece's contents, the salts fire, gas and changing tiles hash a turn from,
-/// the rolls a tile's cycle is hashed from, the next run's seed on the web, and a place's own seed.
+/// the rolls a tile's cycle is hashed from, the next run's seed on the web, a place's own seed and the seed every place shares.
 ///
 /// So a game can check none of its own domains is one of these, in a test
 /// beside the module that declares them; [`SeedDomain::new`] already
@@ -183,7 +184,9 @@ pub const ENGINE_DOMAINS: &[(&str, SeedDomain)] = &[
     ("atglyph.tiles.change", TILE_CHANGE),
     ("atglyph.cycle", CYCLE),
     ("atglyph.restart", RESTART),
+    ("atglyph.search", SEARCH),
     ("atglyph.place", SeedDomain::engine(b"place")),
+    ("atglyph.shared", SeedDomain::engine(b"shared")),
 ];
 
 /// A roll of `dice` drawn from nothing but the run's seed, a domain, a
@@ -360,6 +363,14 @@ mod tests {
                 assert_ne!(name, other, "{name} is listed twice");
                 assert_ne!(domain, theirs, "{name} and {other} share a stream");
             }
+        }
+    }
+
+    #[test]
+    fn every_domain_a_place_seed_derives_under_is_listed() {
+        for bare in [&b"place"[..], b"shared"] {
+            let domain = SeedDomain::engine(bare);
+            assert!(ENGINE_DOMAINS.iter().any(|(_, d)| *d == domain), "atglyph.{} is not listed", String::from_utf8_lossy(bare));
         }
     }
 

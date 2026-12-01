@@ -44,7 +44,8 @@ use atglyph_core::seed::position_hash;
 use bevy::prelude::*;
 
 use crate::fields::{Wavefront, Wavefronts};
-use crate::map_view::{Glyph, MapView, draw_map};
+use crate::flare::draw_flares;
+use crate::map_view::{Glyph, MapView};
 use crate::terminal::Terminal;
 
 /// Where an anchor is this frame: the entity's cell if it follows one that
@@ -519,8 +520,9 @@ impl ParticleStyle {
 /// Plays every cue the turns write, holds the turns while what they cued
 /// plays, and draws whatever is playing over the map.
 ///
-/// Draws after the map and before the overlays, so a burst shows through
-/// a targeting cursor and under a menu.
+/// Draws after the map and its flares and before the overlays, so a burst
+/// keeps its own colour under a flare, shows through a targeting cursor
+/// and is drawn under a menu.
 pub struct ParticlesPlugin;
 
 impl Plugin for ParticlesPlugin {
@@ -531,7 +533,7 @@ impl Plugin for ParticlesPlugin {
             .add_systems(OnEnter(EngineState::Playing), watch_unless_instant)
             .add_systems(Update, skip_on_key.before(EngineSet::Input).run_if(in_state(EngineState::Playing)))
             .add_systems(Update, (play_cues, place_sliders, publish_wavefronts).chain().in_set(PresentSet::Narrate))
-            .add_systems(Update, (draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_map));
+            .add_systems(Update, (draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
     }
 
     fn finish(&self, app: &mut App) {

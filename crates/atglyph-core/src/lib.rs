@@ -51,7 +51,7 @@ pub use direction::Direction;
 pub use grid::{Grid, Grid2D, Steps};
 pub use id::{Id, Interner};
 pub use point::{GridRect, Point};
-pub use seed::{PlaceSeed, RunSeed, SeedDomain};
+pub use seed::{PlaceSeed, RunSeed, SeedDomain, SharedSeed};
 pub use turn::{DequeueOutcome, Pace, TurnQueue};
 
 /// The names most callers want in scope.
@@ -62,6 +62,6 @@ pub mod prelude {
     pub use crate::grid::{Grid, Grid2D, Steps};
     pub use crate::id::{Id, Interner};
     pub use crate::point::{GridRect, Point};
-    pub use crate::seed::{PlaceSeed, RunSeed, SeedDomain};
+    pub use crate::seed::{PlaceSeed, RunSeed, SeedDomain, SharedSeed};
     pub use crate::turn::{BASE_ACTION_COST, DequeueOutcome, TurnQueue};
 }

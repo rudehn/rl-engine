@@ -556,6 +556,7 @@ pub(crate) mod tests {
                 terrain: Terrain::filled(20, 12, tiles.expect("floor")),
                 entry: Point::new(1, 1),
                 exit: None,
+                landings: Vec::new(),
                 spots: vec![crate::places::Spot { tag: 'A' as u32, at: mark, prefab: None }],
                 locks: Vec::new(),
                 secrets: Vec::new(),

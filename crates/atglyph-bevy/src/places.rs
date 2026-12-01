@@ -66,9 +66,11 @@ pub struct OnMap(pub MapId);
 /// Where in a place an arrival stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Arrive {
-    /// At the place's entry, as built.
+    /// At the place's entry, as built, or in front of it when it is a
+    /// stair its builder set into a wall.
     Entry,
-    /// At the place's exit, as built. Falls back to the entry if it has none.
+    /// At the place's exit, as the entry is. Falls back to the entry if it
+    /// has none.
     Exit,
     /// At this cell.
     At(Point),
@@ -244,7 +246,8 @@ pub struct PlaceEntered {
     /// Its exit, if any.
     pub exit: Option<Point>,
     /// The cell the player arrived on: the entry or the exit by a stair,
-    /// and wherever they came down by a fall.
+    /// or the landing in front of one set into a wall, and wherever they
+    /// came down by a fall.
     pub arrived: Point,
 }
 
@@ -447,8 +450,8 @@ fn warp(
             let swims = passes.is_some_and(|s| s.deep || s.only_deep);
             comes_down_at(maps, target_map, p, swims).ok_or_else(|| BuildError::new("warp", "nowhere to come down on the floor below"))?
         }
-        (Arrive::Entry, Some(place)) => place.entry,
-        (Arrive::Exit, Some(place)) => place.exit.unwrap_or(place.entry),
+        (Arrive::Entry, Some(place)) => place.landing(place.entry),
+        (Arrive::Exit, Some(place)) => place.landing(place.exit.unwrap_or(place.entry)),
         (_, None) => return Err(BuildError::new("warp", "a place built but not kept")),
     };
     // A streamed place is loaded round the player's arrival, and round
@@ -640,6 +643,7 @@ mod tests {
                 terrain,
                 entry,
                 exit,
+                landings: Vec::new(),
                 spots: vec![Spot { tag: 7, at: entry, prefab: None }],
                 locks: Vec::new(),
                 secrets: Vec::new(),
@@ -660,10 +664,16 @@ mod tests {
     }
 
     fn rig() -> Rig {
+        rig_over(TileRegistry::standard(), Caves(TileRegistry::standard()))
+    }
+
+    /// The rig over `tiles`, the registry `rules` build from, so a tile a
+    /// test registers is one the world knows.
+    fn rig_over(tiles: TileRegistry, rules: impl PlaceRules + 'static) -> Rig {
         let mut app = headless_app();
         app.add_plugins((crate::fov::FovPlugin, crate::items::ItemsPlugin));
-        let start = crate::testing::ground(&mut app);
-        app.insert_resource(PlaceRulesRes(Box::new(Caves(TileRegistry::standard())))).insert_resource(crate::seed::Seed(crate::testing::TEST_SEED));
+        let start = crate::testing::ground_with(&mut app, tiles);
+        app.insert_resource(PlaceRulesRes(Box::new(rules))).insert_resource(crate::seed::Seed(crate::testing::TEST_SEED));
         let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, Inventory::default())).id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
@@ -1235,6 +1245,71 @@ mod tests {
         assert_eq!(r.app.world().resource::<WorldMap>().current(), MapId(3));
         assert!(ways(&mut r.app, MapId(3)).is_empty());
         assert_eq!(r.app.world_mut().query::<&Stair>().iter(r.app.world()).count(), 0);
+    }
+
+    /// Floors of a ladder, maps three and four, whose stairs are set into
+    /// the walls of their rooms, each with the open cell in front of it.
+    struct WallStairCaves(TileRegistry);
+
+    impl WallStairCaves {
+        fn new() -> Self {
+            let mut tiles = TileRegistry::standard();
+            tiles.register(atglyph_grid::TileProps::floor("stair")).unwrap();
+            Self(tiles)
+        }
+    }
+
+    impl PlaceRules for WallStairCaves {
+        fn build(&self, _: MapId, seed: PlaceSeed) -> Result<PlaceBuild, BuildError> {
+            let (wall, floor, stair) = (self.0.expect("wall"), self.0.expect("floor"), self.0.expect("stair"));
+            let mut ctx = BaseContext::blank(40, 30, self.0.clone(), wall);
+            let stairs = atglyph_mapgen::dungeon::WallStairs { entry: Point::new(1, 1), exit: Some(Point::new(38, 28)), stair, flank: None, apart: 5 };
+            Chain::new().then(Rooms { floor, ..Default::default() }).then(stairs).run(&mut ctx, seed)?;
+            PlaceBuild::from_context(ctx)
+        }
+
+        fn tiles(&self) -> TileTables {
+            self.0.tables()
+        }
+
+        fn ladder(&self) -> Option<Ladder> {
+            let look = |glyph, name| StairLook::new(glyph, atglyph_grid::Rgb::new(230, 220, 160), name);
+            Some(Ladder::new([MapId(3), MapId(4)], look('<', "stairs up"), look('>', "stairs down")).top(LadderEnd::Game))
+        }
+    }
+
+    /// Into a floor, down its stair and back up, a traveller stands each
+    /// time on the open cell in front of the stair it arrived by, not in the
+    /// wall the stair is set into.
+    #[test]
+    fn a_traveller_arriving_by_a_wall_stair_stands_on_its_landing() {
+        let rules = WallStairCaves::new();
+        let mut r = rig_over(rules.0.clone(), rules);
+        let player = r.player;
+        let at = |r: &Rig| r.app.world().get::<Position>(player).unwrap().0;
+        // The stair cell and its landing, for the entry or the exit of `map`.
+        let stair = |r: &Rig, map: MapId, exit: bool| {
+            let place = r.app.world().resource::<WorldMap>().place(map).expect("built on arrival");
+            let s = if exit { place.exit.expect("a way down") } else { place.entry };
+            let landing = place.landings.iter().find(|(st, _)| *st == s).expect("every stair has a landing").1;
+            assert_ne!(s, landing, "{map:?}: a stair set into a wall lands in front of it");
+            (s, landing)
+        };
+        r.app.world_mut().write_message(WarpRequest::into_place(player, MapId(3)));
+        r.app.update();
+        assert_eq!(at(&r), stair(&r, MapId(3), false).1, "into the first floor by its entry");
+        let (down, down_landing) = stair(&r, MapId(3), true);
+        r.app.world_mut().write_message(WarpRequest { actor: player, to: Destination::Place { map: MapId(3), arrive: Arrive::At(down) }, after: None });
+        r.app.update();
+        intend(&mut r, GoThrough);
+        assert_eq!(r.app.world().resource::<WorldMap>().current(), MapId(4));
+        let (up, up_landing) = stair(&r, MapId(4), false);
+        assert_eq!(at(&r), up_landing, "down the stairs, in front of the stair up");
+        r.app.world_mut().write_message(WarpRequest { actor: player, to: Destination::Place { map: MapId(4), arrive: Arrive::At(up) }, after: None });
+        r.app.update();
+        intend(&mut r, GoThrough);
+        assert_eq!(r.app.world().resource::<WorldMap>().current(), MapId(3));
+        assert_eq!(at(&r), down_landing, "back up, in front of the stair down");
     }
 
     /// Every chunk loaded, recorded by a reader.

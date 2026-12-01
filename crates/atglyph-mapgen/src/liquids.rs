@@ -13,10 +13,12 @@
 //! weighted list, so one plan makes water, chasms and lava. A body's edge,
 //! shallows or a brink, is laid on the open floor round it.
 //!
-//! Rock goes under a body only where every open cell beside it, corners too,
-//! is under the body as well. So a lake eats the wall between two rooms it
-//! covers both sides of, and never opens a new way, or a diagonal past a
-//! corner, between floor it leaves dry.
+//! By default rock goes under a body only where every open cell beside it,
+//! corners too, is under the body as well. So a lake eats the wall between
+//! two rooms it covers both sides of, and never opens a new way, or a
+//! diagonal past a corner, between floor it leaves dry.
+//! [`LiquidsOver::Anything`] is Brogue's own rule: a body lies over rock
+//! and openings alike, as long as the dry floor stays joined.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -24,25 +26,22 @@ use std::collections::VecDeque;
 use atglyph_core::{Grid, Grid2D, Point, Steps, geometry};
 use atglyph_grid::region::label_regions;
 use atglyph_grid::{BitGrid, TileId};
-use rand::Rng;
+use rand::{Rng, RngCore};
 
-use crate::accrete::Area;
+use crate::accrete::{Area, Join, Opening};
+use crate::blob::{BlobRule, grow_blob_within};
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
-use crate::lakes::{Lake, kept_dry, passable_cells, take_out_of_areas, ways};
+use crate::dungeon::lock_cells;
+use crate::lakes::{Lake, kept_dry, kept_from_building, painted_or_locked, passable_cells, take_out_of_areas, ways};
 
 /// How many places a blob is tried at before it is given up.
 const PLACEMENTS: u32 = 20;
 /// How many blobs are drawn for a canvas before it is given up.
 const DRAWS: u32 = 8;
-/// The share of a canvas seeded before the automaton runs.
-const SEEDED_PCT: u32 = 55;
-/// How many rounds the automaton runs.
-const ROUNDS: u32 = 5;
-/// How many of its eight neighbours bring an empty cell to life.
-const BORN: u8 = 5;
-/// How many of its eight neighbours keep a live cell alive.
-const SURVIVES: u8 = 4;
+/// How a canvas grows its blob: Brogue's lakes, 55 in a hundred seeded,
+/// five rounds, born at five neighbours and surviving at four.
+const RULE: BlobRule = BlobRule { seeded_pct: 55, rounds: 5, born: 5, survives: 4 };
 /// The fewest cells a blob is across, either way.
 const SMALLEST: i32 = 4;
 /// How near two blobs lie, in cells, to be one body.
@@ -64,61 +63,64 @@ pub struct LiquidKind {
 /// with nowhere to lie is dropped.
 ///
 /// It runs in [`Phase::Structures`], after growth and loops and before the
-/// ways in and out, which then never land in a liquid. It keeps off what
-/// [`Lakes`](crate::Lakes) keeps off: every opening and the cells beside it,
-/// a stamp and the ring round it, what lies behind a lock, and the map's
-/// edge. A liquid a body can walk still counts as wet here, so the way
-/// between any two dry cells never has to cross one.
+/// ways in and out, which then never land in a liquid. It always keeps off
+/// a stamp and the ring round it, what lies behind a lock or is painted
+/// from a prefab, every opening joined locked or sealed and the cells
+/// beside it, and the map's edge; what else it keeps off is its
+/// [`over`](Self::over). A liquid a body can walk still counts as wet
+/// here, so the way between any two dry cells never has to cross one.
+///
+/// Brogue's recipe is six canvases from 30x15 down to 20x10, each two
+/// cells narrower and one shorter than the last, with
+/// [`LiquidsOver::Anything`] and `edge_opens_doors`; each body's liquid
+/// and its edge, by depth, is the game's list.
+/// What it shares with Brogue unasked: 20 placements a canvas, blobs
+/// within four cells one body, and the blob grown at 55 in a hundred
+/// seeded, five rounds, born at five and surviving at four, at least 4x4.
 #[derive(Debug, Clone)]
 pub struct Liquids {
     /// A stable name, which keys its stream.
     pub name: &'static str,
-    /// The `(width, height)` of each blob to try for.
+    /// The `(width, height)` of each blob to try for, tried largest first.
     pub canvases: Vec<(i32, i32)>,
     /// What a body may be.
     pub liquids: Vec<LiquidKind>,
+    /// What a body may lie over besides the floor.
+    pub over: LiquidsOver,
+    /// Whether a body's edge lies on a door it reaches as on any open
+    /// floor, as Brogue lays its shallows over a doorway and turns the door
+    /// beneath to floor: the cell takes the edge tile and is one of the
+    /// [`Lake::wreath`], and the door's [`Opening`] is then published as a
+    /// [`Join::Arch`].
+    /// Without it a door is left as it is, and no edge lies on it.
+    /// A door of a stamp, of a piece painted from a prefab or of what lies
+    /// behind a lock, or beside a lock or a seal, is always left.
+    pub edge_opens_doors: bool,
+}
+
+/// What a body of [`Liquids`] may lie over besides the floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiquidsOver {
+    /// Rock only where every open cell beside it, corners too, is under
+    /// the body as well, and never an opening or a cell beside one.
+    /// A blob is bent round what it may not cover, so it only ever eats
+    /// the wall between floor it covers.
+    Floor,
+    /// Rock and openings alike, as Brogue's lakes eat the walls and doors
+    /// under them, kept only while the dry floor stays joined: the ways
+    /// left dry, an ordinary opening among them, stay in as many parts as
+    /// before. An opening a body covers whole with a liquid nobody walks
+    /// is no way between its areas any more, and is published no more.
+    /// It keeps off the wall round what lies behind a lock or is painted
+    /// from a prefab, and every cell round a lock or a seal, so a liquid
+    /// that may be walked never opens a way in round a lock or an entry.
+    Anything,
 }
 
 /// One blob of a canvas, its cells from its own corner, or `None` if the
-/// automaton leaves nothing wide and tall enough.
-fn blob(rng: &mut impl Rng, w: i32, h: i32) -> Option<Vec<Point>> {
-    if w < SMALLEST || h < SMALLEST {
-        return None;
-    }
-    (0..DRAWS).find_map(|_| {
-        let mut live = BitGrid::new(w, h);
-        for i in 0..(w * h) as usize {
-            live.set_idx(i, rng.random_range(0..100) < SEEDED_PCT);
-        }
-        for _ in 0..ROUNDS {
-            let was = live.clone();
-            for y in 0..h {
-                for x in 0..w {
-                    let p = Point::new(x, y);
-                    let around = geometry::square(p, 1).filter(|q| *q != p && was.contains(*q)).count() as u8;
-                    live.set(p, around >= if was.contains(p) { SURVIVES } else { BORN });
-                }
-            }
-        }
-        largest(&live).filter(|cells| {
-            let (x0, x1) = (cells.iter().map(|p| p.x).min().unwrap_or(0), cells.iter().map(|p| p.x).max().unwrap_or(0));
-            let (y0, y1) = (cells.iter().map(|p| p.y).min().unwrap_or(0), cells.iter().map(|p| p.y).max().unwrap_or(0));
-            x1 - x0 + 1 >= SMALLEST && y1 - y0 + 1 >= SMALLEST
-        })
-    })
-}
-
-/// The cells of the largest region of `live`, moved to its own corner.
-fn largest(live: &BitGrid) -> Option<Vec<Point>> {
-    let regions = label_regions(live, |i| live.get_idx(i), Steps::Four);
-    let mut sizes = vec![0usize; regions.count() + 1];
-    for i in live.iter_indices() {
-        sizes[regions.label_idx(i).expect("a live cell has a region") as usize] += 1;
-    }
-    let top = (1..sizes.len()).max_by_key(|l| (sizes[*l], Reverse(*l)))? as u32;
-    let cells: Vec<Point> = live.iter().filter(|p| regions.label(*p) == Some(top)).collect();
-    let (x0, y0) = (cells.iter().map(|p| p.x).min()?, cells.iter().map(|p| p.y).min()?);
-    Some(cells.into_iter().map(|p| p.offset(-x0, -y0)).collect())
+/// automaton leaves nothing wide and tall enough in [`DRAWS`] tries.
+fn blob(rng: &mut dyn RngCore, w: i32, h: i32) -> Option<Vec<Point>> {
+    grow_blob_within(rng, (w, h), (SMALLEST, SMALLEST), RULE, DRAWS)
 }
 
 /// What a blob is tried against.
@@ -135,14 +137,17 @@ struct Ground {
     owner: Grid<u32>,
     /// What the bodies kept so far cover.
     wet: BitGrid,
+    /// What a body may lie over.
+    over: LiquidsOver,
 }
 
 impl Ground {
     /// `blob` laid with its corner at `at`, bent round what no body covers
-    /// and with the rock it may not take trimmed off, if the floor stays
-    /// whole under it. Bent rather than refused, since a blob the size of a
-    /// few rooms nearly always lies over a doorway somewhere; one that
-    /// leaves that doorway cut off is refused by the test of the floor.
+    /// and, over the floor, with the rock it may not take trimmed off, if
+    /// the floor stays whole under it. Bent rather than refused, since a
+    /// blob the size of a few rooms nearly always lies over a doorway
+    /// somewhere; one that leaves that doorway cut off is refused by the
+    /// test of the floor.
     fn fit(&self, blob: &[Point], at: Point) -> Option<BitGrid> {
         let (w, h) = (self.open.width(), self.open.height());
         let mut laid = BitGrid::new(w, h);
@@ -150,7 +155,9 @@ impl Ground {
             laid.insert(p);
         }
         let under = |q: Point| laid.contains(q) || self.wet.contains(q);
-        let stays = |p: Point| self.passable.contains(p) || geometry::square(p, 1).all(|q| !self.passable.contains(q) || under(q));
+        let stays = |p: Point| {
+            self.over == LiquidsOver::Anything || self.passable.contains(p) || geometry::square(p, 1).all(|q| !self.passable.contains(q) || under(q))
+        };
         // What stays and is joined to floor under it: a tongue of it lost
         // in solid rock is nothing anyone would see.
         let mut body = BitGrid::new(w, h);
@@ -231,9 +238,24 @@ fn roll(kinds: &[LiquidKind], rng: &mut impl Rng, total: u32) -> LiquidKind {
     unreachable!("a roll under the total lands on a weight")
 }
 
+/// What a body over anything keeps off: what a building does, the cells
+/// beside a lock or a seal, so the way to one is never drowned, and the
+/// wall round what lies behind one or is painted from a prefab, so a
+/// liquid that may be walked never opens a way in round its lock or its
+/// entries.
+fn kept_from_anything(ctx: &BaseContext) -> BitGrid {
+    let mut kept = kept_from_building(ctx);
+    for c in lock_cells(ctx).iter().chain(painted_or_locked(ctx).iter()) {
+        for q in geometry::square(c, 1) {
+            kept.insert(q);
+        }
+    }
+    kept
+}
+
 impl Ground {
     /// The map as it stands, with nothing yet laid over it.
-    fn read(ctx: &BaseContext) -> Self {
+    fn read(ctx: &BaseContext, over: LiquidsOver) -> Self {
         let bounds = ctx.terrain().bounds();
         let (w, h) = (bounds.width, bounds.height);
         let passable = passable_cells(ctx);
@@ -245,16 +267,32 @@ impl Ground {
                 owner.set(*c, area.index as u32 + 1);
             }
         }
-        Ground { kept: kept_dry(ctx), passable, open, regions, owner, wet: BitGrid::new(w, h) }
+        let kept = match over {
+            LiquidsOver::Floor => kept_dry(ctx),
+            LiquidsOver::Anything => kept_from_anything(ctx),
+        };
+        Ground { kept, passable, open, regions, owner, wet: BitGrid::new(w, h), over }
     }
 
     /// Lays what was kept: each body rolls what it is from `kinds`, takes
-    /// its edge on the open floor round it, and is published as a [`Lake`].
-    fn pour(&self, ctx: &mut BaseContext, kinds: &[LiquidKind]) {
+    /// its edge on the open floor round it, and on a door it reaches if it
+    /// `opens` doors, and is published as a [`Lake`].
+    fn pour(&self, ctx: &mut BaseContext, kinds: &[LiquidKind], opens: bool) {
         let total: u32 = kinds.iter().map(|kind| kind.weight).sum();
         let bounds = ctx.terrain().bounds();
         let (w, h) = (bounds.width, bounds.height);
+        // Every door, and the ones an edge may open: never one a body over
+        // anything keeps off, such as a stamp's, a painted piece's, or one
+        // beside a lock.
+        let mut doors = BitGrid::new(w, h);
+        for o in ctx.outputs().iter::<Opening>().filter(|o| o.join == Join::Door) {
+            for c in &o.cells {
+                doors.insert(*c);
+            }
+        }
+        let guarded = if opens { kept_from_anything(ctx) } else { BitGrid::new(w, h) };
         let mut edged = BitGrid::new(w, h);
+        let mut opened = BitGrid::new(w, h);
         for body in bodies(&self.wet) {
             let kind = roll(kinds, ctx.rng(), total);
             for p in &body {
@@ -265,12 +303,20 @@ impl Ground {
                 for p in &body {
                     for q in geometry::square(*p, width) {
                         let (dx, dy) = (q.x - p.x, q.y - p.y);
-                        let open = self.passable.contains(q) && !self.wet.contains(q) && !self.kept.contains(q);
-                        if dx * dx + dy * dy <= width * width && open && !edged.contains(q) {
-                            edged.insert(q);
-                            shore.push(q);
-                            ctx.terrain_mut().set(q, edge);
+                        if dx * dx + dy * dy > width * width || !self.passable.contains(q) || self.wet.contains(q) || edged.contains(q) {
+                            continue;
                         }
+                        // A door the edge may open takes it as floor does;
+                        // any other door, or a cell kept, does not.
+                        let door = doors.contains(q);
+                        if door && opens && !guarded.contains(q) {
+                            opened.insert(q);
+                        } else if door || self.kept.contains(q) {
+                            continue;
+                        }
+                        edged.insert(q);
+                        shore.push(q);
+                        ctx.terrain_mut().set(q, edge);
                     }
                 }
             }
@@ -287,6 +333,14 @@ impl Ground {
             }
         }
         take_out_of_areas(ctx, |c| gone.contains(c));
+        // So no opening says it joins what it no longer joins, or is a door
+        // it no longer is.
+        ctx.outputs_mut().retain::<Opening>(|o| !o.cells.iter().all(|c| gone.contains(*c)));
+        for o in ctx.outputs_mut().iter_mut::<Opening>() {
+            if o.join == Join::Door && o.cells.iter().all(|c| opened.contains(*c)) {
+                o.join = Join::Arch;
+            }
+        }
     }
 }
 
@@ -306,7 +360,7 @@ impl Pass for Liquids {
         if total == 0 || w < SMALLEST + 2 || h < SMALLEST + 2 {
             return Ok(());
         }
-        let mut ground = Ground::read(ctx);
+        let mut ground = Ground::read(ctx, self.over);
         let mut canvases = self.canvases.clone();
         canvases.sort_by_key(|(cw, ch)| Reverse(cw * ch));
         for (cw, ch) in canvases {
@@ -320,7 +374,7 @@ impl Pass for Liquids {
                 }
             }
         }
-        ground.pour(ctx, &self.liquids);
+        ground.pour(ctx, &self.liquids, self.edge_opens_doors);
         Ok(())
     }
 }
@@ -362,7 +416,7 @@ impl Pass for Veins {
         if self.walks == 0 || w < self.blob_w.1 + 4 || h < self.blob_h.1 + 4 {
             return Ok(());
         }
-        let mut ground = Ground::read(ctx);
+        let mut ground = Ground::read(ctx, LiquidsOver::Floor);
         for _ in 0..self.walks {
             let along_x = ctx.rng().random_range(0..2) == 0;
             let forward = if ctx.rng().random_range(0..2) == 0 { 1 } else { -1 };
@@ -391,7 +445,7 @@ impl Pass for Veins {
                 }
             }
         }
-        ground.pour(ctx, &[self.liquid]);
+        ground.pour(ctx, &[self.liquid], false);
         Ok(())
     }
 }
@@ -399,19 +453,21 @@ impl Pass for Veins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accrete::Opening;
     use crate::accrete::tests::{accrete, rig};
+    use crate::accrete::{Join, Opening};
     use crate::chain::Chain;
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::testing::{first_seeds, par_seeds, seeds};
     use atglyph_core::RunSeed;
     use atglyph_grid::{Footing, TileProps, TileRegistry};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     /// The accretion rig's tiles with water and shallows, a chasm and its
     /// brink, and coals a body can walk.
     struct Rig {
         tiles: TileRegistry,
         wall: TileId,
+        floor: TileId,
         door: TileId,
         water: TileId,
         shallow: TileId,
@@ -428,7 +484,7 @@ mod tests {
         let chasm = tiles.register(TileProps::named("gap").footing(Footing::Drop)).unwrap();
         let brink = tiles.register(TileProps::floor("brink")).unwrap();
         let coals = tiles.register(TileProps::floor("coals")).unwrap();
-        Rig { tiles, wall: base.wall, door: base.door, water, shallow, chasm, brink, coals }
+        Rig { tiles, wall: base.wall, floor: base.floor, door: base.door, water, shallow, chasm, brink, coals }
     }
 
     /// A floor's worth of canvases, large lakes and ponds.
@@ -438,12 +494,28 @@ mod tests {
         vec![LiquidKind { tile: r.water, edge: Some((r.shallow, 2)), weight: 3 }, LiquidKind { tile: r.chasm, edge: Some((r.brink, 1)), weight: 2 }]
     }
 
-    /// A floor grown at `seed`, with `liquids` laid over it if any.
+    /// Today's plan of `liquids`: over the floor, the doors left.
+    fn plan(liquids: Vec<LiquidKind>) -> Liquids {
+        Liquids { name: "liquids", canvases: CANVASES.to_vec(), liquids, over: LiquidsOver::Floor, edge_opens_doors: false }
+    }
+
+    /// A floor grown at `seed`, with `liquids` laid over it by today's plan
+    /// if any.
     fn laid(seed: u64, r: &Rig, liquids: Option<Vec<LiquidKind>>) -> BaseContext {
-        let base = rig();
-        let mut chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 });
-        if let Some(liquids) = liquids {
-            chain = chain.then(Liquids { name: "liquids", canvases: CANVASES.to_vec(), liquids });
+        laid_by(seed, r, liquids.map(plan))
+    }
+
+    /// A floor grown at `seed`, with `plan` laid over it if any.
+    fn laid_by(seed: u64, r: &Rig, plan: Option<Liquids>) -> BaseContext {
+        laid_from(seed, r, accrete(&rig(), 3), plan)
+    }
+
+    /// A floor grown at `seed` by `growth`, with `plan` laid over it if any.
+    fn laid_from(seed: u64, r: &Rig, growth: crate::Accrete, plan: Option<Liquids>) -> BaseContext {
+        let mut chain =
+            Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair });
+        if let Some(plan) = plan {
+            chain = chain.then(plan);
         }
         chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap_or_else(|e| panic!("seed {seed}: {e}"))
     }
@@ -512,15 +584,17 @@ mod tests {
     fn every_area_keeps_floor_and_its_cells_stay_true() {
         let r = rigged();
         par_seeds(seeds(0..48), |seed| {
-            let ctx = laid(seed, &r, Some(water_and_chasm(&r)));
-            let tables = ctx.tiles().tables();
-            for area in ctx.outputs().iter::<Area>() {
-                assert!(!area.cells.is_empty(), "seed {seed}: area {} lost all its floor", area.index);
-                assert!(
-                    area.cells.iter().all(|c| ctx.terrain().get(*c).is_some_and(|t| tables.passable[t.index()])),
-                    "seed {seed}: area {} holds a cell under liquid",
-                    area.index
-                );
+            for over in [LiquidsOver::Floor, LiquidsOver::Anything] {
+                let ctx = laid_by(seed, &r, Some(Liquids { over, ..plan(water_and_chasm(&r)) }));
+                let tables = ctx.tiles().tables();
+                for area in ctx.outputs().iter::<Area>() {
+                    assert!(!area.cells.is_empty(), "seed {seed}, {over:?}: area {} lost all its floor", area.index);
+                    assert!(
+                        area.cells.iter().all(|c| ctx.terrain().get(*c).is_some_and(|t| tables.passable[t.index()])),
+                        "seed {seed}, {over:?}: area {} holds a cell under liquid",
+                        area.index
+                    );
+                }
             }
         });
     }
@@ -562,6 +636,169 @@ mod tests {
     }
 
     #[test]
+    fn a_body_over_anything_may_cover_rock_and_still_leaves_the_dry_floor_joined() {
+        let r = rigged();
+        let beside_dry = AtomicUsize::new(0);
+        par_seeds(seeds(0..48), |seed| {
+            let before = laid(seed, &r, None);
+            let ctx = laid_by(seed, &r, Some(Liquids { over: LiquidsOver::Anything, ..plan(water_and_chasm(&r)) }));
+            assert!(ctx.outputs().first::<Lake>().is_some(), "seed {seed}: a floor this open takes a lake");
+            assert_eq!(dry_parts(&ctx), 1, "seed {seed}: the dry floor is in one piece");
+            // Rock under a body with dry floor beside it, which a body
+            // over the floor alone never leaves.
+            let wet = wet_of(&ctx);
+            let mut dry = passable_cells(&ctx);
+            for p in wet.iter() {
+                dry.set(p, false);
+            }
+            let found = wet.iter().any(|c| before.terrain().get(c) == Some(r.wall) && geometry::square(c, 1).any(|q| dry.contains(q)));
+            beside_dry.fetch_add(usize::from(found), Relaxed);
+        });
+        assert!(beside_dry.into_inner() > 0, "some body lies over rock beside floor it leaves dry");
+    }
+
+    #[test]
+    fn a_body_over_anything_may_cover_an_opening_which_is_then_published_no_more() {
+        let r = rigged();
+        let covered = AtomicUsize::new(0);
+        par_seeds(seeds(0..48), |seed| {
+            let before = laid(seed, &r, None);
+            let ctx = laid_by(seed, &r, Some(Liquids { over: LiquidsOver::Anything, ..plan(water_and_chasm(&r)) }));
+            let wet = wet_of(&ctx);
+            let under = before.outputs().iter::<Opening>().filter(|o| o.cells.iter().all(|c| wet.contains(*c))).count();
+            covered.fetch_add(under, Relaxed);
+            for o in ctx.outputs().iter::<Opening>() {
+                assert!(!o.cells.iter().all(|c| wet.contains(*c)), "seed {seed}: an opening at {:?} under a body is still published", o.cells[0]);
+            }
+        });
+        assert!(covered.into_inner() > 0, "some body covers an opening");
+    }
+
+    #[test]
+    fn a_body_s_edge_over_a_door_lies_on_it_as_on_floor() {
+        let r = rigged();
+        let opened = AtomicUsize::new(0);
+        par_seeds(seeds(0..48), |seed| {
+            let before = laid(seed, &r, None);
+            let anything = || Liquids { over: LiquidsOver::Anything, ..plan(water_and_chasm(&r)) };
+            let opens = laid_by(seed, &r, Some(Liquids { edge_opens_doors: true, ..anything() }));
+            let keeps = laid_by(seed, &r, Some(anything()));
+            for (ctx, open) in [(&opens, true), (&keeps, false)] {
+                let wet = wet_of(ctx);
+                let reached = |c: Point| {
+                    ctx.outputs().iter::<Lake>().any(|lake| {
+                        let width = if ctx.terrain().get(lake.cells[0]) == Some(r.water) { 2 } else { 1 };
+                        lake.cells.iter().any(|p| (p.x - c.x).pow(2) + (p.y - c.y).pow(2) <= width * width)
+                    })
+                };
+                for o in before.outputs().iter::<Opening>().filter(|o| o.join == Join::Door) {
+                    let c = o.cells[0];
+                    if wet.contains(c) || !reached(c) {
+                        continue;
+                    }
+                    // The edge of the first body whose wreath holds it, as
+                    // the first edge laid on a cell keeps it.
+                    let shore = ctx.outputs().iter::<Lake>().find(|lake| lake.wreath.contains(&c));
+                    let edge = shore.map(|lake| if ctx.terrain().get(lake.cells[0]) == Some(r.water) { r.shallow } else { r.brink });
+                    let (tile, join) = if open { (edge, Join::Arch) } else { (Some(r.door), Join::Door) };
+                    assert!(open == shore.is_some(), "seed {seed}: the door at {c:?} in a wreath, opened {open}");
+                    assert_eq!(ctx.terrain().get(c), tile, "seed {seed}: the door at {c:?}, opened {open}");
+                    let now = ctx.outputs().iter::<Opening>().find(|n| n.cells == o.cells).map(|n| n.join);
+                    assert_eq!(now, Some(join), "seed {seed}: the opening at {c:?}, opened {open}");
+                    opened.fetch_add(usize::from(open), Relaxed);
+                }
+            }
+        });
+        assert!(opened.into_inner() > 0, "some edge reaches a door");
+    }
+
+    #[test]
+    fn a_body_over_anything_never_opens_a_way_round_a_lock_nor_lies_beside_one() {
+        use crate::accrete::Rectangle;
+        let r = rigged();
+        // Growth with rooms joined by a lock among its pieces.
+        let growth = || {
+            let base = rig();
+            let mut growth = accrete(&base, 3);
+            growth.shapes.push(Box::new(Rectangle { name: "vault".into(), w: (5, 8), h: (5, 7), join: Join::Locked(5) }));
+            let vault = growth.shapes.len() - 1;
+            for d in &mut growth.districts {
+                d.shapes.push((vault, 2));
+            }
+            growth.locked = base.tiles.id("locked").expect("registered by the rig");
+            growth
+        };
+        // Walkable, edged with walkable shallows, opening doors: the most a
+        // body could open.
+        let coals = vec![LiquidKind { tile: r.coals, edge: Some((r.shallow, 2)), weight: 1 }];
+        let plan = Liquids { over: LiquidsOver::Anything, edge_opens_doors: true, ..plan(coals) };
+        let locked = AtomicUsize::new(0);
+        par_seeds(seeds(0..48), |seed| {
+            let before = laid_from(seed, &r, growth(), None);
+            let ctx = laid_from(seed, &r, growth(), Some(plan.clone()));
+            let locks = lock_cells(&ctx);
+            if locks.is_clear() {
+                return;
+            }
+            locked.fetch_add(1, Relaxed);
+            // What a walker without the key reaches from the first area,
+            // before the liquids and after.
+            let walk = |c: &BaseContext| {
+                let mut open = passable_cells(c);
+                for p in locks.iter() {
+                    open.set(p, false);
+                }
+                let start = before.outputs().iter::<Area>().find(|a| a.index == 0).expect("a first area").cells[0];
+                let parts = label_regions(&open, |i| open.get_idx(i), Steps::Four);
+                let mut reached = BitGrid::new(open.width(), open.height());
+                let first = parts.label(start).expect("the first area's cell stays walkable");
+                for p in open.iter().filter(|p| parts.label(*p) == Some(first)) {
+                    reached.insert(p);
+                }
+                reached
+            };
+            let (was, now) = (walk(&before), walk(&ctx));
+            for p in passable_cells(&before).iter().filter(|p| !locks.contains(*p) && !was.contains(*p)) {
+                assert!(!now.contains(p), "seed {seed}: {p:?} behind a lock is reached without the key");
+            }
+            let wet = wet_of(&ctx);
+            let shore: Vec<Point> = ctx.outputs().iter::<Lake>().flat_map(|l| l.wreath.iter().copied()).collect();
+            for p in locks.iter().flat_map(|c| geometry::square(c, 1)) {
+                assert!(!wet.contains(p) && !shore.contains(&p), "seed {seed}: {p:?} beside a lock is under a body or its edge");
+            }
+        });
+        assert!(locked.into_inner() > 0, "some floor grows a lock");
+
+        // A door beside a lock, which no grown floor above happens to have:
+        // two open halls either side of a wall, joined by a lock and, just
+        // below it, a door.
+        let (lock_at, door_at) = (Point::new(20, 10), Point::new(20, 11));
+        let lock_tile = r.tiles.id("locked").expect("registered by the rig");
+        let mut reached = 0;
+        for seed in 0..32 {
+            let mut ctx = BaseContext::blank(40, 30, r.tiles.clone(), r.wall);
+            for (index, xs) in [(0usize, 1..20), (1, 21..39)] {
+                let cells: Vec<Point> = xs.flat_map(|x| (1..29).map(move |y| Point::new(x, y))).collect();
+                for c in &cells {
+                    ctx.terrain_mut().set(*c, r.floor);
+                }
+                let bounds = crate::accrete::bounds_of(&cells);
+                ctx.emit(Area { index, shape: "hall".into(), district: "all".into(), cells, bounds, inner: bounds, entries: None });
+            }
+            ctx.terrain_mut().set(lock_at, lock_tile);
+            ctx.terrain_mut().set(door_at, r.door);
+            ctx.emit(Opening { cells: vec![lock_at], facing: atglyph_core::Direction::East, areas: (0, 1), join: Join::Locked(5) });
+            ctx.emit(Opening { cells: vec![door_at], facing: atglyph_core::Direction::East, areas: (0, 1), join: Join::Door });
+            let walkable = Liquids { canvases: vec![(30, 26), (20, 14)], ..plan.clone() };
+            Chain::new().then(walkable).run(&mut ctx, RunSeed(seed)).unwrap();
+            let near = wet_of(&ctx).iter().any(|p| (p.x - door_at.x).pow(2) + (p.y - door_at.y).pow(2) <= 4);
+            reached += usize::from(near);
+            assert_eq!(ctx.terrain().get(door_at), Some(r.door), "seed {seed}: the door beside the lock took the edge");
+        }
+        assert!(reached > 0, "some body lies within its edge of the door");
+    }
+
+    #[test]
     fn walkable_liquid_counts_as_wet_for_the_dry_floor_test() {
         let r = rigged();
         par_seeds(seeds(0..48), |seed| {
@@ -574,7 +811,7 @@ mod tests {
     #[test]
     fn a_canvas_with_nowhere_to_lie_is_dropped_and_the_place_still_builds() {
         let r = rigged();
-        let liquids = Liquids { name: "liquids", canvases: CANVASES.to_vec(), liquids: water_and_chasm(&r) };
+        let liquids = plan(water_and_chasm(&r));
         let mut solid = BaseContext::blank(40, 30, r.tiles.clone(), r.wall);
         Chain::new().then(liquids.clone()).run(&mut solid, RunSeed(1)).unwrap();
         assert!(solid.outputs().first::<Lake>().is_none(), "no floor, no lake");
@@ -590,7 +827,10 @@ mod tests {
         for seed in 0..32 {
             let base = rig();
             let veins = Veins { name: "veins", walks: 2, blob_w: (6, 14), blob_h: (4, 9), every: (6, 10), liquid: lava };
-            let chain = Chain::new().then(accrete(&base, 3)).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(veins);
+            let chain = Chain::new()
+                .then(accrete(&base, 3))
+                .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                .then(veins);
             let ctx = chain.run_retrying(|| BaseContext::blank(80, 50, r.tiles.clone(), r.wall), RunSeed(seed), 20).unwrap();
             laid += ctx.terrain().iter().filter(|(_, t)| *t == r.chasm).count();
             assert_eq!(dry_parts(&ctx), 1, "seed {seed}: the veins parted the floor");

@@ -22,7 +22,7 @@ use std::collections::BTreeSet;
 
 use atglyph_core::{Direction, Grid, Grid2D, Point, Steps};
 use atglyph_grid::region::{Regions, flood, label_regions};
-use atglyph_grid::{BitGrid, TileId};
+use atglyph_grid::{BitGrid, TileId, TileTables};
 use rand::Rng;
 use rand::seq::SliceRandom;
 
@@ -31,12 +31,17 @@ use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::{Room, lock_cells};
 use crate::prefab::Stamped;
-use crate::walk::{UNREACHED, steps_between, walks_under};
+use crate::solid::TileReading;
+use crate::walk::{UNREACHED, moves_under, steps_between, walks_under};
 
 /// How many blobs a lake draws before it is given up as having nowhere
 /// to lie. A refused blob costs one flood of the map, so this is a few
 /// floods per lake on a place with little room, and nothing more.
 const TRIES: u32 = 24;
+
+/// What a crossing with no walk round at all counts its walk round as,
+/// under [`BridgeWorth::Ratio`]: Brogue's, longer than any walk on its map.
+const NO_WALK: u64 = 30_000;
 
 /// Lays lakes of [`tile`](Self::tile): each a blob grown from a cell with
 /// open floor all round it, over that floor and the rock beside it, to a
@@ -130,31 +135,47 @@ pub struct Lake {
 }
 
 /// Lays [`tile`](Self::tile) straight across [`across`](Self::across),
-/// west to east or north to south, wherever the liquid is at most
-/// [`longest`](Self::longest) cells wide and walking round from one bank
-/// to the other is at least [`detour`](Self::detour) steps; then fails
-/// the place if any of its floor still cannot be walked to from the rest,
+/// west to east or north to south, wherever the liquid is from
+/// [`shortest`](Self::shortest) to [`longest`](Self::longest) cells wide
+/// and the crossing is [`worth`](Self::worth) a bridge; then fails the
+/// place if any of its floor still cannot be walked to from the rest,
 /// every lock open, or if floor of an area that was walked to without a
 /// key is now reached only through a lock, so
 /// [`Chain::run_retrying`](crate::Chain::run_retrying) grows another.
 ///
-/// A crossing has the liquid on both flanks of every cell it spans, as
-/// Brogue's bridges do, so it crosses a lake and never runs along its edge
-/// beside a wall or a shore, where it would be a ledge and not a bridge.
-/// The one exception is a crossing with no walk round at all, where the
-/// liquid parts the floor: joining the place matters more than how the
-/// bridge sits.
+/// Beside every cell a crossing spans lies what [`flanks`](Self::flanks)
+/// allows: by default the liquid on both sides, so it crosses a lake and
+/// never runs along its edge beside a wall or a shore, where it would be a
+/// ledge and not a bridge; or, as Brogue lays its bridges over a chasm cut
+/// into rock, the liquid or a wall, with the liquid on both sides of one
+/// cell at least.
 ///
-/// No walk round is the longest walk of all, so what [`Lakes::cut`] left
-/// apart is joined first; then the longest walk round, as
+/// Under [`BridgeWorth::Detour`], no walk round is the longest walk of
+/// all, so what [`Lakes::cut`] left apart is joined first, by any crossing
+/// whatever flanks it, since joining the place matters more than how the
+/// bridge sits; then the longest walk round, as
 /// [`OpenLoops`](crate::OpenLoops) opens its doors, each measured again
 /// before it is laid, since one bridge shortens the walk round for the
 /// crossings beside it, so a lake gains one bridge where one is worth
 /// having and not a row of them. Among crossings equally long the pass's
-/// own stream draws which. A bank is never an [`Opening`], a cell of a
-/// piece painted from a prefab, which is entered only at its entries, or
-/// a cell of an area reached from the first only through an opening joined
-/// locked or sealed, so a bridge never leads round a lock.
+/// own stream draws which.
+///
+/// Under [`BridgeWorth::Ratio`], as Brogue judges its bridges, each round
+/// draws a ratio across and a ratio down from their ranges, tries the bank
+/// cells column by column and row by row in an order drawn afresh, west to
+/// east before north to south from each, and lays the first crossing whose
+/// walk round, in moves eight ways between its banks, slipping past a
+/// liquid's corner and never a wall's as the engine's movers do, is more
+/// than the ratio's hundredths of its
+/// length from bank to bank, the far bank counted; it goes round again
+/// until a round lays nothing. No walk round, or one longer than 30000
+/// moves, counts as 30000, so what a lake parted is joined by the same
+/// rule and its crossing is held to its flanks.
+///
+/// A bank is never an [`Opening`], a cell of a piece painted from a
+/// prefab, which is entered only at its entries, or a cell of an area
+/// reached from the first only through an opening joined locked or sealed,
+/// so a bridge never leads round a lock.
 ///
 /// It runs in [`Phase::Connect`], after [`Lakes`] and before the ways in
 /// and out, and publishes each crossing as a [`Bridge`]. A bridge belongs
@@ -169,11 +190,54 @@ pub struct Bridges {
     /// What a bridge is made of. Something other than `across`, or a
     /// bridge would cross nothing.
     pub tile: TileId,
-    /// The most cells of liquid one bridge spans.
+    /// The fewest cells of liquid one bridge spans, one at the least.
+    /// Brogue's is 3.
+    pub shortest: u32,
+    /// The most cells of liquid one bridge spans. Brogue has none, which
+    /// is `u32::MAX`.
     pub longest: u32,
-    /// The shortest walk round, in orthogonal steps between the two banks,
-    /// worth a bridge.
+    /// What makes a crossing worth a bridge.
+    pub worth: BridgeWorth,
+    /// Under [`BridgeWorth::Detour`], the shortest walk round, in
+    /// orthogonal steps between the two banks, worth a bridge; unread
+    /// under [`BridgeWorth::Ratio`].
     pub detour: u32,
+    /// What may lie beside the cells a bridge spans.
+    pub flanks: BridgeFlanks,
+}
+
+/// What makes a crossing worth a [`Bridges`] bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeWorth {
+    /// A walk round of at least [`Bridges::detour`] steps, the longest
+    /// walk round bridged first.
+    Detour,
+    /// A walk round more than a ratio of the crossing's length, as Brogue
+    /// judges its bridges: the walk in moves eight ways times 100 over the
+    /// length from bank to bank, the far bank counted, past a ratio drawn
+    /// each round, crossings tried in an order drawn each round. Each range
+    /// is `(fewest, most)`, inclusive, and one whose fewest is past its most
+    /// fails the pass; Brogue's grow with depth, which the game names and
+    /// the engine does not, so the game gives the ranges for the depth it
+    /// builds.
+    Ratio {
+        /// The range of the ratio for a crossing west to east.
+        across: (u32, u32),
+        /// The range of the ratio for a crossing north to south.
+        down: (u32, u32),
+    },
+}
+
+/// What may lie beside the cells a [`Bridges`] bridge spans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeFlanks {
+    /// The liquid, on both sides of every cell.
+    Liquid,
+    /// The liquid or something solid, which blocks both sight and a body
+    /// as a wall does, on each side of every cell, with the liquid on both
+    /// sides of one cell at least, as Brogue's bridges have it: a bridge
+    /// may run beside a wall for some of its length but never all of it.
+    LiquidOrSolid,
 }
 
 /// One bridge as it was laid.
@@ -285,7 +349,7 @@ fn landings_barred(ctx: &BaseContext) -> BitGrid {
 
 /// Every cell of a painted piece with its entries, and every cell of an
 /// area behind a lock.
-fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
+pub(crate) fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
     let mut barred = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
     let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
     let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
@@ -616,8 +680,8 @@ impl Lakes {
 
 /// A straight run of liquid that could be bridged: the bank it starts
 /// from, which way it runs, how many cells of liquid it spans, whether
-/// the liquid flanks every one, and the walk round as last measured, a
-/// ceiling on what it is now.
+/// what flanks it is as the pass's [`BridgeFlanks`] asks, and the walk
+/// round as last measured, a ceiling on what it is now.
 #[derive(Debug, Clone, Copy)]
 struct Crossing {
     from: Point,
@@ -640,51 +704,59 @@ impl Crossing {
     }
 }
 
-impl Pass for Bridges {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-    fn phase(&self) -> Phase {
-        Phase::Connect
-    }
-    fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
-        if self.tile == self.across {
-            return Err(BuildError::new(self.name, "a bridge laid as the liquid it crosses crosses nothing"));
-        }
-        let bounds = ctx.terrain().bounds();
-        let (w, h) = (bounds.width, bounds.height);
-        let barred = landings_barred(ctx);
-        let mut open = ways(ctx, &passable_cells(ctx));
-        let bank = |open: &BitGrid, p: Point| open.contains(p) && !barred.contains(p);
-
-        // Every straight run from a bank over liquid to a bank, found from
-        // its west or north end only, so each is found once.
+impl Bridges {
+    /// Every straight run from a bank over the liquid to a bank, from
+    /// [`shortest`](Self::shortest) to [`longest`](Self::longest) cells of
+    /// it, found from its west or north end only, so each is found once.
+    fn crossings(&self, ctx: &BaseContext, open: &BitGrid, barred: &BitGrid, tables: &TileTables) -> Vec<Crossing> {
         let terrain = ctx.terrain();
         let liquid = |p: Point| terrain.get(p) == Some(self.across);
-        let mut crossings = Vec::new();
-        for from in bounds.cells().filter(|p| bank(&open, *p)) {
+        let flank = |p: Point| match self.flanks {
+            BridgeFlanks::Liquid => liquid(p),
+            BridgeFlanks::LiquidOrSolid => liquid(p) || terrain.get(p).is_some_and(|t| tables.solid(t)),
+        };
+        let bank = |p: Point| open.contains(p) && !barred.contains(p);
+        let mut found = Vec::new();
+        for from in terrain.bounds().cells().filter(|p| bank(*p)) {
             for facing in [Direction::East, Direction::South] {
-                let flanks = facing.perpendicular().map(|d| d.offset());
+                let sides = facing.perpendicular().map(|d| d.offset());
                 let mut c = Crossing { from, facing, span: 0, flanked: true, detour: UNREACHED };
+                // Under the liquid alone every cell is open both sides;
+                // under liquid or wall, one cell must be.
+                let mut open_both = false;
                 while c.span < self.longest && liquid(c.to()) {
-                    c.flanked &= flanks.iter().all(|f| liquid(c.to() + *f));
+                    let at = c.to();
+                    c.flanked &= sides.iter().all(|f| flank(at + *f));
+                    open_both |= sides.iter().all(|f| liquid(at + *f));
                     c.span += 1;
                 }
-                if c.span > 0 && bank(&open, c.to()) {
-                    crossings.push(c);
+                c.flanked &= open_both;
+                if c.span >= self.shortest.max(1) && bank(c.to()) {
+                    found.push(c);
                 }
             }
         }
+        found
+    }
+
+    /// Lays `c` and publishes it.
+    fn lay(&self, ctx: &mut BaseContext, c: Crossing) {
+        let cells: Vec<Point> = c.cells().collect();
+        for p in &cells {
+            ctx.terrain_mut().set(*p, self.tile);
+        }
+        ctx.emit(Bridge { cells, facing: c.facing, detour: c.detour });
+    }
+
+    /// Bridges by [`BridgeWorth::Detour`]: what is apart first, then the
+    /// longest walk round of at least [`detour`](Self::detour).
+    fn by_detour(&self, ctx: &mut BaseContext, barred: &BitGrid, tables: &TileTables) {
+        let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
+        let mut open = ways(ctx, &passable_cells(ctx));
+        let mut crossings = self.crossings(ctx, &open, barred, tables);
         // Drawn into an order first, so among crossings equally long the
         // stream picks and not the corner of the map they lie nearest.
         crossings.shuffle(ctx.rng());
-        let lay = |ctx: &mut BaseContext, c: Crossing| {
-            let cells: Vec<Point> = c.cells().collect();
-            for p in &cells {
-                ctx.terrain_mut().set(*p, self.tile);
-            }
-            ctx.emit(Bridge { cells, facing: c.facing, detour: c.detour });
-        };
         let unbridged = |ctx: &BaseContext, c: &Crossing| c.cells().all(|p| ctx.terrain().get(p) == Some(self.across));
 
         // No walk round is the longest walk of all, so what is apart is
@@ -694,14 +766,14 @@ impl Pass for Bridges {
             let regions = label_regions(&open, |i| open.get_idx(i), Steps::Four);
             let apart = |c: &Crossing| regions.label(c.from) != regions.label(c.to());
             let Some(i) = crossings.iter().position(|c| apart(c) && unbridged(ctx, c)) else { break };
-            lay(ctx, crossings.remove(i));
+            self.lay(ctx, crossings.remove(i));
             open = ways(ctx, &passable_cells(ctx));
         }
 
         // Most crossings left are a few steps round, so each is ruled out by
         // a flood that stops at the shortest detour worth a bridge, and only
         // the rest are ever walked in full; and from here on a crossing
-        // runs between liquid on both flanks.
+        // is flanked as the pass asks.
         crossings.retain(|c| c.flanked && !walks_under(w, h, |p| open.contains(p), c.from, c.to(), self.detour));
         loop {
             crossings.retain(|c| unbridged(ctx, c));
@@ -725,8 +797,73 @@ impl Pass for Bridges {
             if crossings[best].detour < self.detour {
                 break;
             }
-            lay(ctx, crossings.swap_remove(best));
+            self.lay(ctx, crossings.swap_remove(best));
             open = ways(ctx, &passable_cells(ctx));
+        }
+    }
+
+    /// Bridges by [`BridgeWorth::Ratio`], a round at a time until a round
+    /// lays nothing. Each round lays at most one bridge, over liquid no
+    /// later round crosses, so there are never more rounds than cells.
+    fn by_ratio(&self, ctx: &mut BaseContext, barred: &BitGrid, tables: &TileTables, (across, down): ((u32, u32), (u32, u32))) {
+        let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
+        for _ in 0..ctx.terrain().len() {
+            let ratios = (ctx.rng().random_range(across.0..=across.1), ctx.rng().random_range(down.0..=down.1));
+            let (mut columns, mut rows): (Vec<i32>, Vec<i32>) = ((0..w).collect(), (0..h).collect());
+            columns.shuffle(ctx.rng());
+            rows.shuffle(ctx.rng());
+            // Where each column and row comes in the order drawn.
+            let (mut column_at, mut row_at) = (vec![0; w as usize], vec![0; h as usize]);
+            for (k, x) in columns.iter().enumerate() {
+                column_at[*x as usize] = k;
+            }
+            for (k, y) in rows.iter().enumerate() {
+                row_at[*y as usize] = k;
+            }
+            let open = ways(ctx, &passable_cells(ctx));
+            let mut crossings = self.crossings(ctx, &open, barred, tables);
+            crossings.retain(|c| c.flanked);
+            crossings.sort_by_key(|c| (column_at[c.from.x as usize], row_at[c.from.y as usize], c.facing != Direction::East));
+            let worth = |c: &Crossing| {
+                let ratio = u64::from(if c.facing == Direction::East { ratios.0 } else { ratios.1 });
+                let length = u64::from(c.span) + 1;
+                // 100 * walk / length, rounded down, is past the ratio
+                // exactly when the walk is at least this many moves.
+                let fewest = ((ratio + 1) * length).div_ceil(100);
+                let corner = |p: Point| ctx.terrain().get(p).is_some_and(|t| tables.lets_diagonal_past(t));
+                fewest <= NO_WALK && !moves_under(w, h, |p| open.contains(p), corner, c.from, c.to(), fewest as u32)
+            };
+            let Some(c) = crossings.into_iter().find(worth) else { break };
+            let detour = steps_between(w, h, |p| open.contains(p), c.from, c.to());
+            self.lay(ctx, Crossing { detour, ..c });
+        }
+    }
+}
+
+impl Pass for Bridges {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+    fn phase(&self) -> Phase {
+        Phase::Connect
+    }
+    fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
+        if self.tile == self.across {
+            return Err(BuildError::new(self.name, "a bridge laid as the liquid it crosses crosses nothing"));
+        }
+        if let BridgeWorth::Ratio { across, down } = self.worth {
+            for (way, (fewest, most)) in [("across", across), ("down", down)] {
+                if fewest > most {
+                    return Err(BuildError::new(self.name, format!("the ratio {way} is ({fewest}, {most}), whose fewest is past its most")));
+                }
+            }
+        }
+        let (w, h) = (ctx.terrain().width(), ctx.terrain().height());
+        let barred = landings_barred(ctx);
+        let tables = ctx.tiles().tables();
+        match self.worth {
+            BridgeWorth::Detour => self.by_detour(ctx, &barred, &tables),
+            BridgeWorth::Ratio { across, down } => self.by_ratio(ctx, &barred, &tables, (across, down)),
         }
 
         // Every lock open, the place must be one: whatever a lake parted
@@ -774,10 +911,10 @@ mod tests {
     use crate::chain::Chain;
     use crate::context::BaseContext;
     use crate::dungeon::Rooms;
-    use crate::loops::OpenLoops;
+    use crate::loops::{LoopOrder, LoopPairs, OpenLoops};
     use crate::testing::{first_seeds, par_seeds, seeds};
     use atglyph_core::{GridRect, RunSeed};
-    use atglyph_grid::{Terrain, TileProps, TileRegistry};
+    use atglyph_grid::{Footing, Terrain, TileProps, TileRegistry};
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
     /// The accretion rig's tiles with a liquid that stops a body, a shore
@@ -795,7 +932,7 @@ mod tests {
     fn rig_with_water() -> Rig {
         let base = rig();
         let mut tiles = base.tiles.clone();
-        let water = tiles.register(TileProps::named("still")).unwrap();
+        let water = tiles.register(TileProps::named("still").footing(Footing::Deep)).unwrap();
         let shore = tiles.register(TileProps::floor("shallow")).unwrap();
         let bridge = tiles.register(TileProps::floor("span")).unwrap();
         let pool = tiles.register(TileProps::named("pool")).unwrap();
@@ -807,7 +944,16 @@ mod tests {
     }
 
     fn bridges(r: &Rig) -> Bridges {
-        Bridges { name: "bridges", across: r.water, tile: r.bridge, longest: 6, detour: 20 }
+        Bridges {
+            name: "bridges",
+            across: r.water,
+            tile: r.bridge,
+            longest: 6,
+            detour: 20,
+            shortest: 1,
+            worth: BridgeWorth::Detour,
+            flanks: BridgeFlanks::Liquid,
+        }
     }
 
     /// Lakes that may part the floor, over about a fifth of it on the
@@ -828,7 +974,10 @@ mod tests {
     fn attempt(seed: u64, (w, h): (i32, i32), owed: bool, attempts: u32, more: impl FnOnce(Chain, &Rig) -> Chain) -> Result<BaseContext, BuildError> {
         let r = rig_with_water();
         let growth = if owed { owing(&rig(), Join::Locked(7)) } else { accrete(&rig(), 3) };
-        let chain = more(Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }), &r);
+        let chain = more(
+            Chain::new().then(growth).then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair }),
+            &r,
+        );
         chain.run_retrying(|| BaseContext::blank(w, h, r.tiles.clone(), r.wall), RunSeed(seed), attempts)
     }
 
@@ -856,6 +1005,16 @@ mod tests {
         for p in &lake.wreath {
             terrain.set(*p, r.shore);
         }
+    }
+
+    /// A regression guard: a loop through an area's own wall names it
+    /// twice, and leads from it only back into it, so it frees nothing a
+    /// lock keeps, which is what a lake and a bridge are kept off.
+    #[test]
+    fn a_loop_through_an_areas_own_wall_frees_nothing_behind_a_lock() {
+        let way = |areas: (usize, usize), join: Join| Opening { cells: vec![Point::new(1, 1)], facing: Direction::East, areas, join };
+        let openings = [way((0, 1), Join::Locked(1)), way((1, 1), Join::Door), way((0, 0), Join::Door)];
+        assert_eq!(behind_locks(2, &openings.iter().collect::<Vec<_>>()), vec![false, true]);
     }
 
     #[test]
@@ -1006,7 +1165,7 @@ mod tests {
     fn a_bridge_of_the_liquid_it_crosses_is_refused() {
         let r = rig_with_water();
         let mut ctx = BaseContext::blank(8, 8, r.tiles.clone(), r.wall);
-        let pass = Bridges { name: "bridges", across: r.water, tile: r.water, longest: 4, detour: 2 };
+        let pass = Bridges { tile: r.water, longest: 4, detour: 2, ..bridges(&r) };
         assert!(pass.apply(&mut ctx).is_err());
     }
 
@@ -1076,7 +1235,7 @@ mod tests {
             }
             ctx
         };
-        let short = Bridges { name: "spans", across: r.water, tile: r.bridge, longest: 3, detour: 20 };
+        let short = Bridges { name: "spans", longest: 3, ..bridges(&r) };
         let err = Chain::new().then(short).run(&mut banded(), RunSeed(1)).unwrap_err();
         assert_eq!(err.pass, "spans");
         let mut ctx = banded();
@@ -1168,7 +1327,12 @@ mod tests {
         // or so locks an area away, and ten of them are asked for below.
         let span = first_seeds(0..80, 30);
         par_seeds(span.clone(), |s| {
-            let chain = Chain::new().then(vaulted()).then(OpenLoops { door: r.door, min_detour: 20, max: 6 }).then(Record).then(islands(&r)).then(bridges(&r));
+            let chain = Chain::new()
+                .then(vaulted())
+                .then(OpenLoops { door: r.door, min_detour: 20, max: 6, order: LoopOrder::LongestFirst, pairs: LoopPairs::OnePerPair })
+                .then(Record)
+                .then(islands(&r))
+                .then(bridges(&r));
             let ctx = chain.run_retrying(|| BaseContext::blank(84, 48, r.tiles.clone(), r.wall), RunSeed(s), 40).unwrap_or_else(|e| panic!("seed {s}: {e}"));
             let before = &ctx.outputs().first::<Before>().unwrap().0;
             let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
@@ -1253,7 +1417,7 @@ mod tests {
         ctx.emit(Opening { cells: vec![Point::new(4, 1)], facing: Direction::East, areas: (0, 1), join: Join::Door });
         ctx.emit(Opening { cells: vec![Point::new(14, 1)], facing: Direction::East, areas: (1, 2), join: Join::Locked(1) });
         ctx.emit(Opening { cells: vec![Point::new(2, 2)], facing: Direction::South, areas: (0, 2), join: Join::Locked(2) });
-        let pass = Bridges { name: "spans", across: r.water, tile: r.bridge, longest: 2, detour: 20 };
+        let pass = Bridges { name: "spans", longest: 2, ..bridges(&r) };
         let err = Chain::new().then(pass).run(&mut ctx, RunSeed(1)).unwrap_err();
         assert_eq!(err.pass, "spans");
         assert!(err.reason.contains("only through a lock"), "{}", err.reason);
@@ -1385,5 +1549,173 @@ mod tests {
         });
         let (dropped, shrunk) = (dropped.into_inner(), shrunk.into_inner());
         assert!(dropped > 0, "no lake covered a room whole in 120 places, or this proves little ({shrunk} rooms only shrank)");
+    }
+
+    /// A place drawn as rows of `#` wall, `.` floor and `~` the rig's
+    /// liquid.
+    fn drawn(r: &Rig, art: &[String]) -> BaseContext {
+        let mut ctx = BaseContext::blank(art[0].len() as i32, art.len() as i32, r.tiles.clone(), r.wall);
+        for (y, row) in art.iter().enumerate() {
+            for (x, c) in row.chars().enumerate() {
+                let tile = match c {
+                    '.' => r.tiles.expect("floor"),
+                    '~' => r.water,
+                    _ => r.wall,
+                };
+                ctx.terrain_mut().set(Point::new(x as i32, y as i32), tile);
+            }
+        }
+        ctx
+    }
+
+    fn art(rows: &[&str]) -> Vec<String> {
+        rows.iter().map(|r| r.to_string()).collect()
+    }
+
+    /// `art` turned on its diagonal, so what ran across runs down.
+    fn transposed(art: &[String]) -> Vec<String> {
+        let rows: Vec<Vec<char>> = art.iter().map(|r| r.chars().collect()).collect();
+        (0..rows[0].len()).map(|x| rows.iter().map(|r| r[x]).collect()).collect()
+    }
+
+    /// Two rooms either side of a pond four cells wide and three deep,
+    /// joined round its south by a corridor: the one crossing flanked by
+    /// the pond on every cell is the middle row's, from (3, 2) to (8, 2),
+    /// five cells end to end, and the walk round between its banks is 19
+    /// moves eight ways, so 100 * 19 / 5 = 380.
+    fn ringed() -> Vec<String> {
+        art(&["############", "#...~~~~...#", "#...~~~~...#", "#...~~~~...#", "#.########.#", "#.########.#", "#..........#", "############"])
+    }
+
+    /// The bridges a pass lays over `art`, or its failure.
+    fn bridged_over(r: &Rig, art: &[String], pass: Bridges) -> Result<Vec<Bridge>, BuildError> {
+        let mut ctx = drawn(r, art);
+        Chain::new().then(pass).run(&mut ctx, RunSeed(1))?;
+        Ok(ctx.outputs().iter::<Bridge>().cloned().collect())
+    }
+
+    fn ratio(r: &Rig, across: u32, down: u32) -> Bridges {
+        Bridges { longest: 40, worth: BridgeWorth::Ratio { across: (across, across), down: (down, down) }, ..bridges(r) }
+    }
+
+    #[test]
+    fn a_ratio_range_whose_fewest_is_past_its_most_fails_naming_the_pass() {
+        let r = rig_with_water();
+        for (across, down) in [((300, 200), (100, 100)), ((100, 100), (5, 4))] {
+            let pass = Bridges { longest: 40, worth: BridgeWorth::Ratio { across, down }, ..bridges(&r) };
+            let err = bridged_over(&r, &ringed(), pass).unwrap_err();
+            assert_eq!(err.pass, "bridges", "{across:?} {down:?}");
+            assert!(err.reason.contains("ratio"), "{}", err.reason);
+        }
+    }
+
+    #[test]
+    fn a_ratio_bridge_is_laid_only_where_the_walk_round_is_past_its_ratio_of_the_span() {
+        let r = rig_with_water();
+        let laid = bridged_over(&r, &ringed(), ratio(&r, 379, 10_000)).unwrap();
+        assert_eq!(laid.len(), 1, "380 is past 379");
+        assert_eq!(laid[0].cells, (4..8).map(|x| Point::new(x, 2)).collect::<Vec<_>>());
+        assert_eq!(laid[0].detour, 21, "the walk round is published in orthogonal steps");
+        assert!(bridged_over(&r, &ringed(), ratio(&r, 380, 0)).unwrap().is_empty(), "380 is not past 380, and across reads `across`");
+        // Turned on its diagonal, the same crossing runs down and reads `down`.
+        let down = transposed(&ringed());
+        assert_eq!(bridged_over(&r, &down, ratio(&r, 10_000, 379)).unwrap().len(), 1, "380 is past 379 down");
+        assert!(bridged_over(&r, &down, ratio(&r, 0, 380)).unwrap().is_empty(), "380 is not past 380 down");
+        // With no corridor there is no walk round, which counts as 30000
+        // moves: 100 * 30000 / 5 = 600000.
+        let mut apart = ringed();
+        for row in &mut apart[4..7] {
+            *row = "############".into();
+        }
+        assert_eq!(bridged_over(&r, &apart, ratio(&r, 599_999, 0)).unwrap().len(), 1, "no walk round is 30000 moves");
+        assert!(bridged_over(&r, &apart, ratio(&r, 600_000, 0)).is_err(), "not past 600000, so the place is left in parts");
+        // A pond in the middle of a room, walked round past its corners,
+        // which a move slips past as a mover does: from (1, 3) up to
+        // (1, 2), diagonally to (2, 1), along to (5, 1) and diagonally down
+        // to (6, 2) and (6, 3), seven moves where refusing a liquid's
+        // corner would take nine, so 100 * 7 / 5 = 140. The columns down
+        // the middle are flanked too and are kept out by their ratio.
+        let pond = art(&["##########", "#........#", "#.~~~~...#", "#.~~~~...#", "#.~~~~...#", "#........#", "##########"]);
+        let laid = bridged_over(&r, &pond, ratio(&r, 139, 1_000_000)).unwrap();
+        assert_eq!(laid.len(), 1, "140 is past 139");
+        assert_eq!(laid[0].cells, (2..6).map(|x| Point::new(x, 3)).collect::<Vec<_>>());
+        assert!(bridged_over(&r, &pond, ratio(&r, 140, 1_000_000)).unwrap().is_empty(), "140 is not past 140");
+
+        // Over grown places, each bridge laid was past the lowest ratio its
+        // range could draw when it was laid, measured eight ways.
+        let (lo, hi) = (211, 322);
+        let pass = Bridges { longest: 40, worth: BridgeWorth::Ratio { across: (lo, hi), down: (lo, hi) }, ..bridges(&r) };
+        let tables = r.tiles.tables();
+        let count = AtomicUsize::new(0);
+        par_seeds(seeds(0..120), |s| {
+            let wet = grown(s, SIZES[0], false, |c, r| c.then(lakes(r)));
+            let bridged = grown(s, SIZES[0], false, |c, r| c.then(lakes(r)).then(pass));
+            let mut terrain = wet.terrain().clone();
+            for b in bridged.outputs().iter::<Bridge>() {
+                let step = b.facing.offset();
+                let (from, to) = (b.cells[0].offset(-step.x, -step.y), b.cells[b.cells.len() - 1].offset(step.x, step.y));
+                let span = b.cells.len() as u32 + 1;
+                let fewest = ((lo + 1) * span).div_ceil(100);
+                let open = |p: Point| terrain.get(p).is_some_and(|t| tables.passable[t.index()]);
+                let past = |p: Point| terrain.get(p).is_some_and(|t| tables.lets_diagonal_past(t));
+                assert!(
+                    !moves_under(SIZES[0].0, SIZES[0].1, open, past, from, to, fewest),
+                    "seed {s}: a bridge spanning {span} where the walk round was under {fewest}"
+                );
+                for p in &b.cells {
+                    terrain.set(*p, r.bridge);
+                }
+                count.fetch_add(1, Relaxed);
+            }
+            assert_eq!(&terrain, bridged.terrain(), "seed {s}: every bridge laid is published");
+        });
+        assert!(count.into_inner() > 0, "no bridge on any seed");
+    }
+
+    #[test]
+    fn a_bridge_flanked_by_wall_on_every_cell_is_never_laid() {
+        let r = rig_with_water();
+        let solid = |worth: BridgeWorth| Bridges { longest: 40, detour: 1, worth, flanks: BridgeFlanks::LiquidOrSolid, ..bridges(&r) };
+        let worths = [BridgeWorth::Detour, BridgeWorth::Ratio { across: (0, 0), down: (0, 0) }];
+        // A pond two rows deep has a wall beside every cell of each row.
+        let shallow = art(&["############", "#...~~~~...#", "#...~~~~...#", "#.########.#", "#.########.#", "#..........#", "############"]);
+        for worth in worths {
+            assert!(bridged_over(&r, &shallow, solid(worth)).unwrap().is_empty(), "{worth:?}: a bridge along a wall all its length");
+            assert!(bridged_over(&r, &transposed(&shallow), solid(worth)).unwrap().is_empty(), "{worth:?}: down a wall all its length");
+        }
+        // With the wall beside its first cell only, the middle row has the
+        // pond on both sides of the rest: a bridge may lie there beside
+        // liquid or wall, never where the liquid alone may flank it, and
+        // never on the bottom row, which runs along the wall all the way.
+        let notched = art(&["############", "#...#~~~...#", "#...~~~~...#", "#...~~~~...#", "#.########.#", "#.########.#", "#..........#", "############"]);
+        for worth in worths {
+            let laid = bridged_over(&r, &notched, solid(worth)).unwrap();
+            assert_eq!(laid.len(), 1, "{worth:?}");
+            assert_eq!(laid[0].cells, (4..8).map(|x| Point::new(x, 2)).collect::<Vec<_>>(), "{worth:?}");
+            let liquid = Bridges { flanks: BridgeFlanks::Liquid, ..solid(worth) };
+            assert!(bridged_over(&r, &notched, liquid).unwrap().is_empty(), "{worth:?}: a bridge beside a wall where only liquid may flank one");
+        }
+    }
+
+    #[test]
+    fn no_bridge_spans_fewer_than_its_shortest() {
+        let r = rig_with_water();
+        let narrow = art(&["##########", "#...~~...#", "#...~~...#", "#...~~...#", "#.######.#", "#........#", "##########"]);
+        for worth in [BridgeWorth::Detour, BridgeWorth::Ratio { across: (0, 0), down: (0, 0) }] {
+            let pass = |shortest: u32| Bridges { detour: 1, shortest, worth, ..bridges(&r) };
+            assert!(bridged_over(&r, &narrow, pass(3)).unwrap().is_empty(), "{worth:?}: two cells of liquid is fewer than three");
+            assert_eq!(bridged_over(&r, &narrow, pass(2)).unwrap().len(), 1, "{worth:?}: two is not fewer than two");
+        }
+        // Over grown places with lakes that may cut, whatever parts it
+        // joins and every bridge besides spans at least three.
+        let laid = AtomicUsize::new(0);
+        par_seeds(seeds(0..60), |s| {
+            let ctx = grown(s, SIZES[0], false, |c, r| c.then(islands(r)).then(Bridges { shortest: 3, detour: 10, ..bridges(r) }));
+            for b in ctx.outputs().iter::<Bridge>() {
+                assert!(b.cells.len() >= 3, "seed {s}: a bridge spans {}", b.cells.len());
+                laid.fetch_add(1, Relaxed);
+            }
+        });
+        assert!(laid.into_inner() > 0, "no bridge on any seed");
     }
 }

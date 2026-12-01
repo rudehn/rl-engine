@@ -112,7 +112,7 @@ type Bodies<'w, 's> = Query<'w, 's, (&'static Position, Option<&'static OnMap>),
 /// first turn's changes. A game whose tiles neither trample nor change
 /// reads nothing, and one whose tiles only change reads nothing in a pass
 /// that ends no turn.
-fn change_tiles(mut ends: MessageReader<TurnEnd>, mut map: ResMut<WorldMap>, seed: Res<Seed>, bodies: Bodies) {
+pub(crate) fn change_tiles(mut ends: MessageReader<TurnEnd>, mut map: ResMut<WorldMap>, seed: Res<Seed>, bodies: Bodies) {
     let turns: Vec<u32> = ends.read().map(|end| end.turn).collect();
     let tables = map.tables();
     let tramples = tables.trample.iter().any(Option::is_some);
@@ -417,6 +417,7 @@ mod tests {
             terrain: Terrain::filled(width, height, tiles.expect("floor")),
             entry: Point::ZERO,
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),
@@ -471,6 +472,7 @@ mod tests {
             terrain: Terrain::filled(8, 8, floor),
             entry: Point::new(3, 3),
             exit: None,
+            landings: Vec::new(),
             spots: Vec::new(),
             locks: Vec::new(),
             secrets: Vec::new(),

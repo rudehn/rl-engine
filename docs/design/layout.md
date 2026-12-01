@@ -1,6 +1,6 @@
 # Layout
 
-Status: built 2026-10-01, against `main` at `235f864`; grown on for [Undermere](https://github.com/rudehn/undermere)'s dungeon from 2026-10-08, as section 10 lists.
+Status: built 2026-10-01, against `main` at `235f864`; grown on for [Undermere](https://github.com/rudehn/undermere)'s dungeon from 2026-10-08, as section 10 lists; given Brogue CE's rules as options from 2026-11-28, as section 11 lists.
 The reasoning is here; `docs/OVERVIEW.md` lists what exists, and `docs/guide/src/systems/layout.md` is the reference.
 The research behind it is `docs/research/gridsage-mapgen.md`, read for its concepts and not for its algorithms.
 
@@ -239,3 +239,85 @@ The module docs of `atglyph-mapgen` and `atglyph-rules` are the reference; the r
 - **The dressing, which is the furnisher.** A dressing is a legend and rules for where each glyph goes, along walls, in corners, in rows or scattered, rather than rows of a fixed piece, so one dressing fills a closet, a hall and a cave; `Dress` works on an area's own cells, never beside an opening, and takes back anything that would cut an area in two or shut a slot in.
 - **Walking through a shut door.** The survey, the loops and the farthest exit walk every cell the registry marks passable, a shut door included, and never through a lock, where they had read `walkable` and so stopped at the first closed door.
 - **Tier 1 throughout.** Reading the files and turning them into passes is `atglyph_rules::grow`, over `atglyph-mapgen`'s own types, so a place is grown from its files with no `App` and no copy of a mapgen type to keep in step.
+
+## 11. Brogue's rules
+
+From 2026-11-28 the engine builds a place by the rules [Brogue CE](https://github.com/tmewett/BrogueCE) builds its levels by, for Delve and a sister project, brogue-clone, as options on the passes of sections 2 to 5 and as new passes beside them.
+The design it carries out is brogue-clone's "Dungeon layout, built the way Brogue CE builds it" (`docs/superpowers/specs/2026-11-27-dungeon-layout-design.md` there), whose items E1 to E14 are what this section lists; Delve's own design added a search, a flare and a door that shuts by itself, which close the section.
+The module docs of `atglyph-mapgen` are the reference, and each option names Brogue as where its rule came from.
+
+### 11.1 Why options, and not a second generator
+
+Two other ways were weighed and refused.
+
+- **A Brogue generator beside `Accrete`**, following Brogue's steps and nothing else, would be the most faithful.
+  It was refused because it would be a second copy of growth to keep, and it would publish none of the areas and openings that the survey, the secrets, the dressing and the pool's picks read, so every pass after growth would need writing again for it.
+- **Brogue's shapes added alone**, with growth as it was, would be the least work.
+  It was refused because a place would still fill to an open share, join a piece by any site along its wall, and cut its loops longest first, one per pair of areas, and would look near Brogue but not like it.
+
+So `Accrete` stays the one generator, Brogue's rules become choices on it and on the passes after it, and the steps Brogue has that the engine had not become passes of their own.
+Every option's default is how the engine built before, so [Foundry](https://github.com/rudehn/foundry), [Undermere](https://github.com/rudehn/undermere) and every place a game already builds is the same place, and a game asks for each rule by name.
+Each new pass is a pass a chain that does not name it never runs, with its own stream keyed by its name.
+The layout file of section 6 reads none of the options yet, so a game that wants them builds those passes in code; naming them from a file waits for a game that asks.
+
+### 11.2 Growth
+
+- **A seed every place shares.** `PlaceSeed::shared()` is the same in every place of a run and different in every run, for what two places must agree on, such as where the stairs of neighbouring floors meet; a place's own streams are unchanged, and it reaches no other stream of the run.
+- **A budget of attempts.** `GrowthBudget::Attempts` grows for a number of attempts, each drawing one piece and trying it against every frontier site in an order shuffled afresh, until the attempts are spent or the most pieces stand; `GrowthBudget::Open` is the open share of section 2.2.
+  An attempts budget asks for no share and trims nothing, since Brogue keeps every room it lays.
+- **The opening piece.** The first piece is drawn from weighted shapes and laid anywhere it fits or centred on the map, as Brogue lays its first room about the middle.
+- **One door a side.** `DoorSites::OnePerSide` keeps, once for each drawn piece, the sites whose ray of a given length straight out crosses neither the piece nor a site already kept, and draws one of those facing each way, so a room is joined by a door Brogue would have drawn; every site of a laid piece still goes on the frontier, so later pieces may meet it anywhere along its wall.
+- **Hallways.** A `Hallway` is rolled at a chance on each attempt but the last few, leaves the piece straight out from one of its joining sites by an arch, and joins the pair to the place only at its far end, so a room may be reached down a corridor; the hallway is an area of its own that is not a room, so nothing is ever stamped in it.
+- **New shapes.** `Circle` is a round room, now and then of a larger radius and past a radius sometimes a ring round a pillar of rock; `Chunky` is small circles each centred on a cell already in the room; `Blob` is a room grown by a cellular automaton, by the one `grow_blob` that `Liquids` and `Veins` also grow their bodies by, so the engine has one blob routine.
+
+### 11.3 Loops
+
+`LoopOrder::Shuffled` walks every wall cell once, in an order drawn from the pass's stream, and opens it when the walk between its two sides is then longer than the threshold; `LoopPairs::Any` lets the floor either side be any area's, the same area's included.
+Brogue opens loops this way, and so a place has more and shorter ones than longest first gives; `LoopOrder::LongestFirst` and `LoopPairs::OnePerPair` are section 2.4's.
+
+### 11.4 The passes that finish a place
+
+These are Brogue's clean-up of a level, which the engine did not have, so each is a new pass in `atglyph_mapgen::finish` rather than a change to one that was there.
+
+- **`ExposeWalls`** faces rock with wall where something beside it lets sight or a walker through, and turns wall with nothing so beside it back into rock, by four neighbours or eight; Brogue runs it after carving and again at the very end, so the phase is a field and the pass may run twice.
+- **`OpenDiagonals`** opens every corner where two passable cells touch only diagonally, giving one of the two cells between them the ground beside it where both stop a diagonal move, so no walker is shown a way the corner rule refuses; a liquid's corner does not stop one, so a lake is never paved, and a cell a stamp drew is left.
+- **`MergeLiquids`** turns a solid cell, or another liquid's, that stands between two cells of one liquid, across or down, into that liquid, so a body has no wall one cell thick inside it and two bodies of one kind that touch become one; it never changes a hidden cell.
+- **`FinishDoors`** opens a door that is open both across and down, or shut in on three of its four sides and so guarding nothing, keeps the rest at a share and opens the others, and hides some of those kept as secret doors published as `SecretCell`s.
+  It makes no promise that a secret door is not the only way on, which is faithful to Brogue, where searching is how a stuck player finds it; `HideOpenings` remains for a game that wants that promise.
+
+### 11.5 Liquids and bridges
+
+- **`LiquidsOver::Anything`** lets a body lie over rock and openings alike, kept only while the dry ways stay in as many parts as before, as Brogue lays its lakes across whatever is there; `LiquidsOver::Floor` is the liquids of section 10.
+- **`edge_opens_doors`** lets a body's edge lie on a door it reaches, the door taking the edge tile and its opening becoming an arch.
+- **`BridgeWorth::Ratio`** judges a crossing by how long the walk round is against its own span, a ratio drawn per round across and down, banks tried in an order drawn afresh, the walk counted in moves eight ways that slip past a liquid's corner and never a wall's, as Brogue counts it and the engine's movers move; `BridgeFlanks::LiquidOrSolid` lets a wall stand beside a bridge in place of the liquid; `shortest` is the fewest cells a bridge spans.
+  `BridgeWorth::Detour` and `BridgeFlanks::Liquid` are the bridges laid before.
+
+### 11.6 Stairs
+
+`WallStairs` sets the way in and the way out into walls, each in the qualifying cell nearest a target, by rings of growing distance, with a fallback onto open floor and a failure for `Chain::run_retrying` when there is neither, and publishes the cell a traveller arrives on in front of each as a `StairLanding`, which the place keeps and saves.
+It is a pass of its own because no exit pass before it put a stair in a wall, and a place built by `FarthestExit` is unchanged.
+With the shared seed of 11.2 a game draws each target once for both floors a stair joins, so the way down from one floor and the way up from the next are drawn to the same point.
+
+### 11.7 Where it parts from Brogue
+
+The rules are Brogue's, written for the engine and not translated from its source, and where Brogue's letter would break an engine rule, or say something only Brogue's map could want, the engine says it its own way.
+
+- **Draws are bounded.** Brogue draws a blob until it is large enough, without end; `Blob` gives up after `BLOB_TRIES` boxes and lays a rectangle, and a liquid draws its body at most eight times a canvas, since no pass of the engine may loop for ever.
+- **A chunky room's box is a field.** Brogue holds its chunky rooms inside its own 79 by 29 map; `Chunky::within` is the place's size, since Delve's map is 80 by 50 and another game's is its own.
+- **The most pieces counts the first.** Brogue's 35 attempts and 35 rooms are `attempts: 35, most: 36`, since the engine's count includes the opening piece and Brogue's does not.
+- **A shuffled loop never goes round a lock.** Under `Shuffled` the walk is measured with every lock and seal shut, so a loop never gives a way round what a key keeps, as the engine's lock rule asks; Brogue lays its locked vaults after its loops, so has none to keep.
+- **A door under a body takes the edge tile.** Brogue lays shallows over the floor a door becomes; on the engine's one layer of ground the door simply becomes the edge tile, and a door beside a lock or a seal never does.
+- **A bridge's ratio is drawn evenly.** The ratio is drawn evenly over its range, where Brogue draws one of eleven values, and Brogue's skipping of the map's edge rows and columns is left out.
+- **Stairs keep off stamped pieces and locks.** A stair never stands beside a cell of a `Stamped` piece, a painted one, a hidden cell, or anything behind a lock or a seal, as Brogue keeps its stairs off its machines, since otherwise a traveller could arrive inside a vault past its lock.
+- **The survey reads every published secret as found.** `FinishDoors` hides doors before `Survey` runs, and a game stocks a place from what the survey says, so a room behind a secret door is surveyed as reached, as `HideOpenings` already promised; Brogue has no survey.
+- **A drawn door is left as drawn.** `FinishDoors` skips a door inside a `Stamped` piece's bounds, as Brogue skips the doors of its machines, and a lock or a seal a game lays as its door tile, since Brogue's locks stand in the machines it skips.
+
+### 11.8 Beside the layout
+
+Three things came with this work that are not part of building a place, and each is opt-in elsewhere in the engine.
+
+- **A search of a strength.** `SearchPlugin` adds `Search { strength }`, which finds a group of secrets the searcher sees, lit and in reach, at a chance falling with distance, and with `SearchPlugin::light` a light search at the end of each of the player's turns from a cell not searched from before, kept by the place and saved with it.
+  Brogue casts the light search from the vision before the move; the engine casts it from the cell the turn ended on, a step's difference that has it read the sight the player now has.
+- **A flare.** `Flare` brightens the drawn map round a cell for a moment, as Brogue flares a secret door found; it never enters `Lighting`, so no rule sees by it.
+- **A door that shuts by itself.** A tile with `shuts` closes once a pass when nothing stands or lies in it and something did at the end of the pass before.
+  Brogue shuts an open door whenever its cell is empty, but the engine's opener opens from beside the door and steps in on its next turn, so Brogue's rule would shut the door before anyone could pass; shutting once the last thing leaves keeps Brogue's look, a door left open by nobody stays open, and a mind still walks through.

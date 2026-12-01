@@ -64,6 +64,7 @@ use bevy::color::Mix;
 use bevy::prelude::*;
 
 use crate::fields::{ShownFields, Wavefronts, churn, track_fields};
+use crate::flare::{Flares, draw_flares};
 use crate::shade::{Memory, Shading, Vary, brighten};
 use crate::terminal::{Cell, Terminal};
 
@@ -593,10 +594,11 @@ impl Plugin for MapViewPlugin {
             .init_resource::<Wavefronts>()
             .init_resource::<DrawnActors>()
             .init_resource::<Sliding>()
+            .init_resource::<Flares>()
             .insert_resource(MapView::new(self.viewport).across(self.across))
             .add_systems(
                 Update,
-                (fill_standard_looks.run_if(resource_added::<WorldMap>), follow_player, track_fields, remember_still_things, draw_map)
+                (fill_standard_looks.run_if(resource_added::<WorldMap>), follow_player, track_fields, remember_still_things, draw_map, draw_flares)
                     .chain()
                     .in_set(PresentSet::Map),
             )

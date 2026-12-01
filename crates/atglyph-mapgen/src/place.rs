@@ -24,7 +24,7 @@ use atglyph_grid::{Light, Rgb, SurfaceLayer, Terrain, TileTables};
 use crate::accrete::{Join, Opening};
 use crate::chain::BuildError;
 use crate::context::BaseContext;
-use crate::dungeon::ExitPoint;
+use crate::dungeon::{ExitPoint, StairLanding};
 use crate::passes::StartPoint;
 use crate::prefab::Stamped;
 use crate::secrets::SecretCell;
@@ -89,10 +89,17 @@ pub struct PlaceBuild {
     pub terrain: Terrain,
     /// What lies on them, as the chain laid it.
     pub surface: SurfaceLayer,
-    /// Where an arrival from above stands.
+    /// The way in: where an arrival from above stands, or the stair it
+    /// arrives by when [`landings`](Self::landings) names one.
     pub entry: Point,
-    /// Where an arrival from below stands, if the place goes deeper.
+    /// The way out, if the place goes deeper: where an arrival from below
+    /// stands, or the stair it arrives by, as for the entry.
     pub exit: Option<Point>,
+    /// For each stair set into a wall, its cell and the open cell in front
+    /// of it, where an arrival by it stands, as
+    /// [`WallStairs`](crate::dungeon::WallStairs) published them. Empty
+    /// for a place whose arrivals stand on the way in and out themselves.
+    pub landings: Vec<(Point, Point)>,
     /// Points of interest for the game's spawns.
     pub spots: Vec<Spot>,
     /// Every door locked to a tag and every seal.
@@ -128,7 +135,8 @@ impl PlaceBuild {
     /// to another piece. Every cell of an [`Opening`] joined
     /// [`Locked`](Join::Locked) becomes a [`Lock`] to that tag, and every
     /// one joined [`Sealed`](Join::Sealed) a seal. Every [`SecretCell`] a
-    /// pass published is carried as it was. The ambient is dark and the
+    /// pass published is carried as it was, and every
+    /// [`StairLanding`] as a stair and its landing. The ambient is dark and the
     /// place is not peaceful; a builder lighting the place or keeping its
     /// peace sets [`ambient`](Self::ambient) or [`peaceful`](Self::peaceful)
     /// on what this returns.
@@ -153,9 +161,10 @@ impl PlaceBuild {
             .flat_map(|(o, key)| o.cells.iter().map(move |at| Lock { at: *at, key }))
             .collect();
         let secrets = ctx.outputs().iter::<SecretCell>().copied().collect();
+        let landings = ctx.outputs().iter::<StairLanding>().map(|l| (l.stair, l.at)).collect();
         let surface = std::mem::take(ctx.surface_mut());
         let (terrain, _) = ctx.finish();
-        Ok(Self { terrain, surface, entry, exit, spots, locks, secrets, ambient: Light::DARK, peaceful: false })
+        Ok(Self { terrain, surface, entry, exit, landings, spots, locks, secrets, ambient: Light::DARK, peaceful: false })
     }
 }
 

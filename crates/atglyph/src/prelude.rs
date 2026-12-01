@@ -139,11 +139,13 @@ pub mod minds {
 }
 
 /// The rest of the world a run plays in: lighting beyond the core,
-/// fire, gas, props, doors, remains, work, facts and quests, the place
-/// model beyond the core, the turn loop's sets and actions, the run's
-/// state, the grid's searches and fields, and the primitives under them.
+/// fire, gas, props, doors, searching and the flare a find shows, remains,
+/// work, facts and quests, the place model beyond the core, the turn
+/// loop's sets and actions, the run's state, the grid's searches and
+/// fields, and the primitives under them.
 pub mod world {
     pub use atglyph_bevy::components::CastSpeed;
+    pub use atglyph_bevy::cue::Flare;
     pub use atglyph_bevy::cycles::TileCycles;
     pub use atglyph_bevy::doors::{Close, DoorEvent, DoorRules, Open};
     pub use atglyph_bevy::events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
@@ -165,6 +167,7 @@ pub mod world {
         Prop, PropKind, PropSet, PropsPlugin, Refused, Scenery, SpotBonus, SpotRules, Spotted, Take, VerbId, Verbs, spawn_prop,
     };
     pub use atglyph_bevy::remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived};
+    pub use atglyph_bevy::search::{Search, SearchPlugin, Searched};
     pub use atglyph_bevy::seed::LaunchArgs;
     pub use atglyph_bevy::state::{Ending, EngineState, Outcome, Restart, RunOver};
     pub use atglyph_bevy::tile_change::TileChangePlugin;
