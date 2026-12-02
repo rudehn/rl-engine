@@ -84,7 +84,32 @@ impl Piece {
     /// drawn hundreds of times as a floor accretes, and asking the list of
     /// every cell beside every cell was a tenth of what growing a floor of
     /// caves cost.
-    pub(crate) fn from_cells(mut cells: Vec<Point>) -> Self {
+    ///
+    /// This is what a game's own [`Shape`] builds its [`draw`](Shape::draw)
+    /// result with, so its sites are the engine's own. `cells` is the body,
+    /// and a piece lies relative to its own corner, so none may be
+    /// negative. `from_cells` does not move them: it sorts the cells by row
+    /// then column, drops duplicates, and works out every site as it stands.
+    /// A shape that draws about a centre, a cross arm reaching to negative
+    /// coordinates for one, moves its cells so its smallest `x` and `y` are
+    /// 0 before calling. A site is a cell outside the body with exactly one
+    /// body cell orthogonally beside it, paired with the direction that
+    /// leads out of the body through it.
+    ///
+    /// ```
+    /// use atglyph_core::{Direction, Point};
+    /// use atglyph_mapgen::accrete::Piece;
+    ///
+    /// // An L, given out of order and with a cell twice.
+    /// let l = Piece::from_cells(vec![Point::new(1, 1), Point::new(0, 0), Point::new(0, 1), Point::new(0, 0)]);
+    /// assert_eq!(l.cells, vec![Point::new(0, 0), Point::new(0, 1), Point::new(1, 1)]);
+    /// // (1, 0) touches two body cells, so it is no site.
+    /// assert_eq!(l.sites.len(), 6);
+    /// assert!(l.sites.contains(&(Point::new(0, -1), Direction::North)));
+    /// assert!(l.sites.contains(&(Point::new(2, 1), Direction::East)));
+    /// assert!(!l.sites.iter().any(|(p, _)| *p == Point::new(1, 0)));
+    /// ```
+    pub fn from_cells(mut cells: Vec<Point>) -> Self {
         cells.sort_by_key(|p| (p.y, p.x));
         cells.dedup();
         let bounds = bounds_of(&cells);
@@ -1871,6 +1896,13 @@ pub(crate) mod tests {
         assert!(piece.sites.contains(&(Point::new(1, -1), Direction::North)));
         assert!(piece.sites.contains(&(Point::new(3, 0), Direction::East)));
         assert!(!piece.sites.iter().any(|(p, _)| *p == Point::new(-1, -1)), "a corner touches no body cell orthogonally");
+    }
+
+    #[test]
+    fn from_cells_sorts_and_dedups_the_body_and_does_not_move_it() {
+        let piece = Piece::from_cells(vec![Point::new(2, 1), Point::new(2, 0), Point::new(2, 1)]);
+        assert_eq!(piece.cells, vec![Point::new(2, 0), Point::new(2, 1)]);
+        assert!(piece.sites.contains(&(Point::new(2, -1), Direction::North)), "sites lie where the cells do, not at the corner");
     }
 
     #[test]
