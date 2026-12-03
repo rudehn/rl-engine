@@ -288,6 +288,7 @@ These are Brogue's clean-up of a level, which the engine did not have, so each i
 ### 11.5 Liquids and bridges
 
 - **`LiquidsOver::Anything`** lets a body lie over rock and openings alike, kept only while the dry ways stay in as many parts as before, each keeping a cell, as Brogue lays its lakes across whatever is there; `LiquidsOver::Floor` is the liquids of section 10.
+  Its blob is laid whole, as `designLakes` copies every cell of its blob: one wholly in rock is laid and spends its canvas, and no part of it is trimmed for lying away from the floor.
   Nothing else is asked of the areas, so a body may drown a room whole, as Brogue's `designLakes` refuses a lake only when it leaves dry floor cut off.
   The drowned `Area` stays published at its index with no cells, since the survey names areas by index, and its `Room` is dropped, which renumbers the rooms after it.
   Every opening into it is published no more, though its door may stand dry, and `Survey` and `Require` count only the areas with cells, so a drowned room is neither a dead end nor a shape a recipe asked for.

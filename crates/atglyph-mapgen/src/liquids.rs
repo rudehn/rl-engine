@@ -17,9 +17,9 @@
 //! corners too, is under the body as well. So a lake eats the wall between
 //! two rooms it covers both sides of, and never opens a new way, or a
 //! diagonal past a corner, between floor it leaves dry.
-//! [`LiquidsOver::Anything`] is Brogue's own rule: a body lies over rock
-//! and openings alike, and may drown a room whole, as long as the dry floor
-//! stays joined.
+//! [`LiquidsOver::Anything`] is Brogue's own rule: a blob is laid whole,
+//! over rock and openings alike, in rock alone too, and may drown a room
+//! whole, as long as the dry floor stays joined.
 
 use std::cmp::Reverse;
 use std::collections::VecDeque;
@@ -115,6 +115,12 @@ pub enum LiquidsOver {
     /// whole region of its own is refused, as [`Lakes`](crate::Lakes)
     /// refuses one.
     ///
+    /// A blob is laid whole, as Brogue's `designLakes` copies every cell
+    /// of its blob: one wholly in rock is laid and spends its canvas, and
+    /// nothing of it is trimmed for lying away from the floor. It is only
+    /// bent round what it keeps off, below, which Brogue, laying its lakes
+    /// before any of it, never meets.
+    ///
     /// An opening a body covers whole with a liquid nobody walks is no way
     /// between its areas any more, and is published no more. Nothing else
     /// is asked of the areas, so a body may drown one whole, as a Brogue
@@ -157,24 +163,34 @@ struct Ground {
 }
 
 impl Ground {
-    /// `blob` laid with its corner at `at`, bent round what no body covers
-    /// and, over the floor, with the rock it may not take trimmed off, if
-    /// the floor stays whole under it. Bent rather than refused, since a
-    /// blob the size of a few rooms nearly always lies over a doorway
-    /// somewhere; one that leaves that doorway cut off is refused by the
-    /// test of the floor.
+    /// `blob` laid with its corner at `at`, bent round what no body
+    /// covers, if the floor stays whole under it.
+    ///
+    /// Over anything that is the whole blob but the cells kept, as Brogue's
+    /// `designLakes` copies every cell of its blob, over rock or floor: a
+    /// blob wholly in rock is laid, and so spends its canvas, and a part cut
+    /// off from the floor by a kept cell is laid with the rest. The bend
+    /// round what is kept is the engine's own, since Brogue's lakes are laid
+    /// before its stamps, locks and painted pieces; a blob left with no cell
+    /// by it is tried elsewhere, as there is nothing to lay.
+    ///
+    /// Over the floor, the rock it may not take is trimmed off as well, and
+    /// what is left must lie over some floor and is only what is joined to
+    /// it: a tongue of it lost in solid rock is nothing anyone would see.
+    /// Bent rather than refused, since a blob the size of a few rooms nearly
+    /// always lies over a doorway somewhere; one that leaves that doorway
+    /// cut off is refused by the test of the floor.
     fn fit(&self, blob: &[Point], at: Point) -> Option<BitGrid> {
         let (w, h) = (self.open.width(), self.open.height());
         let mut laid = BitGrid::new(w, h);
         for p in blob.iter().map(|c| *c + at).filter(|p| !self.kept.contains(*p)) {
             laid.insert(p);
         }
+        if self.over == LiquidsOver::Anything {
+            return (!laid.is_clear() && self.keeps_whole(&laid)).then_some(laid);
+        }
         let under = |q: Point| laid.contains(q) || self.wet.contains(q);
-        let stays = |p: Point| {
-            self.over == LiquidsOver::Anything || self.passable.contains(p) || geometry::square(p, 1).all(|q| !self.passable.contains(q) || under(q))
-        };
-        // What stays and is joined to floor under it: a tongue of it lost
-        // in solid rock is nothing anyone would see.
+        let stays = |p: Point| self.passable.contains(p) || geometry::square(p, 1).all(|q| !self.passable.contains(q) || under(q));
         let mut body = BitGrid::new(w, h);
         let mut queue: VecDeque<Point> = laid.iter().filter(|p| self.passable.contains(*p)).collect();
         if queue.is_empty() {
@@ -766,6 +782,55 @@ mod tests {
         assert!(!ground.keeps_whole(&both), "the room is gone and the corridor in two");
         assert!(!ground.keeps_whole(&grid_of(&ctx, room.iter().copied())), "the room alone is a region drowned whole");
         assert!(ground.keeps_whole(&grid_of(&ctx, [Point::new(1, 2)])), "the corridor's end leaves both regions joined");
+    }
+
+    #[test]
+    fn a_blob_over_anything_is_laid_whole_in_rock_or_cut_off_from_the_floor_by_what_is_kept() {
+        let r = rigged();
+        // A room down the west side, and a stamp whose ring is a band of
+        // kept cells, columns 8 to 10, down the middle.
+        let mut ctx = BaseContext::blank(20, 12, r.tiles.clone(), r.wall);
+        for x in 1..6 {
+            for y in 1..9 {
+                ctx.terrain_mut().set(Point::new(x, y), r.floor);
+            }
+        }
+        ctx.emit(crate::prefab::Stamped { bounds: GridRect::new(9, 1, 1, 10), marks: Vec::new(), prefab: None });
+        let anything = Ground::read(&ctx, LiquidsOver::Anything);
+        let floor = Ground::read(&ctx, LiquidsOver::Floor);
+
+        // Four by four in rock alone: laid over anything, not over the floor.
+        let square: Vec<Point> = (0..4).flat_map(|x| (0..4).map(move |y| Point::new(x, y))).collect();
+        let rock = anything.fit(&square, Point::new(12, 4)).expect("a blob in rock alone is laid over anything");
+        assert_eq!(rock.iter().count(), 16, "the whole blob");
+        assert!(floor.fit(&square, Point::new(12, 4)).is_none(), "over the floor a blob must lie over some floor");
+
+        // Eleven by four from the room's east edge across the band: the
+        // part past the band touches no floor and is laid with the rest.
+        let wide: Vec<Point> = (0..11).flat_map(|x| (0..4).map(move |y| Point::new(x, y))).collect();
+        let body = anything.fit(&wide, Point::new(4, 3)).expect("the room stays joined round it");
+        let blob = grid_of(&ctx, wide.iter().map(|c| *c + Point::new(4, 3)));
+        let expect: Vec<Point> = blob.iter().filter(|p| !(8..11).contains(&p.x)).collect();
+        assert_eq!(body.iter().collect::<Vec<_>>(), expect, "the blob but the kept band, nothing trimmed");
+        assert!(body.contains(Point::new(14, 6)), "past the band");
+        let trimmed = floor.fit(&wide, Point::new(4, 3));
+        assert!(trimmed.is_none_or(|b| !b.contains(Point::new(14, 6))), "over the floor what lies away from it is trimmed");
+    }
+
+    #[test]
+    fn a_blob_over_anything_wholly_in_rock_is_laid_and_spends_its_canvas() {
+        let r = rigged();
+        let before = corridor_and_room(&r).terrain().clone();
+        let in_rock = |ctx: &BaseContext| ctx.outputs().iter::<Lake>().any(|l| l.cells.iter().all(|c| before.get(*c) == Some(r.wall)));
+        par_seeds(seeds(0..64), |seed| {
+            let ctx = poured(&r, LiquidsOver::Floor, seed);
+            assert!(!in_rock(&ctx), "seed {seed}: a body over the floor lay in rock alone");
+        });
+        // One canvas, so a lake wholly in rock is the one its canvas laid,
+        // where before it was tried again until it lay over floor. Over a
+        // span, since the corridor and the room are not all of the map.
+        let laid = first_seeds(0..64, 64).any(|seed| in_rock(&poured(&r, LiquidsOver::Anything, seed)));
+        assert!(laid, "no blob over anything lay in rock alone in 64 seeds");
     }
 
     #[test]
