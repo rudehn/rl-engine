@@ -75,6 +75,14 @@ impl PlaceMap {
         self.landings.iter().find(|(s, _)| *s == stair).map_or(stair, |(_, at)| *at)
     }
 
+    /// Whether `p` is one of its stairs: its entry, its exit, or a stair
+    /// set into one of its walls. Nobody is put on one who did not ask for
+    /// it: a stair in a wall is open floor in its niche, yet stepping into
+    /// it takes it, so a body put there stands where nobody walks.
+    pub fn is_stair(&self, p: Point) -> bool {
+        p == self.entry || Some(p) == self.exit || self.landings.iter().any(|(stair, _)| *stair == p)
+    }
+
     /// The whole place, in its own coordinates, loaded or not.
     pub fn bounds(&self) -> GridRect {
         self.ground.bounds()
