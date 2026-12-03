@@ -47,8 +47,9 @@ use crate::content::ContentError;
 /// it becomes by `chance` in 10,000 each whole turn, both only on and into a
 /// tile with `surface: true`; `light`, a
 /// [`Glow`](atglyph_grid::Glow); and its look, `glyph` and `fg`, `(r, g,
-/// b)` in `0..=1`, with `bg`, `vary: (brightness, hue)` and `shimmer` when
-/// wanted. `glyph` is one character, `'.'`, or a list of at least one,
+/// b)` in `0..=1`, with `bg`, `vary: (brightness, hue)`, `shimmer`, a
+/// brightness drifting over time, and `dance`, a colour drifting over time
+/// channel by channel, each `0..=1`, when wanted. `glyph` is one character, `'.'`, or a list of at least one,
 /// `['"', '"', ',']`, each cell drawing the one its position picks and a
 /// glyph listed twice picked twice as often
 /// ([`TileGlyphs`](atglyph_grid::TileGlyphs)); and `warning`, a second

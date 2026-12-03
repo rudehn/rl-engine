@@ -192,13 +192,18 @@ pub struct TileLook {
     /// that should not sit still.
     #[serde(default, skip_serializing_if = "is_still")]
     pub shimmer: f32,
+    /// Colour drifting over time, `0..=1`, each channel on its own, so the
+    /// hue wanders as well as the brightness: lava and deep water as Brogue
+    /// draws them, where `shimmer` only brightens and darkens.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub dance: f32,
 }
 
 impl TileLook {
     /// `glyph` in `fg` on black, the same in every cell: one character, or
     /// an array of them a cell picks among, as [`TileGlyphs`] says.
     pub fn new(glyph: impl Into<TileGlyphs>, fg: (f32, f32, f32)) -> Self {
-        Self { glyph: glyph.into(), fg, bg: None, vary: None, shimmer: 0.0 }
+        Self { glyph: glyph.into(), fg, bg: None, vary: None, shimmer: 0.0, dance: 0.0 }
     }
 
     /// Builder: the cell's fill.
@@ -216,6 +221,12 @@ impl TileLook {
     /// Builder: brightness drifting over time.
     pub const fn shimmer(mut self, shimmer: f32) -> Self {
         self.shimmer = shimmer;
+        self
+    }
+
+    /// Builder: colour drifting over time, each channel on its own.
+    pub const fn dance(mut self, dance: f32) -> Self {
+        self.dance = dance;
         self
     }
 }
@@ -355,8 +366,8 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
 /// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it and, on a cell's own tile, showing through what lies on it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
 /// `trample`, a tile's name, `shuts`, false, and only beside `closes_to`, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
-/// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
-/// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
+/// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`,
+/// `shimmer` and `dance` only beside them. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`. `warning`,
 /// only beside a look, is a look of its own written with the same fields,
 /// `(glyph: 'o', fg: (1.0, 1.0, 1.0), bg: (0.3, 0.3, 0.3))`, none when left out.
@@ -409,6 +420,8 @@ struct TileLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shimmer: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    dance: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     warning: Option<TileLook>,
 }
 
@@ -417,8 +430,10 @@ impl TryFrom<TileLine> for TileProps {
 
     fn try_from(line: TileLine) -> Result<Self, String> {
         let look = match (line.glyph, line.fg) {
-            (Some(glyph), Some(fg)) => Some(TileLook { glyph, fg, bg: line.bg, vary: line.vary, shimmer: line.shimmer.unwrap_or(0.0) }),
-            (None, None) if line.bg.is_none() && line.vary.is_none() && line.shimmer.is_none() => None,
+            (Some(glyph), Some(fg)) => {
+                Some(TileLook { glyph, fg, bg: line.bg, vary: line.vary, shimmer: line.shimmer.unwrap_or(0.0), dance: line.dance.unwrap_or(0.0) })
+            }
+            (None, None) if line.bg.is_none() && line.vary.is_none() && line.shimmer.is_none() && line.dance.is_none() => None,
             _ => return Err(format!("{}: a look needs a glyph and an fg, both", line.tile)),
         };
         if look.is_none() && line.warning.is_some() {
@@ -451,9 +466,9 @@ impl TryFrom<TileLine> for TileProps {
 
 impl From<TileProps> for TileLine {
     fn from(t: TileProps) -> Self {
-        let (glyph, fg, bg, vary, shimmer) = match t.look {
-            Some(l) => (Some(l.glyph), Some(l.fg), l.bg, l.vary, Some(l.shimmer).filter(|s| *s != 0.0)),
-            None => (None, None, None, None, None),
+        let (glyph, fg, bg, vary, shimmer, dance) = match t.look {
+            Some(l) => (Some(l.glyph), Some(l.fg), l.bg, l.vary, Some(l.shimmer).filter(|s| *s != 0.0), Some(l.dance).filter(|d| *d != 0.0)),
+            None => (None, None, None, None, None, None),
         };
         Self {
             tile: t.name,
@@ -479,14 +494,15 @@ impl From<TileProps> for TileLine {
             bg,
             vary,
             shimmer,
+            dance,
             warning: t.warning,
         }
     }
 }
 
-/// Whether a look sits still, for serde.
-fn is_still(shimmer: &f32) -> bool {
-    *shimmer == 0.0
+/// Whether a look's shimmer or dance sits still, for serde.
+fn is_still(drift: &f32) -> bool {
+    *drift == 0.0
 }
 
 /// What a tile left without a cost costs, for serde.
@@ -1120,6 +1136,19 @@ mod tests {
         assert_eq!(ron::from_str::<TileProps>(&ron::to_string(&vent).unwrap()).unwrap(), vent);
         let plain = ron::to_string(&TileProps::floor("plain").look(TileLook::new('.', (0.5, 0.5, 0.5)))).unwrap();
         assert!(!plain.contains("warning"), "a tile with no warning says none: {plain}");
+    }
+
+    /// A dance is written beside a look's other fields and read back the
+    /// same, and a look that does not dance says nothing of one.
+    #[test]
+    fn a_tiles_line_writes_its_dance_and_reads_back_the_same() {
+        let lava = TileProps::floor("lava").look(TileLook::new('~', (1.0, 0.5, 0.1)).shimmer(0.2).dance(0.4));
+        assert_eq!(lava.look.as_ref().map(|l| l.dance), Some(0.4));
+        assert_eq!(ron::from_str::<TileProps>(&ron::to_string(&lava).unwrap()).unwrap(), lava);
+        let plain = ron::to_string(&TileProps::floor("plain").look(TileLook::new('.', (0.5, 0.5, 0.5)))).unwrap();
+        assert!(!plain.contains("dance"), "a still look says nothing of a dance: {plain}");
+        let err = ron::from_str::<TileProps>(r#"(name: "bare", dance: Some(0.4))"#).unwrap_err();
+        assert!(err.to_string().contains("bare: a look needs a glyph and an fg, both"), "{err}");
     }
 
     /// A warning is a change of look, so a tile drawn in none has nothing

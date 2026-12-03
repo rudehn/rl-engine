@@ -278,7 +278,7 @@ impl TileAppearance {
     pub(crate) fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);
-            let still = Vary { shimmer: 0.0, ..look.vary };
+            let still = Vary { shimmer: 0.0, dance: 0.0, ..look.vary };
             let fade = |c| memory.recall(self.shading.vary(c, still, p, 0.0));
             Cell { fg: fade(cell.fg), bg: fade(cell.bg), ..cell }
         })
