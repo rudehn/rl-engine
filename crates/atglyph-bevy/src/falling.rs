@@ -4,8 +4,8 @@
 //! Whoever is on one when the moves of a pass are done, by a step off the
 //! edge, a shove, or a bridge burnt from under them, is sent to the floor
 //! below on the game's [`Ladder`](crate::places::Ladder), to the open cell
-//! nearest the one they fell from, and [`Fell`] says so once they are there,
-//! for the game to hurt them by its own rule.
+//! nearest the one they fell from that is no stair, and [`Fell`] says so
+//! once they are there, for the game to hurt them by its own rule.
 //!
 //! A walk key never takes the player over an edge by accident. A
 //! [`Bump`](crate::bump::Bump) at a chasm is refused with the turn kept and
@@ -227,7 +227,8 @@ pub(crate) fn settle_items(
     mut warps: MessageWriter<WarpRequest>,
 ) {
     let here = map.current();
-    let Some(bounds) = map.place(here).map(|place| place.bounds()) else { return };
+    let Some(place) = map.place(here) else { return };
+    let bounds = place.bounds();
     let below = rules.and_then(|r| r.0.ladder()).and_then(|ladder| ladder.below(here));
     for (thing, mut pos, on, unburnable) in &mut things {
         if on.map_or(MapId::ZERO, |m| m.0) != here {
@@ -246,7 +247,7 @@ pub(crate) fn settle_items(
             }
             _ => {}
         }
-        if let Some(dry) = atglyph_grid::landing::nearest(pos.0, bounds, |p| map.is_walkable(p)) {
+        if let Some(dry) = atglyph_grid::landing::nearest(pos.0, bounds, |p| map.is_walkable(p) && !place.is_stair(p)) {
             pos.0 = dry;
         }
     }
@@ -289,12 +290,22 @@ mod tests {
     /// Open on both floors.
     const OPEN: Point = Point::new(10, 10);
 
-    /// Two floors of an open room, the lower with a block of rock and a lake.
-    struct TwoFloors(TileRegistry);
+    /// The lower floor's way in, when [`TwoFloors::niche`] is set: a stair
+    /// set into the west face of its rock, the open cell in front of it its
+    /// landing.
+    const NICHE: Point = Point::new(13, 5);
+    const IN_FRONT: Point = Point::new(12, 5);
+
+    /// Two floors of an open room, the lower with a block of rock and a
+    /// lake and, with `niche`, its way in set into the rock at [`NICHE`].
+    struct TwoFloors {
+        tiles: TileRegistry,
+        niche: bool,
+    }
 
     impl PlaceRules for TwoFloors {
         fn build(&self, map: MapId, _: PlaceSeed) -> Result<PlaceBuild, BuildError> {
-            let (wall, floor, deep) = (self.0.expect("wall"), self.0.expect("floor"), self.0.expect("deep"));
+            let (wall, floor, deep) = (self.tiles.expect("wall"), self.tiles.expect("floor"), self.tiles.expect("deep"));
             let mut terrain = Terrain::filled(20, 20, floor);
             for i in 0..20 {
                 for p in [Point::new(i, 0), Point::new(i, 19), Point::new(0, i), Point::new(19, i)] {
@@ -309,12 +320,16 @@ mod tests {
                     terrain.set(p, deep);
                 });
             }
+            let niche = self.niche && map == LOWER;
+            if niche {
+                terrain.set(NICHE, floor);
+            }
             Ok(PlaceBuild {
                 surface: Default::default(),
                 terrain,
-                entry: Point::new(1, 1),
+                entry: if niche { NICHE } else { Point::new(1, 1) },
                 exit: Some(Point::new(18, 18)),
-                landings: Vec::new(),
+                landings: if niche { vec![(NICHE, IN_FRONT)] } else { Vec::new() },
                 spots: Vec::new(),
                 locks: Vec::new(),
                 secrets: Vec::new(),
@@ -324,7 +339,7 @@ mod tests {
         }
 
         fn tiles(&self) -> TileTables {
-            self.0.tables()
+            self.tiles.tables()
         }
 
         fn ladder(&self) -> Option<Ladder> {
@@ -363,6 +378,11 @@ mod tests {
 
     /// The player on the top floor, its own [`Passes`] if any.
     fn rig(passes: Option<Passes>) -> Rig {
+        rig_with(passes, false)
+    }
+
+    /// [`rig`], the lower floor's way in set into its rock with `niche`.
+    fn rig_with(passes: Option<Passes>, niche: bool) -> Rig {
         let mut app = headless_app();
         app.add_plugins(crate::fov::FovPlugin);
         let mut tiles = TileRegistry::standard();
@@ -371,7 +391,7 @@ mod tests {
         let deep = tiles.register(TileProps::named("deep").footing(Footing::Deep).douses()).unwrap();
         tiles.register(TileProps::floor("rope").burns(100, 1, "chasm")).unwrap();
         let start = crate::testing::ground_with(&mut app, tiles.clone());
-        app.insert_resource(PlaceRulesRes(Box::new(TwoFloors(tiles))))
+        app.insert_resource(PlaceRulesRes(Box::new(TwoFloors { tiles, niche })))
             .insert_resource(crate::seed::Seed(crate::testing::TEST_SEED))
             .init_resource::<Heard>()
             .add_systems(PostUpdate, hear);
@@ -441,6 +461,41 @@ mod tests {
         assert_eq!(r.floor(), LOWER);
         assert!(r.app.world().resource::<WorldMap>().is_walkable(r.at()), "on floor: {:?}", r.at());
         assert_eq!(geometry::chebyshev(r.at(), over), 3, "the nearest there is: {:?}", r.at());
+    }
+
+    /// A fall whose nearest open cell below is a stair set into a wall, its
+    /// niche, comes down beside it: stepping into a stair takes it, so a
+    /// body on one stands where nobody may.
+    #[test]
+    fn a_fall_whose_nearest_open_cell_below_is_a_stair_in_a_wall_never_lands_on_it() {
+        let mut r = rig_with(None, true);
+        let over = Point::new(14, 5);
+        r.over_a_chasm(over);
+        r.pass();
+        assert_eq!(r.floor(), LOWER);
+        assert_ne!(r.at(), NICHE, "on the stair set into the rock");
+        assert!(r.app.world().resource::<WorldMap>().is_walkable(r.at()), "on floor: {:?}", r.at());
+        assert_eq!(geometry::chebyshev(r.at(), over), 2, "the nearest open cell that is no stair: {:?}", r.at());
+    }
+
+    /// An arrival whose cell is taken stands on the nearest free cell, and
+    /// never on a stair set into a wall beside it, though it is free.
+    #[test]
+    fn an_arrival_whose_cell_is_taken_never_stands_on_a_stair_in_a_wall_beside_it() {
+        let mut r = rig_with(None, true);
+        r.over_a_chasm(OPEN);
+        r.pass();
+        assert_eq!(r.floor(), LOWER);
+        // The cell in front of the stair and every other cell beside it
+        // taken, so the stair is the only free cell next to it.
+        for p in [IN_FRONT, Point::new(11, 4), Point::new(12, 4), Point::new(11, 5), Point::new(11, 6), Point::new(12, 6)] {
+            r.app.world_mut().spawn((Actor, Blocks, Position(p), OnMap(LOWER)));
+        }
+        r.app.update();
+        r.app.world_mut().write_message(WarpRequest::new(r.player, Destination::Place { map: LOWER, arrive: Arrive::At(IN_FRONT) }));
+        r.pass();
+        assert_ne!(r.at(), NICHE, "on the stair set into the rock");
+        assert_eq!(geometry::chebyshev(r.at(), IN_FRONT), 2, "beyond the ring taken round it: {:?}", r.at());
     }
 
     #[test]

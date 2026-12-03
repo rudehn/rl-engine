@@ -40,10 +40,15 @@ pub struct AreaFacts {
 /// What the survey found out about a place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Surveyed {
-    /// One per [`Area`], at the area's index.
+    /// One per [`Area`], at the area's index. An area with no cells, which
+    /// [`Liquids`](crate::Liquids) over
+    /// [`Anything`](crate::LiquidsOver::Anything) drowned whole, has no
+    /// openings counted, is no dead end, chokepoint or junction, and has a
+    /// seclusion of `u32::MAX`, as nothing stands in it to be reached.
     pub areas: Vec<AreaFacts>,
     /// The independent loops among areas and openings: openings less
-    /// areas plus one, a loop through an area's own wall among them.
+    /// areas plus one, a loop through an area's own wall among them, each
+    /// over the areas with cells and the openings between two of them.
     pub loops: u32,
     /// The share of the map that can be walked on as it stands, in a
     /// hundred: floor, read as `walkable`, so a shut door is not counted
@@ -83,7 +88,10 @@ impl Pass for Survey {
         let start = ctx.outputs().first::<StartPoint>().ok_or_else(|| err("no start point emitted before it"))?.0;
         let exit = ctx.outputs().first::<ExitPoint>().map(|e| e.0);
         let areas: Vec<&Area> = ctx.outputs().iter::<Area>().collect();
-        let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
+        // An area with no cells, drowned whole by a liquid, is no place to
+        // be and no way between others, so no opening into it is counted.
+        let held = |i: usize| areas.get(i).is_some_and(|a| !a.cells.is_empty());
+        let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().filter(|o| held(o.areas.0) && held(o.areas.1)).collect();
         if areas.is_empty() {
             return Err(err("no area emitted before it"));
         }
@@ -143,7 +151,7 @@ impl Pass for Survey {
         // counted by its tile as every other cell is.
         let walkable = ctx.tiles().tables().walkable;
         let open_cells = bounds.cells().filter(|p| found.get(*p).is_some_and(|t| walkable[t.index()])).count() as u32;
-        let loops = (openings.len() as u32 + 1).saturating_sub(areas.len() as u32);
+        let loops = (openings.len() as u32 + 1).saturating_sub((0..areas.len()).filter(|i| held(*i)).count() as u32);
         let surveyed = Surveyed { areas: facts, loops, open_pct: open_cells * 100 / (w * h) as u32, route };
         ctx.emit(surveyed);
         Ok(())
@@ -205,11 +213,13 @@ fn articulations(count: usize, openings: &[&Opening]) -> Vec<bool> {
 pub struct Require {
     /// The open share, at least and at most, in a hundred.
     pub open_pct: (u32, u32),
-    /// The fewest areas drawn by each named shape.
+    /// The fewest areas drawn by each named shape, counting only areas
+    /// with cells, so one a liquid drowned whole is not counted.
     pub areas: Vec<(String, u32)>,
     /// The fewest loops.
     pub loops: u32,
-    /// The largest share of areas, in a hundred, that may be dead ends.
+    /// The largest share of areas, in a hundred, that may be dead ends,
+    /// out of the areas with cells.
     pub dead_end_pct: u32,
     /// The shortest walk from the start to the exit, in orthogonal steps.
     /// More than nought fails a place with no exit.
@@ -231,8 +241,9 @@ impl Pass for Require {
         if s.open_pct < self.open_pct.0 || s.open_pct > self.open_pct.1 {
             return fail(format!("{}% of the map is open, outside {}% to {}%", s.open_pct, self.open_pct.0, self.open_pct.1));
         }
+        let held: Vec<&Area> = ctx.outputs().iter::<Area>().filter(|a| !a.cells.is_empty()).collect();
         for (shape, fewest) in &self.areas {
-            let found = ctx.outputs().iter::<Area>().filter(|a| a.shape == *shape).count() as u32;
+            let found = held.iter().filter(|a| a.shape == *shape).count() as u32;
             if found < *fewest {
                 return fail(format!("{found} areas drawn by {shape:?}, fewer than {fewest}"));
             }
@@ -240,7 +251,7 @@ impl Pass for Require {
         if s.loops < self.loops {
             return fail(format!("{} loops, fewer than {}", s.loops, self.loops));
         }
-        let dead = s.areas.iter().filter(|a| a.dead_end).count() as u32 * 100 / s.areas.len().max(1) as u32;
+        let dead = s.areas.iter().filter(|a| a.dead_end).count() as u32 * 100 / held.len().max(1) as u32;
         if dead > self.dead_end_pct {
             return fail(format!("{dead}% of areas are a dead end, more than {}%", self.dead_end_pct));
         }

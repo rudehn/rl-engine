@@ -64,6 +64,10 @@ use crate::world::WorldMap;
 pub struct OnMap(pub MapId);
 
 /// Where in a place an arrival stands.
+///
+/// An arrival whose cell is taken stands on the nearest free cell round
+/// it, and never on a stair there (`PlaceMap::is_stair`), though the cell
+/// it asked for may be one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Arrive {
     /// At the place's entry, as built, or in front of it when it is a
@@ -74,9 +78,10 @@ pub enum Arrive {
     Exit,
     /// At this cell.
     At(Point),
-    /// On the open cell nearest this one, whatever lies there: where a body
-    /// falling from above comes down, on deep water if it swims and can
-    /// reach dry ground from it. Reported as a [`Fell`](crate::falling::Fell).
+    /// On the open cell nearest this one, whatever lies there, but never
+    /// a stair (`PlaceMap::is_stair`): where a body falling from above
+    /// comes down, on deep water if it swims and can reach dry ground from
+    /// it. Reported as a [`Fell`](crate::falling::Fell).
     Near(Point),
 }
 
@@ -464,8 +469,11 @@ fn warp(
     // traveller and the maps exactly as they were.
     let landing = if blocks {
         maps.occupancy.remove_on(from, pos.0, actor);
-        match atglyph_grid::landing::landing(want, |p| !maps.occupancy.is_occupied_on(target_map, p), |p| maps.map.is_walkable_on(target_map, p), LANDING_REACH)
-        {
+        // The cell wanted may be a stair, as an arrival by one that is no
+        // stair in a wall stands on it; one searched for round it never is.
+        let stair = |p: Point| p != want && maps.map.place(target_map).is_some_and(|place| place.is_stair(p));
+        let free = |p: Point| !maps.occupancy.is_occupied_on(target_map, p) && !stair(p);
+        match atglyph_grid::landing::landing(want, free, |p| maps.map.is_walkable_on(target_map, p), LANDING_REACH) {
             Some(landing) => landing,
             None => {
                 maps.occupancy.insert_on(from, pos.0, actor);
@@ -522,9 +530,10 @@ fn warp(
 /// cell of floor, or of deep water if it swims and can reach dry ground from
 /// there.
 fn comes_down_at(maps: &Maps, map: MapId, want: Point, swims: bool) -> Option<Point> {
-    let bounds = maps.map.place(map)?.bounds();
-    atglyph_grid::landing::nearest(want, bounds, |p| {
+    let place = maps.map.place(map)?;
+    atglyph_grid::landing::nearest(want, place.bounds(), |p| {
         !maps.occupancy.is_occupied_on(map, p)
+            && !place.is_stair(p)
             && (maps.map.is_walkable_on(map, p) || (swims && maps.map.footing_on(map, p) == Footing::Deep && swims_ashore(maps, map, p)))
     })
 }
