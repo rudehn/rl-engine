@@ -305,8 +305,11 @@ The rat king is placed by name, on the crack of daylight.
 //   vary:               optional; (brightness, hue), how far each cell strays
 //                       from the authored colour, 0..=1 each; none
 //   shimmer:            optional; brightness drifting over time, 0..=1
-//   dance:              optional; colour drifting over time, each channel on
-//                       its own so the hue wanders too, 0..=1
+//   dance:              optional; colour drifting over time, as Brogue's lava
+//                       and deep water do: (fg: (r:, g:, b:, all:), bg: (...)),
+//                       how far each channel of the glyph and of the fill may
+//                       be lifted, and all three together, 0..=1 each; a side
+//                       or a channel left out stays still
 [
     (tile: "earth", opaque: true, blocks_projectiles: true, glyph: '#', fg: (0.78, 0.66, 0.50), bg: (0.34, 0.27, 0.21), vary: (0.20, 0.05)),
     (tile: "dirt",  walkable: true, glyph: '.', fg: (0.66, 0.58, 0.45), bg: (0.18, 0.15, 0.12), vary: (0.28, 0.06)),

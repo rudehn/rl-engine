@@ -48,15 +48,18 @@ use crate::content::ContentError;
 /// tile with `surface: true`; `light`, a
 /// [`Glow`](atglyph_grid::Glow); and its look, `glyph` and `fg`, `(r, g,
 /// b)` in `0..=1`, with `bg`, `vary: (brightness, hue)`, `shimmer`, a
-/// brightness drifting over time, and `dance`, a colour drifting over time
-/// channel by channel, each `0..=1`, when wanted. `glyph` is one character, `'.'`, or a list of at least one,
+/// brightness drifting over time in `0..=1`, and `dance`, `(fg: (r:, g:,
+/// b:, all:), bg: (...))`, how far each channel of the glyph and of the
+/// fill may drift over time and how far all three together, in colour
+/// units in `0..=1` ([`TileDance`](atglyph_grid::TileDance)), a side or a
+/// channel left out being nought, when wanted. `glyph` is one character, `'.'`, or a list of at least one,
 /// `['"', '"', ',']`, each cell drawing the one its position picks and a
 /// glyph listed twice picked twice as often
 /// ([`TileGlyphs`](atglyph_grid::TileGlyphs)); and `warning`, a second
 /// look written with the look's own fields, `(glyph: 'o', fg: (1.0, 1.0,
 /// 1.0), bg: (0.3, 0.3, 0.3))`, drawn while a cycle the tile runs on warns.
 /// Refuses the file, naming every problem at once, when it does not
-/// parse, writes half a look or a warning beside no look, defines no tile, defines one twice, names
+/// parse, writes half a look or a warning beside no look, a shimmer or a dance range outside `0..=1`, defines no tile, defines one twice, names
 /// in `opens_to`, `closes_to`, `burn`, `trample` or `becomes` a tile it does not define, or breaks
 /// a rule of the two layers or writes `shuts` with no `closes_to`
 /// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).
