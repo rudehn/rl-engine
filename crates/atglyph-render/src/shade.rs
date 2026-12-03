@@ -12,7 +12,8 @@
 //! - flickering light and restless tiles drift over time, from a smooth
 //!   noise that neighbouring cells share, so fire ripples instead of
 //!   strobing; a shimmering tile drifts in brightness, a dancing one in
-//!   each colour channel on its own, so its hue wanders too;
+//!   each colour channel on its own and each cell apart from its
+//!   neighbours, so its hue wanders as Brogue's liquids do;
 //! - memory fades to a cold, desaturated blue, so what you saw and what
 //!   you see never look alike.
 //!
@@ -38,8 +39,9 @@ pub struct Vary {
     /// Brightness that drifts over time, 0 to 1, for water and anything
     /// else that should not sit still.
     pub shimmer: f32,
-    /// Colour that drifts over time, 0 to 1, each channel by its own wave:
-    /// at 0.3 each channel wanders between 70% and 130% of its colour.
+    /// Colour that drifts over time, 0 to 1, each channel by its own wave
+    /// and each cell on its own: at 0.3 each channel wanders between 70% and
+    /// 130% of its colour.
     ///
     /// Brogue's lava and deep water "dance": every channel of a cell is
     /// re-rolled now and then, so the cell changes hue, not only brightness.
@@ -113,16 +115,19 @@ pub struct Shading {
     pub flicker_speed: f32,
     /// How fast restless tiles drift, in noise cells per second.
     pub shimmer_speed: f32,
-    /// How fast dancing tiles drift, in noise cells per second.
+    /// How fast dancing tiles drift, in fresh values per second, each
+    /// cell on its own.
     ///
-    /// Brogue re-rolls 3% of its dancing cells every 36 ms or so, a step of
-    /// up to 60% of the range, so a cell takes a new colour about once in
-    /// 1.2 seconds and snaps to it. A smooth wave at that rate glides, and a
-    /// glide reads calmer than a snap, so this runs a little faster: 1.5, a
-    /// fresh value in each channel every two thirds of a second, twice the
-    /// shimmer's pace so a liquid reads livelier than a pulse, and still
-    /// eight frames of the map's redraw to each step, a third of a flame's
-    /// flicker, so it never strobes.
+    /// Brogue re-rolls 3% of its dancing cells every 36 ms or so, each
+    /// channel stepping by up to 60% of its range, a third of it on average,
+    /// so a cell moves about once in 1.2 seconds and snaps there. A fresh
+    /// value here is also a third of the range from the last on average, so
+    /// 1.0 moves a cell about as far a second as Brogue does, a little
+    /// further to make up for gliding where Brogue snaps; no faster, since
+    /// every cell of a lake glides on its own at once, which reads busier
+    /// than the patches a shared noise drifts in. It is still livelier than
+    /// a shimmer's 0.7, whose cells move with their neighbours, and each
+    /// step spans twelve redraws of the map, so it never strobes.
     pub dance_speed: f32,
     /// Salt for the per-cell jitter, so two games need not share a floor pattern.
     pub seed: u64,
@@ -130,7 +135,7 @@ pub struct Shading {
 
 impl Default for Shading {
     fn default() -> Self {
-        Self { dark_floor: 0.12, full: 170, max_gain: 1.5, warmth: 0.04, flicker_speed: 5.0, shimmer_speed: 0.7, dance_speed: 1.5, seed: 0x5eed_c010_0f5e }
+        Self { dark_floor: 0.12, full: 170, max_gain: 1.5, warmth: 0.04, flicker_speed: 5.0, shimmer_speed: 0.7, dance_speed: 1.0, seed: 0x5eed_c010_0f5e }
     }
 }
 
@@ -154,33 +159,43 @@ pub(crate) fn brighten(c: Color, by: f32) -> Color {
 /// Smooth value noise in `[0, 1]` over the plane and time: cells a tile
 /// or two apart move together, so a flame ripples rather than strobes.
 pub(crate) fn wave(seed: u64, p: Point, t: f32) -> f32 {
-    let [v] = lattice(seed, p, t, |h| [(h >> 40) as f32 / (1u64 << 24) as f32]);
-    v
-}
-
-/// Three [`wave`]s at once, one per colour channel, each read from its own
-/// 21 bits of the same corner hashes: as independent as three seeds, at the
-/// cost of one wave rather than three, so a dancing cell costs what a
-/// shimmering one does.
-pub(crate) fn waves(seed: u64, p: Point, t: f32) -> [f32; 3] {
-    const BITS: u32 = 21;
-    let part = |h: u64, i: u32| ((h >> (i * BITS)) & ((1 << BITS) - 1)) as f32 / (1u64 << BITS) as f32;
-    lattice(seed, p, t, |h| [part(h, 0), part(h, 1), part(h, 2)])
-}
-
-/// The noise under [`wave`] and [`waves`]: `read` turns each corner of the
-/// lattice round `p` and `t`, a hash, into `N` values in `[0, 1)`, and
-/// each is smoothly interpolated on its own.
-fn lattice<const N: usize>(seed: u64, p: Point, t: f32, read: impl Fn(u64) -> [f32; N]) -> [f32; N] {
     let (x, y) = (p.x as f32 * 0.45, p.y as f32 * 0.45);
     let (x0, y0, t0) = (x.floor(), y.floor(), t.floor());
     let (fx, fy, ft) = (x - x0, y - y0, t - t0);
     let s = |f: f32| f * f * (3.0 - 2.0 * f);
     let (sx, sy, st) = (s(fx), s(fy), s(ft));
-    let corner = |dx: i32, dy: i32, dt: i64| read(position_hash(seed ^ mix64((t0 as i64 + dt) as u64), x0 as i32 + dx, y0 as i32 + dy));
-    let lerp = |a: [f32; N], b: [f32; N], f: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f);
+    let corner = |dx: i32, dy: i32, dt: i64| -> f32 {
+        let h = position_hash(seed ^ mix64((t0 as i64 + dt) as u64), x0 as i32 + dx, y0 as i32 + dy);
+        (h >> 40) as f32 / (1u64 << 24) as f32
+    };
+    let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
     let plane = |dt: i64| lerp(lerp(corner(0, 0, dt), corner(1, 0, dt), sx), lerp(corner(0, 1, dt), corner(1, 1, dt), sx), sy);
     lerp(plane(0), plane(1), st)
+}
+
+/// Three smooth values in `[0, 1)`, one per colour channel, that glide in
+/// time at `p` and owe nothing to any other cell: Brogue's dancing colour,
+/// which re-rolls each cell on its own, softened from a snap into a glide.
+///
+/// Unlike [`wave`] there is no plane: each cell has its own line of knots
+/// in time, one hash a whole step of `t`, its three channels read from
+/// three 21-bit slices of that hash, which are as independent as three
+/// seeds, and the line is shifted by a phase of the cell's own, so
+/// neighbouring cells neither share values nor reach their knots together.
+/// Two hashes a call, where a shimmer's wave takes eight.
+pub(crate) fn drift(seed: u64, p: Point, t: f32) -> [f32; 3] {
+    const BITS: u32 = 21;
+    let cell = position_hash(seed, p.x, p.y);
+    let t = t + (cell >> 40) as f32 / (1u64 << 24) as f32;
+    let t0 = t.floor();
+    let f = t - t0;
+    let f = f * f * (3.0 - 2.0 * f);
+    let knot = |k: i64| {
+        let h = mix64(cell ^ mix64(k as u64));
+        [0, 1, 2].map(|i| ((h >> (i * BITS)) & ((1 << BITS) - 1)) as f32 / (1u64 << BITS) as f32)
+    };
+    let (a, b) = (knot(t0 as i64), knot(t0 as i64 + 1));
+    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * f)
 }
 
 impl Shading {
@@ -198,7 +213,7 @@ impl Shading {
         let hue = |shift| b * (1.0 + vary.hue * unit(h, shift));
         let (r, g, bl) = (hue(16), hue(32), hue(48));
         if vary.dance > 0.0 {
-            let [dr, dg, db] = waves(self.seed ^ 0xda, p, t * self.dance_speed).map(|w| 1.0 + vary.dance * (w * 2.0 - 1.0));
+            let [dr, dg, db] = drift(self.seed ^ 0xda, p, t * self.dance_speed).map(|w| 1.0 + vary.dance * (w * 2.0 - 1.0));
             return scale(c, r * dr, g * dg, bl * db);
         }
         scale(c, r, g, bl)
@@ -424,20 +439,48 @@ mod tests {
         assert!((a[0] - a[1]).abs() > 1e-3 && (a[1] - a[2]).abs() > 1e-3, "one cell's channels move on their own: {a:?}");
     }
 
-    /// [`wave`] as it was before it shared its lattice with [`waves`].
-    fn wave_as_it_was(seed: u64, p: Point, t: f32) -> f32 {
-        let (x, y) = (p.x as f32 * 0.45, p.y as f32 * 0.45);
-        let (x0, y0, t0) = (x.floor(), y.floor(), t.floor());
-        let (fx, fy, ft) = (x - x0, y - y0, t - t0);
-        let s = |f: f32| f * f * (3.0 - 2.0 * f);
-        let (sx, sy, st) = (s(fx), s(fy), s(ft));
-        let corner = |dx: i32, dy: i32, dt: i64| -> f32 {
-            let h = position_hash(seed ^ mix64((t0 as i64 + dt) as u64), x0 as i32 + dx, y0 as i32 + dy);
-            (h >> 40) as f32 / (1u64 << 24) as f32
+    /// Pearson's correlation of the pairs in `xy`.
+    fn correlation(xy: &[(f32, f32)]) -> f32 {
+        let n = xy.len() as f32;
+        let (mx, my) = (xy.iter().map(|p| p.0).sum::<f32>() / n, xy.iter().map(|p| p.1).sum::<f32>() / n);
+        let cov: f32 = xy.iter().map(|(x, y)| (x - mx) * (y - my)).sum();
+        let vx: f32 = xy.iter().map(|(x, _)| (x - mx).powi(2)).sum();
+        let vy: f32 = xy.iter().map(|(_, y)| (y - my).powi(2)).sum();
+        cov / (vx * vy).sqrt()
+    }
+
+    /// Over a field of cells and a span of moments, how far each channel of
+    /// a dancing cell has strayed is uncorrelated with how far its
+    /// neighbour's has, across, down and corner to corner, as Brogue
+    /// re-rolls each cell on its own. 12,000 pairs a neighbour and channel,
+    /// so a correlation of truly independent cells would land within about
+    /// 0.03 of nought; under 0.1 holds with room, where noise neighbouring
+    /// cells share correlates far past it.
+    #[test]
+    fn neighbouring_dancing_cells_do_not_move_together() {
+        let s = Shading::default();
+        let grey = Color::srgb(0.5, 0.5, 0.5);
+        let base = channels(grey);
+        let v = Vary::NONE.dancing(0.5);
+        let drift = |p: Point, t: f32| {
+            let c = channels(s.vary(grey, v, p, t));
+            [c[0] / base[0] - 1.0, c[1] / base[1] - 1.0, c[2] / base[2] - 1.0]
         };
-        let lerp = |a: f32, b: f32, f: f32| a + (b - a) * f;
-        let plane = |dt: i64| lerp(lerp(corner(0, 0, dt), corner(1, 0, dt), sx), lerp(corner(0, 1, dt), corner(1, 1, dt), sx), sy);
-        lerp(plane(0), plane(1), st)
+        for (dx, dy) in [(1, 0), (0, 1), (1, 1)] {
+            for ch in 0..3 {
+                let mut pairs = Vec::new();
+                for y in 0..30 {
+                    for x in 0..40 {
+                        for k in 0..10 {
+                            let t = k as f32 * 3.1 + 0.4;
+                            pairs.push((drift(Point::new(x, y), t)[ch], drift(Point::new(x + dx, y + dy), t)[ch]));
+                        }
+                    }
+                }
+                let r = correlation(&pairs);
+                assert!(r.abs() < 0.1, "channel {ch} of cells ({dx}, {dy}) apart moves together: correlation {r}");
+            }
+        }
     }
 
     /// `vary` as it was before a cell could dance, kept here to hold the
@@ -446,7 +489,7 @@ mod tests {
         let h = position_hash(s.seed, p.x, p.y);
         let mut b = 1.0 + vary.brightness * unit(h, 0);
         if vary.shimmer > 0.0 {
-            b *= 1.0 + vary.shimmer * (wave_as_it_was(s.seed ^ 0x51, p, t * s.shimmer_speed) * 2.0 - 1.0);
+            b *= 1.0 + vary.shimmer * (wave(s.seed ^ 0x51, p, t * s.shimmer_speed) * 2.0 - 1.0);
         }
         let hue = |shift| b * (1.0 + vary.hue * unit(h, shift));
         scale(c, hue(16), hue(32), hue(48))
@@ -477,21 +520,23 @@ mod tests {
         }
     }
 
-    /// Each of the three channel waves stays in range and glides from frame
-    /// to frame at the dance's own pace, so a liquid wanders and never
-    /// strobes.
+    /// In every cell of a patch, each of the three channels stays in range
+    /// and glides from one redraw of the map to the next at the dance's own
+    /// pace, so a cell on its own still wanders and never strobes.
     #[test]
-    fn each_channel_wave_stays_in_range_and_is_smooth() {
+    fn each_cell_s_dance_stays_in_range_and_is_smooth() {
         let s = Shading::default();
         let frame = 1.0 / 12.0;
-        let mut prev = waves(1, Point::new(5, 5), 0.0);
-        for i in 1..240 {
-            let v = waves(1, Point::new(5, 5), i as f32 * frame * s.dance_speed);
-            for (now, then) in v.iter().zip(prev) {
-                assert!((0.0..=1.0).contains(now));
-                assert!((now - then).abs() < 0.25, "no jumps between frames: {then} to {now}");
+        for p in (0..8).flat_map(|y| (0..8).map(move |x| Point::new(x, y))) {
+            let mut prev = drift(1, p, 0.0);
+            for i in 1..240 {
+                let v = drift(1, p, i as f32 * frame * s.dance_speed);
+                for (now, then) in v.iter().zip(prev) {
+                    assert!((0.0..=1.0).contains(now));
+                    assert!((now - then).abs() < 0.2, "{p:?} jumps between frames: {then} to {now}");
+                }
+                prev = v;
             }
-            prev = v;
         }
     }
 }
