@@ -351,6 +351,11 @@ What is left below is measured unless it says otherwise.
 Left over from the item triggers slice on 2026-09-23, found by its review and judged not worth a change yet.
 None of them is in the order above and none is scheduled: take one when its file is open for another reason, or when a game runs into it.
 
+- **Animation time is f32 seconds.**
+  `draw_map` reads `Time::elapsed_secs()` and the shimmer, the flicker and the dance all take it as an `f32` (`crates/atglyph-render/src/shade.rs`, `crates/atglyph-render/src/map_view.rs`).
+  An `f32` holds about seven significant digits, so after roughly a week of uptime a 12 Hz frame step falls below its resolution and the drifts stutter, and later freeze.
+  The fix is to read `elapsed_secs_f64`, scale it by each speed in `f64`, and hand the noise the whole step as an integer and the fraction as an `f32`, so it never sees a large float; no game runs long enough to see it yet.
+
 - **Refilling charges keep their clock in a `Local`.**
   `recharge_charges` in `crates/atglyph-bevy/src/consumable.rs` remembers the last clock reading it saw, so loading a save with a later clock in the same process after some play credits the whole gap and refills every wand at once.
   Nothing uses `recharge` yet; the reference reading belongs to the run, reset when one starts or is loaded.

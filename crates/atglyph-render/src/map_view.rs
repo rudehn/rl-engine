@@ -65,7 +65,7 @@ use bevy::prelude::*;
 
 use crate::fields::{ShownFields, Wavefronts, churn, track_fields};
 use crate::flare::{Flares, draw_flares};
-use crate::shade::{Memory, Shading, Vary, brighten};
+use crate::shade::{Memory, Shading, Side, Vary, brighten};
 use crate::terminal::{Cell, Terminal};
 
 /// How an entity is drawn.
@@ -274,13 +274,18 @@ impl TileAppearance {
     }
 
     /// `id` as remembered at `p`, faded by `memory`: the glyph and jitter
-    /// it was seen with.
+    /// it was seen with, held still. A shimmer is left out, and a dance is
+    /// frozen where it stood at the first moment, so a remembered lake keeps
+    /// its grain. Brogue does the same in kind: it stores a remembered cell
+    /// with a fresh lift rolled within the range and held, unlit
+    /// (`storeColorComponents`); the moment at nought is a lift within the
+    /// range too, and the same every time it is drawn.
     pub(crate) fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);
             let still = Vary { shimmer: 0.0, ..look.vary };
-            let fade = |c| memory.recall(self.shading.vary(c, still, p, 0.0));
-            Cell { fg: fade(cell.fg), bg: fade(cell.bg), ..cell }
+            let fade = |c, side| memory.recall(self.shading.vary(c, still, side, p, 0.0));
+            Cell { fg: fade(cell.fg, Side::Fore), bg: fade(cell.bg, Side::Back), ..cell }
         })
     }
 
@@ -288,7 +293,7 @@ impl TileAppearance {
     /// for `p` and its colours jittered there.
     fn jittered(&self, look: &Look, p: Point, t: f32) -> Cell {
         let cell = look.at(p);
-        Cell { fg: self.shading.vary(cell.fg, look.vary, p, t), bg: self.shading.vary(cell.bg, look.vary, p, t), ..cell }
+        Cell { fg: self.shading.vary(cell.fg, look.vary, Side::Fore, p, t), bg: self.shading.vary(cell.bg, look.vary, Side::Back, p, t), ..cell }
     }
 
     /// `drawn`, a look lying on the surface, over `under`, the ground's: on
@@ -730,7 +735,7 @@ pub(crate) fn follow_player(mut view: ResMut<MapView>, map: Res<WorldMap>, playe
 #[derive(Resource, Debug, Clone, Copy, Default)]
 pub struct LightOverlay(pub bool);
 
-/// How often per second flickering and shimmering cells are redrawn: fast
+/// How often per second flickering, shimmering and dancing cells are redrawn: fast
 /// enough to read as motion, slow enough that a still frame costs nothing.
 const ANIMATION_RATE: f32 = 12.0;
 

@@ -50,7 +50,7 @@ pub(crate) fn drawn(look: &TileLook) -> Look {
     if let Some(bg) = look.bg {
         cell = cell.on(color(bg));
     }
-    let vary = look.vary.map_or(Vary::NONE, |(brightness, hue)| Vary::new(brightness, hue)).shimmering(look.shimmer);
+    let vary = look.vary.map_or(Vary::NONE, |(brightness, hue)| Vary::new(brightness, hue)).shimmering(look.shimmer).dancing(look.dance);
     Look { cell, glyphs: look.glyph.clone(), vary, clear: look.bg.is_none() }
 }
 
@@ -81,7 +81,7 @@ impl TileAppearance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atglyph_grid::TileProps;
+    use atglyph_grid::{DanceRange, TileDance, TileProps};
 
     /// A tile's colours and spread come through to the table, and what its
     /// look leaves out takes the renderer's plain defaults.
@@ -99,6 +99,61 @@ mod tests {
         let p = atglyph_core::Point::new(3, 4);
         assert_eq!(look.seen(tiles.expect("moss"), p, 0.0), look.seen(tiles.expect("moss"), p, 1.0), "moss sits still");
         assert_ne!(look.seen(tiles.expect("rock"), p, 0.0), look.seen(tiles.expect("rock"), p, 1.0), "rock shimmers");
+    }
+
+    /// A `dance` written in a tiles file, a range a side, reaches the look
+    /// the renderer draws, beside the shimmer and spread written with it,
+    /// and a side it leaves out does not dance.
+    #[test]
+    fn a_tiles_file_sets_a_dance() {
+        let tiles = atglyph_rules::tiles::load(
+            r#"[(tile: "lava", walkable: true, glyph: '~', fg: (1.0, 0.5, 0.1), vary: (0.1, 0.05), shimmer: 0.2, dance: (bg: (r: 0.15, g: 0.1, all: 0.05)))]"#,
+        )
+        .unwrap();
+        let look = tiles.get(tiles.expect("lava")).look.clone().unwrap();
+        let dance = TileDance::new(DanceRange::STILL, DanceRange::new(0.15, 0.1, 0.0, 0.05));
+        assert_eq!(look.dance, dance);
+        assert_eq!(drawn(&look).vary, Vary::new(0.1, 0.05).shimmering(0.2).dancing(dance));
+    }
+
+    /// A look's glyph dances by its `fg` range and its fill by its `bg`
+    /// range, each only in the channels its range names.
+    #[test]
+    fn a_look_s_glyph_and_fill_each_dance_by_their_own_range() {
+        let mut tiles = TileRegistry::new();
+        let dance = TileDance::new(DanceRange::new(0.3, 0.0, 0.0, 0.0), DanceRange::STILL);
+        let lava = tiles.register(TileProps::floor("lava").look(TileLook::new('~', (0.5, 0.5, 0.1)).on((0.6, 0.2, 0.05)).dance(dance))).unwrap();
+        let table = TileAppearance::from_tiles(&tiles).unwrap();
+        let p = atglyph_core::Point::new(4, 9);
+        let first = table.seen(lava, p, 0.0);
+        let srgb = |c: Color| c.to_srgba();
+        let mut reds = Vec::new();
+        for i in 1..40 {
+            let now = table.seen(lava, p, i as f32 * 0.3);
+            assert_eq!(now.bg, first.bg, "the fill has no range, so sits still");
+            assert!((srgb(now.fg).green - srgb(first.fg).green).abs() < 1e-5, "the glyph's green has no range");
+            reds.push(srgb(now.fg).red);
+        }
+        assert!(reds.iter().any(|r| (r - srgb(first.fg).red).abs() > 0.05), "the glyph's red dances");
+    }
+
+    /// A dancing tile seen moves with time, and remembered is drawn still,
+    /// as it was seen at the first moment: a lift within the range, frozen,
+    /// as Brogue freezes a fresh one it rolls for memory, so it keeps the
+    /// grain the dance gives it rather than none.
+    #[test]
+    fn a_remembered_cell_does_not_dance() {
+        let mut tiles = TileRegistry::new();
+        let range = DanceRange::new(0.15, 0.1, 0.0, 0.05);
+        let look = TileLook::new('~', (1.0, 0.5, 0.1)).on((0.7, 0.2, 0.05)).vary(0.1, 0.05).dance(TileDance::new(range, range));
+        let lava = tiles.register(TileProps::floor("lava").look(look)).unwrap();
+        let table = TileAppearance::from_tiles(&tiles).unwrap();
+        for x in 0..12 {
+            let p = atglyph_core::Point::new(x * 5, x);
+            assert_ne!(table.seen(lava, p, 0.0), table.seen(lava, p, 2.0), "lava at {p:?} dances in sight");
+            let (seen, kept) = (table.seen(lava, p, 0.0), table.remembered_with(table.memory, lava, p));
+            assert_eq!((kept.fg, kept.bg), (table.memory.recall(seen.fg), table.memory.recall(seen.bg)), "lava at {p:?} is remembered as first seen");
+        }
     }
 
     /// A tile of several glyphs draws in each cell the one its world

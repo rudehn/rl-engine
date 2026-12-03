@@ -192,13 +192,86 @@ pub struct TileLook {
     /// that should not sit still.
     #[serde(default, skip_serializing_if = "is_still")]
     pub shimmer: f32,
+    /// Colour drifting over time, as Brogue's lava and deep water drift:
+    /// a range a channel for the glyph and for the fill; none by default.
+    #[serde(default, skip_serializing_if = "TileDance::is_still")]
+    pub dance: TileDance,
+}
+
+/// How a look's colours drift over time, the way Brogue's "dancing"
+/// colours do: the glyph's and the fill's each by a range of their own,
+/// drawn from values of their own, so the two drift apart.
+///
+/// Written in a file as `dance: (fg: (r: 0.0, g: 0.04, b: 0.15, all: 0.1),
+/// bg: (...))`, either side and any channel left out being nought.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct TileDance {
+    /// How the glyph's colour drifts.
+    #[serde(default, skip_serializing_if = "DanceRange::is_still")]
+    pub fg: DanceRange,
+    /// How the fill drifts.
+    #[serde(default, skip_serializing_if = "DanceRange::is_still")]
+    pub bg: DanceRange,
+}
+
+impl TileDance {
+    /// No drift on either side.
+    pub const STILL: Self = Self { fg: DanceRange::STILL, bg: DanceRange::STILL };
+
+    /// The glyph drifting by `fg` and the fill by `bg`.
+    pub const fn new(fg: DanceRange, bg: DanceRange) -> Self {
+        Self { fg, bg }
+    }
+
+    /// Whether neither side drifts.
+    pub fn is_still(&self) -> bool {
+        self.fg.is_still() && self.bg.is_still()
+    }
+}
+
+/// How far one colour may drift, in colour units, `0..=1` each: Brogue's
+/// random components, its 0 to 100 read as 0 to 1. A cell's colour is its
+/// own plus a drift in `[0, r)` on red, `[0, g)` on green and `[0, b)` on
+/// blue, each on its own, plus one drift in `[0, all)` added to all three,
+/// a brightening the channels share; added, not multiplied, as Brogue adds
+/// them, so a channel with nothing in it can still be lifted.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct DanceRange {
+    /// The red channel's own range.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub r: f32,
+    /// The green channel's own range.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub g: f32,
+    /// The blue channel's own range.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub b: f32,
+    /// The range of the one drift added to all three channels.
+    #[serde(default, skip_serializing_if = "is_still")]
+    pub all: f32,
+}
+
+impl DanceRange {
+    /// No drift.
+    pub const STILL: Self = Self { r: 0.0, g: 0.0, b: 0.0, all: 0.0 };
+
+    /// A drift of up to `r`, `g` and `b` on each channel and `all` on the
+    /// three together.
+    pub const fn new(r: f32, g: f32, b: f32, all: f32) -> Self {
+        Self { r, g, b, all }
+    }
+
+    /// Whether this drifts not at all.
+    pub fn is_still(&self) -> bool {
+        *self == Self::STILL
+    }
 }
 
 impl TileLook {
     /// `glyph` in `fg` on black, the same in every cell: one character, or
     /// an array of them a cell picks among, as [`TileGlyphs`] says.
     pub fn new(glyph: impl Into<TileGlyphs>, fg: (f32, f32, f32)) -> Self {
-        Self { glyph: glyph.into(), fg, bg: None, vary: None, shimmer: 0.0 }
+        Self { glyph: glyph.into(), fg, bg: None, vary: None, shimmer: 0.0, dance: TileDance::STILL }
     }
 
     /// Builder: the cell's fill.
@@ -216,6 +289,13 @@ impl TileLook {
     /// Builder: brightness drifting over time.
     pub const fn shimmer(mut self, shimmer: f32) -> Self {
         self.shimmer = shimmer;
+        self
+    }
+
+    /// Builder: colour drifting over time, the glyph's and the fill's each
+    /// by its own range.
+    pub const fn dance(mut self, dance: TileDance) -> Self {
+        self.dance = dance;
         self
     }
 }
@@ -355,8 +435,9 @@ impl<'de> Deserialize<'de> for TileGlyphs {
 /// `blocks_projectiles`, `cover`, `surface` and `douses`, false when left out; `passable`, as `walkable`;
 /// `footing`, `Ground`; `rank`, `100`, lower holding the surface against what is laid over it and, on a cell's own tile, showing through what lies on it; `move_cost`, normal; `opens_to`, `closes_to`, `burn`,
 /// `trample`, a tile's name, `shuts`, false, and only beside `closes_to`, `becomes`, `(chance:, to:)` with `chance` out of 10,000 a whole turn, and `light`, none;
-/// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`
-/// and `shimmer` only beside them. `glyph` is one character, `'.'`, or a
+/// and the look, `glyph` and `fg` together or neither, with `bg`, `vary`,
+/// `shimmer` and `dance`, `(fg: (r:, g:, b:, all:), bg: (...))`, only beside
+/// them, a shimmer and every range of a dance in `0..=1`. `glyph` is one character, `'.'`, or a
 /// list of at least one a cell picks among, `['"', '"', ',']`. `warning`,
 /// only beside a look, is a look of its own written with the same fields,
 /// `(glyph: 'o', fg: (1.0, 1.0, 1.0), bg: (0.3, 0.3, 0.3))`, none when left out.
@@ -409,6 +490,8 @@ struct TileLine {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     shimmer: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    dance: Option<TileDance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     warning: Option<TileLook>,
 }
 
@@ -417,12 +500,20 @@ impl TryFrom<TileLine> for TileProps {
 
     fn try_from(line: TileLine) -> Result<Self, String> {
         let look = match (line.glyph, line.fg) {
-            (Some(glyph), Some(fg)) => Some(TileLook { glyph, fg, bg: line.bg, vary: line.vary, shimmer: line.shimmer.unwrap_or(0.0) }),
-            (None, None) if line.bg.is_none() && line.vary.is_none() && line.shimmer.is_none() => None,
+            (Some(glyph), Some(fg)) => {
+                Some(TileLook { glyph, fg, bg: line.bg, vary: line.vary, shimmer: line.shimmer.unwrap_or(0.0), dance: line.dance.unwrap_or_default() })
+            }
+            (None, None) if line.bg.is_none() && line.vary.is_none() && line.shimmer.is_none() && line.dance.is_none() => None,
             _ => return Err(format!("{}: a look needs a glyph and an fg, both", line.tile)),
         };
         if look.is_none() && line.warning.is_some() {
             return Err(format!("{}: a warning look needs a look of its own", line.tile));
+        }
+        if let Some(out) = look.as_ref().and_then(out_of_range) {
+            return Err(format!("{}: {out}", line.tile));
+        }
+        if let Some(out) = line.warning.as_ref().and_then(out_of_range) {
+            return Err(format!("{}: its warning's {out}", line.tile));
         }
         Ok(Self {
             name: line.tile,
@@ -451,9 +542,9 @@ impl TryFrom<TileLine> for TileProps {
 
 impl From<TileProps> for TileLine {
     fn from(t: TileProps) -> Self {
-        let (glyph, fg, bg, vary, shimmer) = match t.look {
-            Some(l) => (Some(l.glyph), Some(l.fg), l.bg, l.vary, Some(l.shimmer).filter(|s| *s != 0.0)),
-            None => (None, None, None, None, None),
+        let (glyph, fg, bg, vary, shimmer, dance) = match t.look {
+            Some(l) => (Some(l.glyph), Some(l.fg), l.bg, l.vary, Some(l.shimmer).filter(|s| *s != 0.0), Some(l.dance).filter(|d| !d.is_still())),
+            None => (None, None, None, None, None, None),
         };
         Self {
             tile: t.name,
@@ -479,14 +570,34 @@ impl From<TileProps> for TileLine {
             bg,
             vary,
             shimmer,
+            dance,
             warning: t.warning,
         }
     }
 }
 
-/// Whether a look sits still, for serde.
-fn is_still(shimmer: &f32) -> bool {
-    *shimmer == 0.0
+/// What of `look` lies outside `0..=1` where only that means anything: its
+/// shimmer, or a range of its dance; `None` when nothing does. A shimmer
+/// past 1 would turn a cell's colour negative, and a dance range is a share
+/// of the full colour, so neither is a value a file means to write.
+fn out_of_range(look: &TileLook) -> Option<String> {
+    let outside = |v: f32| !(0.0..=1.0).contains(&v);
+    if outside(look.shimmer) {
+        return Some(format!("shimmer {} is outside 0..=1", look.shimmer));
+    }
+    for (side, d) in [("fg", look.dance.fg), ("bg", look.dance.bg)] {
+        for (channel, v) in [("r", d.r), ("g", d.g), ("b", d.b), ("all", d.all)] {
+            if outside(v) {
+                return Some(format!("dance {side}.{channel} {v} is outside 0..=1"));
+            }
+        }
+    }
+    None
+}
+
+/// Whether a look's shimmer or a dance range sits still, for serde.
+fn is_still(drift: &f32) -> bool {
+    *drift == 0.0
 }
 
 /// What a tile left without a cost costs, for serde.
@@ -1120,6 +1231,46 @@ mod tests {
         assert_eq!(ron::from_str::<TileProps>(&ron::to_string(&vent).unwrap()).unwrap(), vent);
         let plain = ron::to_string(&TileProps::floor("plain").look(TileLook::new('.', (0.5, 0.5, 0.5)))).unwrap();
         assert!(!plain.contains("warning"), "a tile with no warning says none: {plain}");
+    }
+
+    /// A dance is written beside a look's other fields, a range a side,
+    /// and read back the same; a side or a channel left out is nought, and a
+    /// look that does not dance says nothing of one.
+    #[test]
+    fn a_tiles_line_writes_its_dance_and_reads_back_the_same() {
+        let options = ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+        let line = r#"(tile: "lava", walkable: true, glyph: '~', fg: (1.0, 0.5, 0.1), shimmer: 0.2, dance: (fg: (b: 0.15, all: 0.1)))"#;
+        let lava: TileProps = options.from_str(line).unwrap();
+        let dance = TileDance::new(DanceRange::new(0.0, 0.0, 0.15, 0.1), DanceRange::STILL);
+        assert_eq!(lava, TileProps::floor("lava").look(TileLook::new('~', (1.0, 0.5, 0.1)).shimmer(0.2).dance(dance)));
+        let written = ron::to_string(&lava).unwrap();
+        assert!(written.contains("dance:Some((fg:(b:0.15,all:0.1)))"), "what is nought is left out: {written}");
+        assert_eq!(ron::from_str::<TileProps>(&written).unwrap(), lava);
+        let plain = ron::to_string(&TileProps::floor("plain").look(TileLook::new('.', (0.5, 0.5, 0.5)))).unwrap();
+        assert!(!plain.contains("dance"), "a still look says nothing of a dance: {plain}");
+        let err = options.from_str::<TileProps>(r#"(name: "bare", dance: (fg: (r: 0.4)))"#).unwrap_err();
+        assert!(err.to_string().contains("bare: a look needs a glyph and an fg, both"), "{err}");
+    }
+
+    /// A dance range or a shimmer outside `0..=1` is refused, naming the
+    /// tile and what is out, on its look and its warning look alike.
+    #[test]
+    fn a_dance_or_shimmer_out_of_range_is_refused_by_name() {
+        let options = ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME);
+        let refused = |line: &str, says: &str| {
+            let err = options.from_str::<TileProps>(line).unwrap_err().to_string();
+            assert!(err.contains(says), "{line}: {err}");
+        };
+        refused(r#"(tile: "lava", glyph: '~', fg: (1.0, 0.5, 0.1), dance: (bg: (g: 1.5)))"#, "lava: dance bg.g 1.5 is outside 0..=1");
+        refused(r#"(tile: "lava", glyph: '~', fg: (1.0, 0.5, 0.1), dance: (fg: (all: -0.1)))"#, "lava: dance fg.all -0.1 is outside 0..=1");
+        refused(r#"(tile: "pool", glyph: '~', fg: (0.1, 0.2, 0.6), shimmer: 2.0)"#, "pool: shimmer 2 is outside 0..=1");
+        refused(
+            r#"(tile: "vent", glyph: '^', fg: (0.6, 0.6, 0.6), warning: (glyph: 'o', fg: (1.0, 1.0, 1.0), dance: (fg: (r: 3.0))))"#,
+            "vent: its warning's dance fg.r 3 is outside 0..=1",
+        );
+        assert!(
+            options.from_str::<TileProps>(r#"(tile: "lava", glyph: '~', fg: (1.0, 0.5, 0.1), shimmer: 1.0, dance: (fg: (r: 1.0), bg: (all: 0.0)))"#).is_ok()
+        );
     }
 
     /// A warning is a change of look, so a tile drawn in none has nothing

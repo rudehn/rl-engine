@@ -34,7 +34,8 @@
 //!   matches on a tile enum, which is what lets a game add force fields or
 //!   ice without forking anything.
 //! - [`TileLook`] and [`TileGlyphs`]: how a tile looks, on its own record,
-//!   in one glyph or several a cell picks among by its position.
+//!   in one glyph or several a cell picks among by its position, and
+//!   [`TileDance`] and [`DanceRange`], how its colours drift over time.
 //! - [`Terrain`]: a grid of tile ids for one map or chunk.
 //! - [`OpacitySource`] and [`CostSource`]: the two questions every grid
 //!   algorithm asks. Implement them on a newtype that wraps a terrain view to
@@ -82,7 +83,10 @@ pub use spatial::SpatialGrid;
 pub use surface::{SurfaceLayer, TileStack};
 pub use targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
 pub use terrain::{CostSource, OpacitySource, Terrain, TerrainView};
-pub use tile::{Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, Footing, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables};
+pub use tile::{
+    Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, DanceRange, Footing, Kindling, TileDance, TileGlyphs, TileId, TileLook, TileProps, TileRegistry,
+    TileTables,
+};
 
 /// The names most callers want in scope.
 pub mod prelude {
@@ -98,6 +102,7 @@ pub mod prelude {
     pub use crate::targeting::{Footprint, TargetMode, burst, clear_shot, footprint};
     pub use crate::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
     pub use crate::tile::{
-        Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, Footing, Kindling, TileGlyphs, TileId, TileLook, TileProps, TileRegistry, TileTables,
+        Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, DanceRange, Footing, Kindling, TileDance, TileGlyphs, TileId, TileLook, TileProps, TileRegistry,
+        TileTables,
     };
 }
