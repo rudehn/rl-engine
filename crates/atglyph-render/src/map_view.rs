@@ -275,8 +275,11 @@ impl TileAppearance {
 
     /// `id` as remembered at `p`, faded by `memory`: the glyph and jitter
     /// it was seen with, held still. A shimmer is left out, and a dance is
-    /// frozen where it stood at the first moment, as Brogue remembers a cell
-    /// as it last drew it, so a remembered lake keeps its grain.
+    /// frozen where it stood at the first moment, so a remembered lake keeps
+    /// its grain. Brogue does the same in kind: it stores a remembered cell
+    /// with a fresh lift rolled within the range and held, unlit
+    /// (`storeColorComponents`); the moment at nought is a lift within the
+    /// range too, and the same every time it is drawn.
     pub(crate) fn remembered_with(&self, memory: Memory, id: TileId, p: Point) -> Cell {
         self.with_look(id, |look| {
             let cell = look.at(p);

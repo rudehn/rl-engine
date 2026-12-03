@@ -212,7 +212,8 @@ pub(crate) fn wave(seed: u64, p: Point, t: f32) -> f32 {
 /// 16-bit slices of that hash, which are as independent as four seeds, and
 /// the line is shifted by a phase of the cell's own, so neighbouring cells
 /// neither share values nor reach their knots together. Three hashes a
-/// call, the cell's and its two knots', where a shimmer's wave takes eight.
+/// call, the cell's and its two knots', where a shimmer's wave takes eight;
+/// what a dance costs in all is in [`Shading::dance`].
 pub(crate) fn drift(seed: u64, p: Point, t: f32) -> [f32; 4] {
     let cell = position_hash(seed, p.x, p.y);
     let t = t + (cell >> 40) as f32 / (1u64 << 24) as f32;
@@ -247,12 +248,23 @@ impl Shading {
 
     /// `c` lifted by a drift in `[0, range)` per channel and one in
     /// `[0, range.all)` across all three, in sRGB units, the units a look's
-    /// colours are written in, and clamped to full.
+    /// colours are written in.
+    ///
+    /// Only the lift is held back at full, never the colour under it: a
+    /// channel the jitter already drew past full keeps what the jitter gave
+    /// it, so a dance never darkens what it was given.
+    ///
+    /// The cost is the sRGB round trip more than the noise: three hashes
+    /// against a shimmer's eight, but about twice a shimmer's time all
+    /// told, some 40 ns a colour to its 20, measured in review. That is
+    /// accepted, since every cell of a full screen dancing both sides still
+    /// stays under 0.2 ms a redraw, and adding in the units a range is
+    /// written in is what makes a range mean what Brogue's does.
     fn dance(&self, c: Color, range: DanceRange, salt: u64, p: Point, t: f32) -> Color {
         let [r, g, b, all] = drift(self.seed ^ salt, p, t * self.dance_speed);
         let lift = all * range.all;
         let s = c.to_srgba();
-        let ch = |v: f32, d: f32, span: f32| (v + d * span + lift).clamp(0.0, 1.0);
+        let ch = |v: f32, d: f32, span: f32| v + (d * span + lift).min((1.0 - v).max(0.0));
         Color::srgba(ch(s.red, r, range.r), ch(s.green, g, range.g), ch(s.blue, b, range.b), s.alpha)
     }
 
@@ -563,6 +575,28 @@ mod tests {
             let [r, g, b] = srgb(s.vary(c, v, Side::Fore, Point::new(i, 2 * i), i as f32 * 0.7));
             assert!(r <= 1.0 && g <= 1.0 && b <= 1.0, "{r}, {g}, {b}");
         }
+    }
+
+    /// The clamp holds back only what the dance adds: a channel the jitter
+    /// has already lifted past full, which has no range of its own, is left
+    /// exactly as the jitter drew it while the other channels dance.
+    #[test]
+    fn a_jittered_channel_above_full_with_no_range_is_left_as_it_was() {
+        let s = Shading::default();
+        let c = Color::srgb(0.97, 0.5, 0.4);
+        let jitter = Vary::new(0.3, 0.05);
+        let v = jitter.dancing(TileDance::new(DanceRange::new(0.0, 0.0, 0.2, 0.0), DanceRange::STILL));
+        let mut over = 0;
+        for i in 0..200 {
+            let (p, t) = (Point::new(i % 19, i / 19), i as f32 * 0.23);
+            let drawn = srgb(s.vary(c, jitter, Side::Fore, p, t))[0];
+            if drawn > 1.0 {
+                over += 1;
+                let danced = srgb(s.vary(c, v, Side::Fore, p, t))[0];
+                assert!((danced - drawn).abs() < 1e-4, "{p:?}: the jitter drew red at {drawn}, the dance left it at {danced}");
+            }
+        }
+        assert!(over > 10, "the jitter lifts red past full somewhere: {over} cells");
     }
 
     /// Pearson's correlation of the pairs in `xy`.

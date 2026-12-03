@@ -138,8 +138,9 @@ mod tests {
     }
 
     /// A dancing tile seen moves with time, and remembered is drawn still,
-    /// as it was seen at the first moment: frozen as Brogue keeps a cell
-    /// as it last saw it, with the grain the dance gave it rather than none.
+    /// as it was seen at the first moment: a lift within the range, frozen,
+    /// as Brogue freezes a fresh one it rolls for memory, so it keeps the
+    /// grain the dance gives it rather than none.
     #[test]
     fn a_remembered_cell_does_not_dance() {
         let mut tiles = TileRegistry::new();

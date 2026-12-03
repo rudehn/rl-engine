@@ -58,8 +58,11 @@ use crate::content::ContentError;
 /// ([`TileGlyphs`](atglyph_grid::TileGlyphs)); and `warning`, a second
 /// look written with the look's own fields, `(glyph: 'o', fg: (1.0, 1.0,
 /// 1.0), bg: (0.3, 0.3, 0.3))`, drawn while a cycle the tile runs on warns.
-/// Refuses the file, naming every problem at once, when it does not
-/// parse, writes half a look or a warning beside no look, a shimmer or a dance range outside `0..=1`, defines no tile, defines one twice, names
+/// Refuses the file when it does not parse, or when a line writes half a
+/// look, a warning beside no look, or a shimmer or a dance range outside
+/// `0..=1`, naming the first such tile, since these are found while the
+/// file is read; and otherwise refuses it naming every problem at once when
+/// it defines no tile, defines one twice, names
 /// in `opens_to`, `closes_to`, `burn`, `trample` or `becomes` a tile it does not define, or breaks
 /// a rule of the two layers or writes `shuts` with no `closes_to`
 /// ([`layer_problems`](atglyph_grid::TileRegistry::layer_problems)).
