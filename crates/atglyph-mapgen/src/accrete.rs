@@ -531,9 +531,11 @@ pub struct Area {
     /// [`Anything`](crate::LiquidsOver::Anything) may take every cell, so
     /// a pass after it reads an area with none as one drowned whole.
     pub cells: Vec<Point>,
-    /// The smallest rectangle holding them.
+    /// The smallest rectangle holding them; `GridRect(0, 0, 0, 0)` for an
+    /// area with none.
     pub bounds: GridRect,
-    /// The largest rectangle made only of them: where a stamp is centred.
+    /// The largest rectangle made only of them: where a stamp is centred;
+    /// `GridRect(0, 0, 0, 0)` for an area with none.
     pub inner: GridRect,
     /// For a piece painted from a prefab, the cells of its wall drawn as
     /// entries, in map coordinates: the only cells growth ever opens into

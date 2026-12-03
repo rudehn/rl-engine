@@ -455,16 +455,7 @@ impl Lakes {
         if self.cut {
             return parts_are_roomy(after, regions);
         }
-        if label_regions(after, |i| after.get_idx(i), Steps::Four).count() != regions.count() {
-            return false;
-        }
-        let mut kept = vec![false; regions.count()];
-        for i in after.iter_indices() {
-            if let Some(region) = regions.label_idx(i) {
-                kept[region as usize - 1] = true;
-            }
-        }
-        if kept.contains(&false) {
+        if !as_joined(after, regions) {
             return false;
         }
         // A pond lies in one area, so only that one can be in two.
@@ -475,6 +466,24 @@ impl Lakes {
         let mut reached = BitGrid::new(after.width(), after.height());
         flood(after, after.idx_point(left[0]), inside, Steps::Four, &mut reached) == left.len()
     }
+}
+
+/// Whether the ways `after` are as joined as `regions` were before cells
+/// were taken from them: in as many parts, each region keeping a cell.
+/// Taking cells away only parts regions, so a region gone whole while
+/// another is parted in two would leave the count the same, and the count
+/// alone would pass it.
+pub(crate) fn as_joined(after: &BitGrid, regions: &Regions) -> bool {
+    if label_regions(after, |i| after.get_idx(i), Steps::Four).count() != regions.count() {
+        return false;
+    }
+    let mut kept = vec![false; regions.count()];
+    for i in after.iter_indices() {
+        if let Some(region) = regions.label_idx(i) {
+            kept[region as usize - 1] = true;
+        }
+    }
+    !kept.contains(&false)
 }
 
 /// Whether every part `after` leaves of a region in `regions` that it
