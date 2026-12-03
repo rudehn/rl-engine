@@ -287,7 +287,10 @@ These are Brogue's clean-up of a level, which the engine did not have, so each i
 
 ### 11.5 Liquids and bridges
 
-- **`LiquidsOver::Anything`** lets a body lie over rock and openings alike, kept only while the dry ways stay in as many parts as before, as Brogue lays its lakes across whatever is there; `LiquidsOver::Floor` is the liquids of section 10.
+- **`LiquidsOver::Anything`** lets a body lie over rock and openings alike, kept only while the dry ways stay in as many parts as before, each keeping a cell, as Brogue lays its lakes across whatever is there; `LiquidsOver::Floor` is the liquids of section 10.
+  Nothing else is asked of the areas, so a body may drown a room whole, as Brogue's `designLakes` refuses a lake only when it leaves dry floor cut off.
+  The drowned `Area` stays published at its index with no cells, since its openings and the survey name it by that index, and its `Room` is dropped.
+  Keeping every area some floor was weighed and refused: on Delve's floors it sank about one lake canvas in ten that Brogue lands, and left the liquid share short of Brogue's.
 - **`edge_opens_doors`** lets a body's edge lie on a door it reaches, the door taking the edge tile and its opening becoming an arch.
 - **`BridgeWorth::Ratio`** judges a crossing by how long the walk round is against its own span, a ratio drawn per round across and down, banks tried in an order drawn afresh, the walk counted in moves eight ways that slip past a liquid's corner and never a wall's, as Brogue counts it and the engine's movers move; `BridgeFlanks::LiquidOrSolid` lets a wall stand beside a bridge in place of the liquid; `shortest` is the fewest cells a bridge spans.
   `BridgeWorth::Detour` and `BridgeFlanks::Liquid` are the bridges laid before.

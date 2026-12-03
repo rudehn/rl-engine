@@ -525,7 +525,11 @@ pub struct Area {
     pub shape: String,
     /// The name of the district it was grown in.
     pub district: String,
-    /// Every cell of its floor, in map coordinates.
+    /// Every cell of its floor, in map coordinates. A liquid laid after
+    /// growth takes out what it makes impassable, and
+    /// [`Liquids`](crate::Liquids) over
+    /// [`Anything`](crate::LiquidsOver::Anything) may take every cell, so
+    /// a pass after it reads an area with none as one drowned whole.
     pub cells: Vec<Point>,
     /// The smallest rectangle holding them.
     pub bounds: GridRect,
