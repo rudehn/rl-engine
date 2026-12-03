@@ -334,6 +334,25 @@ fn behind_locks(areas: usize, openings: &[&Opening]) -> Vec<bool> {
     behind
 }
 
+/// The openings a liquid stopped publishing, whether a body covered them
+/// whole or drowned an area they join, kept so that what lies behind a lock
+/// is still read off the area graph as it was grown. A drowned area is no
+/// way between others any more, yet the areas round it were walked to
+/// through it without a key, and still are round it, since a body is laid
+/// only while the dry ways stay as joined as they were; without these, a
+/// drowned first area, where growth began, would leave every other area
+/// reached from nowhere, as if behind a lock.
+#[derive(Debug, Clone)]
+pub(crate) struct Unpublished(pub(crate) Vec<Opening>);
+
+/// [`behind_locks`] for the place `ctx` holds, over every opening it was
+/// grown with: those still published and those a liquid stopped publishing.
+fn behind_locks_in(ctx: &BaseContext) -> Vec<bool> {
+    let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().chain(ctx.outputs().iter::<Unpublished>().flat_map(|u| u.0.iter())).collect();
+    let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
+    behind_locks(areas, &openings)
+}
+
 /// The cells a bridge never lands on: every opening's cells, every cell
 /// of a painted piece with its entries, and every cell of an area behind
 /// a lock.
@@ -351,9 +370,7 @@ fn landings_barred(ctx: &BaseContext) -> BitGrid {
 /// area behind a lock.
 pub(crate) fn painted_or_locked(ctx: &BaseContext) -> BitGrid {
     let mut barred = BitGrid::new(ctx.terrain().width(), ctx.terrain().height());
-    let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
-    let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
-    let behind = behind_locks(areas, &openings);
+    let behind = behind_locks_in(ctx);
     for a in ctx.outputs().iter::<Area>() {
         let painted = a.entries.iter().flatten();
         if a.entries.is_some() || behind[a.index] {
@@ -895,9 +912,7 @@ impl Pass for Bridges {
         // way to floor that never needed one. The area graph is what the
         // place was before any lake, so the areas it reaches without a lock
         // are the ones that must still be walked between.
-        let openings: Vec<&Opening> = ctx.outputs().iter::<Opening>().collect();
-        let areas = ctx.outputs().iter::<Area>().map(|a| a.index + 1).max().unwrap_or(0);
-        let behind = behind_locks(areas, &openings);
+        let behind = behind_locks_in(ctx);
         let open = ways(ctx, &passable_cells(ctx));
         let free: Vec<Point> =
             ctx.outputs().iter::<Area>().filter(|a| !behind[a.index]).flat_map(|a| a.cells.iter().copied()).filter(|p| open.contains(*p)).collect();

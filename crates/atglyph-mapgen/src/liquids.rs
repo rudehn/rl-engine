@@ -34,7 +34,7 @@ use crate::blob::{BlobRule, grow_blob_within};
 use crate::chain::{BuildError, Pass, Phase};
 use crate::context::BaseContext;
 use crate::dungeon::lock_cells;
-use crate::lakes::{Lake, as_joined, kept_dry, kept_from_building, painted_or_locked, passable_cells, take_out_of_areas, ways};
+use crate::lakes::{Lake, Unpublished, as_joined, kept_dry, kept_from_building, painted_or_locked, passable_cells, take_out_of_areas, ways};
 
 /// How many places a blob is tried at before it is given up.
 const PLACEMENTS: u32 = 20;
@@ -127,7 +127,8 @@ pub enum LiquidsOver {
     /// lake fills a room: the [`Area`] stays published at its index, since
     /// openings and the survey name it by that, with no cells and its
     /// rectangles `GridRect(0, 0, 0, 0)`; every opening into it is
-    /// published no more, though its door may stand dry; its
+    /// published no more, though its door may stand dry, while what lies
+    /// behind a lock is still read off the area graph as it was grown; its
     /// [`Room`](crate::dungeon::Room) is dropped, which renumbers the rooms
     /// after it; and [`Survey`](crate::Survey) and
     /// [`Require`](crate::Require) leave it out.
@@ -377,8 +378,15 @@ impl Ground {
         // So no opening says it joins what it no longer joins, or is a door
         // it no longer is: neither one under the liquid, nor one into an
         // area drowned whole, whose door may stand dry before the water.
+        // Each is kept aside as `Unpublished`, so what lies behind a lock
+        // is still read off the area graph as it was grown.
         let drowned: Vec<usize> = ctx.outputs().iter::<Area>().filter(|a| a.cells.is_empty()).map(|a| a.index).collect();
-        ctx.outputs_mut().retain::<Opening>(|o| !o.cells.iter().all(|c| gone.contains(*c)) && !drowned.contains(&o.areas.0) && !drowned.contains(&o.areas.1));
+        let joins = |o: &Opening| !o.cells.iter().all(|c| gone.contains(*c)) && !drowned.contains(&o.areas.0) && !drowned.contains(&o.areas.1);
+        let unpublished: Vec<Opening> = ctx.outputs().iter::<Opening>().filter(|o| !joins(o)).cloned().collect();
+        ctx.outputs_mut().retain::<Opening>(joins);
+        if !unpublished.is_empty() {
+            ctx.emit(Unpublished(unpublished));
+        }
         for o in ctx.outputs_mut().iter_mut::<Opening>() {
             if o.join == Join::Door && o.cells.iter().all(|c| opened.contains(*c)) {
                 o.join = Join::Arch;
@@ -831,6 +839,92 @@ mod tests {
         // span, since the corridor and the room are not all of the map.
         let laid = first_seeds(0..64, 64).any(|seed| in_rock(&poured(&r, LiquidsOver::Anything, seed)));
         assert!(laid, "no blob over anything lay in rock alone in 64 seeds");
+    }
+
+    /// The vault below [`drowned_hub`]'s room, behind its lock.
+    fn the_vault() -> impl Iterator<Item = Point> {
+        (2..7).flat_map(|x| (12..15).map(move |y| Point::new(x, y)))
+    }
+
+    /// The cells of [`drowned_hub`]'s room, area 1.
+    fn the_side_room() -> impl Iterator<Item = Point> {
+        (1..13).flat_map(|x| (1..11).map(move |y| Point::new(x, y))).filter(|p| !((5..9).contains(&p.x) && p.y < 8))
+    }
+
+    /// Area 0, where growth began, a hall drowned whole by water over
+    /// anything; area 1, a room beside it through a door, with a chasm in
+    /// it walked round below; and area 2, a vault below the room behind a
+    /// lock. Then `more`.
+    fn drowned_hub(r: &Rig, more: impl FnOnce(Chain) -> Chain) -> Result<BaseContext, BuildError> {
+        /// Water over anything laid on the first area and nothing else.
+        struct DrownTheFirst(TileId);
+        impl Pass for DrownTheFirst {
+            fn name(&self) -> &'static str {
+                "drown the first"
+            }
+            fn phase(&self) -> Phase {
+                Phase::Structures
+            }
+            fn apply(&self, ctx: &mut BaseContext) -> Result<(), BuildError> {
+                let mut ground = Ground::read(ctx, LiquidsOver::Anything);
+                let hall: Vec<Point> = ctx.outputs().iter::<Area>().find(|a| a.index == 0).expect("a first area").cells.clone();
+                let body = ground.fit(&hall, Point::new(0, 0)).expect("the rest stays joined");
+                ground.wet.union_with(&body);
+                ground.pour(ctx, &[LiquidKind { tile: self.0, edge: None, weight: 1 }], false);
+                Ok(())
+            }
+        }
+        let mut ctx = BaseContext::blank(24, 16, r.tiles.clone(), r.wall);
+        let hall: Vec<Point> = (14..22).flat_map(|x| (1..11).map(move |y| Point::new(x, y))).collect();
+        let room: Vec<Point> = the_side_room().collect();
+        for (index, cells) in [(0usize, hall), (1, room), (2, the_vault().collect())] {
+            for c in &cells {
+                ctx.terrain_mut().set(*c, r.floor);
+            }
+            let bounds = crate::accrete::bounds_of(&cells);
+            ctx.emit(Area { index, shape: "piece".into(), district: "all".into(), cells, bounds, inner: bounds, entries: None });
+        }
+        for c in (5..9).flat_map(|x| (1..8).map(move |y| Point::new(x, y))) {
+            ctx.terrain_mut().set(c, r.chasm);
+        }
+        let (door, lock) = (Point::new(13, 5), Point::new(4, 11));
+        ctx.terrain_mut().set(door, r.door);
+        ctx.terrain_mut().set(lock, r.tiles.id("locked").expect("registered by the rig"));
+        ctx.emit(Opening { cells: vec![door], facing: atglyph_core::Direction::East, areas: (1, 0), join: Join::Door });
+        ctx.emit(Opening { cells: vec![lock], facing: atglyph_core::Direction::South, areas: (1, 2), join: Join::Locked(5) });
+        more(Chain::new().then(DrownTheFirst(r.water))).run(&mut ctx, RunSeed(1))?;
+        Ok(ctx)
+    }
+
+    #[test]
+    fn a_place_whose_first_area_drowned_whole_still_lays_its_wall_stairs_and_its_bridges() {
+        let r = rigged();
+        let ctx = drowned_hub(&r, |chain| {
+            let bridges = crate::Bridges {
+                name: "bridges",
+                across: r.chasm,
+                tile: r.brink,
+                shortest: 3,
+                longest: 40,
+                worth: crate::BridgeWorth::Ratio { across: (0, 0), down: (0, 0) },
+                detour: 0,
+                flanks: crate::BridgeFlanks::LiquidOrSolid,
+            };
+            let stairs = crate::dungeon::WallStairs { entry: Point::new(1, 1), exit: Some(Point::new(12, 10)), stair: r.floor, flank: None, apart: 5 };
+            chain.then(bridges).then(stairs)
+        })
+        .expect("the stairs find their walls");
+        assert!(ctx.outputs().iter::<Area>().any(|a| a.index == 0 && a.cells.is_empty()), "the first area drowned whole");
+        assert!(ctx.outputs().first::<crate::Bridge>().is_some(), "a bridge crosses the chasm in the room");
+    }
+
+    #[test]
+    fn a_lock_still_marks_what_lies_behind_it_when_the_first_area_drowned_whole() {
+        let r = rigged();
+        let ctx = drowned_hub(&r, |chain| chain).unwrap();
+        let barred = painted_or_locked(&ctx);
+        assert!(the_vault().all(|c| barred.contains(c)), "the vault lies behind its lock");
+        assert!(!the_side_room().any(|c| barred.contains(c)), "the room beside the drowned hall is reached without a key");
     }
 
     #[test]
