@@ -51,7 +51,9 @@ impl Wits {
     pub const FOLLOWS_THROUGH: Wits = Wits(1 << 6);
     /// Uses what it carries, by [`UseCarried`](crate::ai::tactics::UseCarried):
     /// on itself what mends once it is hurt, and what is pointed at what
-    /// its aim wants.
+    /// its aim wants, or by [`UseAbility::with_carried`](crate::ai::tactics::UseAbility::with_carried),
+    /// which weighs every carried use by what it foresees. With `PICKS_UP`
+    /// it also takes up what it could use, by `Scavenge`.
     pub const USES: Wits = Wits(1 << 7);
     /// Steps round a trap it can see: a cell under a shown thing that goes
     /// off when walked onto costs it as much as a long way round, so its
@@ -99,7 +101,8 @@ impl Wits {
     /// Whether a mind of these wits takes anything up from where it lies:
     /// gear to put on, or something to throw or to use, which it must both
     /// pick up and throw or use to want. What [`Scavenge`](crate::ai::tactics::Scavenge)
-    /// fetches for, and so what a kind needs to carry and wear at all.
+    /// fetches for, and so what a kind needs to carry and wear at all:
+    /// `EQUIPS`, `PICKS_UP | THROWS` and `PICKS_UP | USES` each take things.
     pub const fn takes_things(self) -> bool {
         self.has(Wits::EQUIPS) || self.has(Wits::PICKS_UP.with(Wits::THROWS)) || self.has(Wits::PICKS_UP.with(Wits::USES))
     }

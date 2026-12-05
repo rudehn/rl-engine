@@ -401,9 +401,17 @@ The views carry what an effect needs to answer truly: what each actor resists an
 `Harm` runs every roll it could make through the game's own damage stages, the same call the resolver lands it through, so a floor at nothing after armor or an absorbing resistance is weighed as it bites.
 An effect that moves someone or opens cells predicts it as `Impact::Moves` or `Impact::Opens`; `Shove` and `Pull` say where their slide would carry the target, by the same footing the slide is carried by.
 What that is worth hangs on the distance the mind wants from its foes, so the tactic measures it against `Snapshot::wanted` (`band_gain`, `opens_way`) and the `Valuation` prices what was measured (`moved`, `sent_away`, `opened`), the effect knowing nothing of who wants it.
+A carried thing's use is foreseen the same way, keyed `UseKey::Item(thing)` beside `UseKey::Ability(id)` on the same `Prediction`, with the thing's own `EffectBonus`, wherever `ItemsPlugin` or `AbilitiesPlugin` runs, so a game with items and no abilities foresees what it carries.
+A carried use aimed at its user alone that would act on nothing is dropped from `Snapshot::carried`, as `weigh_self_abilities` drops an ability.
+
+What a blink or a tunnel does hangs on the cell it is aimed at, and no actor stands there to be predicted for.
+So `Effect::predict_at(user, shape, ctx)`, unknown by default, says what landing as a given footprint would do to the user, and `UseAbility` asks it through `TacticCtx::predict_at` for each cell it tries, on the footprint it has just computed for that cell.
+A teleport foresees its user carried to where its flight comes to rest, when that cell would take it.
+This keeps the one footprint rule: the contributor still predicts per actor and never computes a footprint, and the per-aim question is asked by the tactic, on the footprint the tactic already owns.
+The rejection below stands for per-actor outcomes; what is amended is only that a per-aim question now exists beside them, for the effects whose outcome is not about whoever stands under the footprint.
 
 Rejected:
-- Predicting per aim in the contributor. It would have had the contributor compute every footprint, a second copy of the tactic's own rule; per actor is enough, since the tactic already knows whom a footprint strikes.
+- Predicting per aim in the contributor. It would have had the contributor compute every footprint, a second copy of the tactic's own rule; per actor is enough, since the tactic already knows whom a footprint strikes. The per-aim `predict_at` is asked by the tactic itself, on its own footprint, so this rejection is kept.
 - A game's own targeting tactic. Every game that has a use that heals the wrong side would write the same one, and the engine's `UseAbility` would stay wrong for all of them.
 - A fixed scoring in the engine. What a status is worth beside so much damage is a game's judgement, and may differ between two monsters of one kind, so the score is a `Valuation` a brain is given (`UseAbility::valuing`, `StandardBrain::valuing`), with `StandardValuation` when none is.
 - A valuation on `Standard` or `Repertoire`. Both are plain, copyable descriptions of a chain and a kind; a judgement is per brain, so it rides on the brain being built.

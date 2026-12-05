@@ -1128,12 +1128,15 @@ impl UseAbility {
     ///
     /// Each thing it carries whose use it may make, for a mind with
     /// [`Wits::USES`], is a candidate beside each ability, aimed by its
-    /// own [`Targeting`](crate::ability::Targeting) (a use with none lands
-    /// on its user), scored through the same foreseen outcomes and the same
-    /// [`Valuation`], and chosen as [`Decision::UseItem`] for a use on its
-    /// user or [`Decision::UseItemAt`] otherwise. The chance covers the
-    /// whole pool. Without it a mind plays as it always did and leaves what
-    /// it carries to [`UseCarried`].
+    /// own [`Targeting`](crate::ability::Targeting), scored through the
+    /// same foreseen outcomes and the same [`Valuation`]. A use with no
+    /// targeting lands on its user and is chosen as [`Decision::UseItem`];
+    /// one with a targeting, a self-aimed one included, is chosen as
+    /// [`Decision::UseItemAt`] at its target, the user's own cell for a
+    /// self-aimed one, since the resolver refuses `UseItem` for a pointed
+    /// thing. The chance covers the whole pool. Without it a mind plays as
+    /// it always did and leaves what it carries to [`UseCarried`], which
+    /// still leaves a use aimed at anyone or at the ground alone.
     pub fn with_carried(mut self) -> Self {
         self.carried = true;
         self
