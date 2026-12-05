@@ -1498,6 +1498,8 @@ impl Plugin for ItemsPlugin {
     fn build(&self, app: &mut App) {
         use crate::app::EngineApp;
         use crate::plugin::{CleanupSet, ResolveSet, Turn, TurnSet};
+        // What a mind carries is foreseen with or without abilities.
+        crate::ability::foresee(app);
         app.init_resource::<ItemRules>()
             .init_resource::<PackWords>()
             .add_message::<ItemEvent>()

@@ -1014,9 +1014,10 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
     let Some(origin) = world.get::<crate::components::Position>(thinker).map(|p| p.0) else { return };
     let (kept, kept_carried): (Vec<Usable>, Vec<atglyph_rules::Carried<Entity>>) = {
         let world: &World = world;
-        let (Some(abilities), Some(map), Some(occupancy)) =
-            (world.get_resource::<Abilities>(), world.get_resource::<WorldMap>(), world.get_resource::<Occupancy>())
-        else {
+        // No abilities, for a game that foresees only what its minds carry:
+        // then nothing is usable, and only the carried uses are weighed.
+        let abilities = world.get_resource::<Abilities>();
+        let (Some(map), Some(occupancy)) = (world.get_resource::<WorldMap>(), world.get_resource::<Occupancy>()) else {
             return;
         };
         let usable = usable
@@ -1040,7 +1041,7 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
                     on: None,
                     turned_by: Vec::new(),
                 };
-                abilities.built[u.ability.index()].would_act(&landing, world)
+                abilities.and_then(|a| a.built.get(u.ability.index())).is_none_or(|effects| effects.would_act(&landing, world))
             })
             .collect();
         let carried = carried
@@ -1080,6 +1081,28 @@ fn self_aimed(carried: &atglyph_rules::Carried<Entity>) -> bool {
     carried.targeting.is_none_or(|t| t.aim == Aim::SelfOnly)
 }
 
+/// Present once [`foresee`] has scheduled the mind's foresight.
+#[derive(Resource)]
+struct Foreseeing;
+
+/// Schedules what a mind is told of what its uses would do, once, by
+/// whichever of [`AbilitiesPlugin`] and the
+/// [`ItemsPlugin`](crate::items::ItemsPlugin) is added first: an ability
+/// or a carried thing's use aimed at its user that would act on nothing
+/// taken out, by [`weigh_self_abilities`], and each use foreseen, by
+/// [`predict_abilities`]. So a game with things to carry and no abilities
+/// still foresees what its minds carry.
+pub(crate) fn foresee(app: &mut App) {
+    if app.world().contains_resource::<Foreseeing>() {
+        return;
+    }
+    // After every annotator rather than among them: it reads the whole
+    // world, so it runs alone, and once the snapshot is whole, before any
+    // mind decides on it.
+    app.insert_resource(Foreseeing)
+        .add_systems(crate::plugin::Turn, (weigh_self_abilities, predict_abilities).chain().in_set(crate::plugin::PerceiveSet::Weigh));
+}
+
 /// Tells the mind holding the turn what each ability it may use would do
 /// to everyone it sees and to itself, by
 /// [`Effect::predict`](crate::effects::Effect::predict), once
@@ -1093,7 +1116,9 @@ fn self_aimed(carried: &atglyph_rules::Carried<Entity>) -> bool {
 pub(crate) fn predict_abilities(world: &mut World) {
     let predicted = {
         let world: &World = world;
-        let (Some(thinking), Some(abilities)) = (world.get_resource::<crate::minds::Thinking>(), world.get_resource::<Abilities>()) else { return };
+        let Some(thinking) = world.get_resource::<crate::minds::Thinking>() else { return };
+        // No abilities, for a game that foresees only what its minds carry.
+        let abilities = world.get_resource::<Abilities>();
         let Some(snapshot) = thinking.snapshot() else { return };
         if (snapshot.usable.is_empty() && snapshot.carried.is_empty()) || world.get_resource::<crate::registries::Registries>().is_none() {
             return;
@@ -1101,7 +1126,7 @@ pub(crate) fn predict_abilities(world: &mut World) {
         let ctx = crate::effects::PredictCtx::new(world, EffectBonus::default());
         let mut predicted = Vec::new();
         for usable in &snapshot.usable {
-            let effects = &abilities.built[usable.ability.index()];
+            let Some(effects) = abilities.and_then(|a| a.built.get(usable.ability.index())) else { continue };
             let on: Vec<&atglyph_rules::ai::ActorView<Entity>> = match usable.aim {
                 Aim::SelfOnly => vec![&snapshot.me],
                 _ => snapshot.views().collect(),
@@ -1228,13 +1253,10 @@ impl Plugin for AbilitiesPlugin {
             .needs::<Registries>("AbilitiesPlugin", "`Registries`, with the stats an ability's costs and requirements name")
             .add_systems(Turn, offer_abilities.in_set(crate::plugin::DecideSet::Offer))
             .add_systems(Turn, perceive_abilities.in_set(crate::plugin::PerceiveSet::Annotate))
-            // After every annotator rather than among them: it reads the
-            // whole world, so it runs alone, and once the snapshot is
-            // whole, before any mind decides on it.
-            .add_systems(Turn, (weigh_self_abilities, predict_abilities).chain().in_set(crate::plugin::PerceiveSet::Weigh))
             // What has landed, then what is cast this pass.
             .add_systems(Turn, (land_abilities.in_set(crate::plugin::LandSet::Ability), resolve_abilities.in_set(ResolveSet::Act)).chain())
             .add_systems(Turn, refresh_known.in_set(TurnSet::React));
+        foresee(app);
     }
 
     // In `finish` like every other plugin's, so the order a game lists its

@@ -3190,7 +3190,8 @@ mod tests {
     /// pointed, each as what it is, and not a thing empty though the player
     /// has not learnt so, one worn to be used and not worn, one used on
     /// another thing, or one with no use at all. A mind without the wits to
-    /// use things is told of none.
+    /// use things is told of none. It is hurt, so the draught would mend it:
+    /// a use on itself that would act on nothing is taken out before it is told.
     #[test]
     fn a_mind_is_told_of_what_it_may_use_as_one_that_knows_what_it_carries() {
         let told = |wits: Wits| {
@@ -3201,7 +3202,7 @@ mod tests {
             let polish = thing(&mut app, r#"[(on: "use", asks: (prompt: "On which?"), effects: [(kind: "Mend", args: (roll: "1"))])]"#);
             let crust = app.world_mut().spawn(Item).id();
             let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
-            carrier(&mut app, start.offset(4, 0), sides.theirs, 20, wits, vec![draught, rod, empty, ring, polish, crust], Listens(heard.clone()));
+            carrier(&mut app, start.offset(4, 0), sides.theirs, 15, wits, vec![draught, rod, empty, ring, polish, crust], Listens(heard.clone()));
             wait_out(&mut app, player, 3);
             let told = heard.lock().expect("one listener").clone();
             (told, draught, rod)
@@ -3327,8 +3328,14 @@ mod tests {
     /// blink and weighing it before `then`, and where it stood after its
     /// first turn, with whether that turn was the blink.
     fn blinks(off: i32, hp: i32, then: impl FnOnce(Brain<Entity>) -> Brain<Entity>) -> (Point, Point, bool) {
+        blinks_in(false, off, hp, then)
+    }
+
+    /// [`blinks`], in a game with abilities when `abilities`, none of them
+    /// known.
+    fn blinks_in(abilities: bool, off: i32, hp: i32, then: impl FnOnce(Brain<Entity>) -> Brain<Entity>) -> (Point, Point, bool) {
         use atglyph_rules::ai::tactics::UseAbility;
-        let (mut app, player, start, sides) = stocked_foreseeing(true);
+        let (mut app, player, start, sides) = stocked_foreseeing(abilities);
         let blink = thing(&mut app, BLINK);
         let brain = then(Brain::new().then(UseAbility::new(100).with_carried()));
         let mind = app
@@ -3350,12 +3357,15 @@ mod tests {
     }
 
     /// A brawler with a foe five off, past a step, blinks to its side,
-    /// stopping short of the body.
+    /// stopping short of the body, in a game with no abilities, where only
+    /// what it carries is foreseen, as in one with them.
     #[test]
     fn a_melee_mind_blinks_toward_a_foe_it_cannot_reach_this_turn() {
-        let (start, at, used) = blinks(5, 20, |b| b.then(MeleeAdjacent).then(Hunt));
-        assert!(used, "it blinked");
-        assert_eq!(at, start.offset(1, 0), "to the foe's side");
+        for abilities in [false, true] {
+            let (start, at, used) = blinks_in(abilities, 5, 20, |b| b.then(MeleeAdjacent).then(Hunt));
+            assert!(used, "it blinked, abilities {abilities}");
+            assert_eq!(at, start.offset(1, 0), "to the foe's side, abilities {abilities}");
+        }
     }
 
     /// Two off, a step reaches the foe, and a blink never stands in for one.

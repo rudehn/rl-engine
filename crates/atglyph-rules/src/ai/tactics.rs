@@ -4356,12 +4356,12 @@ mod tests {
         s.enemies = vec![view(2, 18, 10, 10)];
         s.wanted = Wanted::Within(Band { near: 1, far: 1 });
         s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ground), false)];
-        let decide = |predict_at: &dyn PredictAt<u32>| {
+        let decide = |predict_at: &dyn PredictAt<u32>, can_step: &dyn Fn(Point) -> bool| {
             let mut rng = StdRng::seed_from_u64(7);
             UseAbility::default().with_carried().evaluate(&mut TacticCtx {
                 snapshot: &s,
                 fields: &mut NoFields,
-                can_step: &|_| true,
+                can_step,
                 blocks_shot: &nothing_blocks,
                 blocks_burst: &|_| false,
                 bounds: arena(),
@@ -4369,8 +4369,9 @@ mod tests {
                 rng: &mut rng,
             })
         };
-        assert_eq!(decide(&Blinks), Some(Decision::UseItemAt { item: 40, at: Point::new(16, 10) }), "six cells toward it");
-        assert_eq!(decide(&NoPredictAt), None);
+        assert_eq!(decide(&Blinks, &|_| true), Some(Decision::UseItemAt { item: 40, at: Point::new(16, 10) }), "six cells toward it");
+        assert_eq!(decide(&NoPredictAt, &|_| true), None);
+        assert_eq!(decide(&Blinks, &|p| p != Point::new(16, 10)), None, "never onto a cell it would not step on, a hazard or ground it cannot stand on");
     }
 
     /// Without `with_carried`, or without the wits to use things, what a

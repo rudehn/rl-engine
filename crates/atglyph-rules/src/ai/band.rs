@@ -108,8 +108,9 @@ fn foes<A: Copy>(snapshot: &Snapshot<A>) -> impl Iterator<Item = (Option<A>, Poi
 /// [`Away`](Wanted::Away), it is the distance gained; wanting nothing, or
 /// with no foe and no trail, nought. A move of its own gains nothing when
 /// some cell beside it that `can_step` allows already lies in the band, so
-/// a blink never stands in for a step, though one that loses ground is
-/// still that loss.
+/// a blink never stands in for a step, nor onto a cell `can_step` refuses,
+/// a hazard or ground it cannot stand on; a move that loses ground is still
+/// that loss.
 pub fn band_gain<A: Copy + PartialEq>(snapshot: &Snapshot<A>, mover: A, to: Point, can_step: &dyn Fn(Point) -> bool) -> i32 {
     let me = snapshot.me.pos;
     let myself = mover == snapshot.me.id;
@@ -124,8 +125,9 @@ pub fn band_gain<A: Copy + PartialEq>(snapshot: &Snapshot<A>, mover: A, to: Poin
                 // loss it is, whether or not a step would do better.
                 return gain.min(0);
             }
-            gain
+            if myself && !can_step(to) { gain.min(0) } else { gain }
         }
+        Wanted::Away if myself && !can_step(to) => (after - before).min(0),
         Wanted::Away => after - before,
         Wanted::Anywhere => 0,
     }
@@ -230,10 +232,6 @@ mod tests {
         true
     }
 
-    fn nowhere(_: Point) -> bool {
-        false
-    }
-
     const KEEP: Band = Band { near: 3, far: 6 };
 
     #[test]
@@ -251,7 +249,8 @@ mod tests {
         let s = facing(Some(Point::new(2, 0)), Wanted::Within(ONE));
         let only_there = |p: Point| p == Point::new(1, 0);
         assert_eq!(band_gain(&s, 0, Point::new(1, 0), &only_there), 0);
-        assert_eq!(band_gain(&s, 0, Point::new(1, 0), &nowhere), 1, "with no step there, the move gains its cell");
+        let far = facing(Some(Point::new(5, 0)), Wanted::Within(ONE));
+        assert_eq!(band_gain(&far, 0, Point::new(4, 0), &|p| p == Point::new(4, 0)), 4, "with no step into reach, the move gains its cells");
         assert_eq!(band_gain(&s, 1, Point::new(1, 0), &only_there), 1, "a foe moved is not the mind stepping");
     }
 
@@ -263,6 +262,20 @@ mod tests {
         let s = facing(Some(Point::new(4, 0)), Wanted::Within(KEEP));
         assert_eq!(band_gain(&s, 0, Point::new(-6, 0), &anywhere), -4, "ten off, four past its band");
         assert_eq!(band_gain(&s, 0, Point::new(-1, 0), &anywhere), 0, "five off, still in it");
+    }
+
+    /// A move of its own onto a cell it would not step on, a hazard or
+    /// ground it cannot stand on, gains nothing, though it loses what it
+    /// loses; a foe carried there is not the mind standing there.
+    #[test]
+    fn a_move_of_its_own_onto_a_cell_it_would_not_step_on_gains_nothing() {
+        let not_there = |p: Point| p != Point::new(4, 0) && p != Point::new(-5, 0);
+        let s = facing(Some(Point::new(6, 0)), Wanted::Within(ONE));
+        assert_eq!(band_gain(&s, 0, Point::new(4, 0), &not_there), 0, "four cells nearer, onto a hazard");
+        assert_eq!(band_gain(&s, 0, Point::new(-5, 0), &not_there), -5, "and a loss is still a loss");
+        assert_eq!(band_gain(&s, 1, Point::new(4, 0), &not_there), 2, "a foe carried there");
+        let away = facing(Some(Point::new(2, 0)), Wanted::Away);
+        assert_eq!(band_gain(&away, 0, Point::new(-5, 0), &not_there), 0, "nor does a runner gain by it");
     }
 
     #[test]
