@@ -140,6 +140,11 @@ pub struct ItemView<A: Copy> {
     /// How much better off the actor would be wearing it than wearing what
     /// it would displace, when it can wear it at all. Above zero is better.
     pub gain: Option<i32>,
+    /// Whether the actor could use it once carried, by the rule that
+    /// decides what it may use of what it carries: its use asks for no
+    /// other thing and nobody has said to leave it alone. Told only to a
+    /// mind that uses and picks things up.
+    pub usable: bool,
 }
 
 /// A thing standing where the actor can see it that is neither an actor

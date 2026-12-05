@@ -97,11 +97,11 @@ impl Wits {
     }
 
     /// Whether a mind of these wits takes anything up from where it lies:
-    /// gear to put on, or something to throw, which it must both pick up
-    /// and throw to want. What [`Scavenge`](crate::ai::tactics::Scavenge)
+    /// gear to put on, or something to throw or to use, which it must both
+    /// pick up and throw or use to want. What [`Scavenge`](crate::ai::tactics::Scavenge)
     /// fetches for, and so what a kind needs to carry and wear at all.
     pub const fn takes_things(self) -> bool {
-        self.has(Wits::EQUIPS) || self.has(Wits::PICKS_UP.with(Wits::THROWS))
+        self.has(Wits::EQUIPS) || self.has(Wits::PICKS_UP.with(Wits::THROWS)) || self.has(Wits::PICKS_UP.with(Wits::USES))
     }
 
     /// These wits with `wit` added.
@@ -224,6 +224,16 @@ mod tests {
         assert_eq!(Wits::named("uses"), Some(Wits::USES));
         assert_eq!(Wits::SAPIENT.without(Wits::FLEES).with(Wits::FLEES), Wits::SAPIENT);
         assert_eq!(Wits::default(), Wits::SAPIENT, "a mind nobody flagged does what its brain asks");
+    }
+
+    /// A mind that uses things and picks them up takes things, as one that
+    /// does either alone does not.
+    #[test]
+    fn a_mind_that_uses_and_picks_up_takes_things() {
+        assert!(Wits::USES.with(Wits::PICKS_UP).takes_things());
+        assert!(!Wits::USES.takes_things());
+        assert!(!Wits::PICKS_UP.takes_things());
+        assert!(!Wits::ANIMAL.takes_things());
     }
 
     #[test]

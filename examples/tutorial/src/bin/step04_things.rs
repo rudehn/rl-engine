@@ -159,7 +159,7 @@ fn start(mut commands: Commands, seed: Res<Seed>, mut log: Log) {
                 .then(MeleeAdjacent)
                 .then(FleeWhenHurt::at(25))
                 .then(ThrowAtRange { chance_pct: 60 })
-                .then(Scavenge { reach: 9 })
+                .then(Scavenge { reach: 9, uses: false })
                 .then(Hunt)
                 .then(Idle { chance_pct: 30 }),
         ),

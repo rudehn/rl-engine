@@ -1411,13 +1411,30 @@ impl Belongings<'_, '_> {
         let told = |item: Entity| {
             let does = self.uses.get(item).ok()?;
             let uses = || does.on(crate::effects::TriggerKinds::USE);
-            (uses().next().is_some() && does.asks().is_none() && usable(item)).then(|| atglyph_rules::Carried {
+            (Self::choosable(does) && usable(item)).then(|| atglyph_rules::Carried {
                 item,
                 targeting: does.targeting(),
                 mends: uses().any(|t| t.effects.mends()),
             })
         };
         bag.items.iter().filter(own).filter_map(|item| told(*item)).collect()
+    }
+
+    /// Whether a thing doing `does` has a use a mind may choose: it has a
+    /// `use` trigger and that use asks for no other thing.
+    fn choosable(does: &Triggers) -> bool {
+        does.on(crate::effects::TriggerKinds::USE).next().is_some() && does.asks().is_none()
+    }
+
+    /// Whether `item`, lying about, would be a use `thinker` could make
+    /// once it carried it: [`Belongings::carried`]'s rule, asked of a thing
+    /// not yet in the bag and so not worn. Nothing for what is
+    /// [`LeftAlone`], which the caller leaves out, nor for a thing that can
+    /// be worn, which is used by wearing it.
+    fn usable_lying(&self, item: Entity) -> bool {
+        let Ok(does) = self.uses.get(item) else { return false };
+        let known_empty = self.charges.get(item).ok().is_some_and(|c| c.is_empty());
+        Self::choosable(does) && atglyph_rules::equip::may_use(true, known_empty, self.wearables.contains(item), false)
     }
 
     /// How much better `thinker` would be for wearing `item` in `shape`
@@ -1462,6 +1479,7 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
     let wits = thinking.snapshot().map(|s| s.wits).unwrap_or_default();
     let carried = if wits.has(atglyph_rules::Wits::USES) { belongings.carried(thinker) } else { Vec::new() };
     let mut items = Vec::new();
+    let uses = wits.has(atglyph_rules::Wits::PICKS_UP.with(atglyph_rules::Wits::USES));
     if wits.has(atglyph_rules::Wits::PICKS_UP) || wits.has(atglyph_rules::Wits::EQUIPS) {
         for (item, pos, on, wearable, score) in belongings.lying.iter().filter(|(item, ..)| !belongings.left_alone.contains(*item)) {
             let underfoot = pos.0 == thinking.at() && on.map(|m| m.0).unwrap_or(MapId::ZERO) == sight.current_map();
@@ -1470,7 +1488,8 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
             }
             let gain = wearable.filter(|_| score.is_some()).and_then(|shape| belongings.gain(thinker, item, shape));
             let throw_range = belongings.throws.of(thinker, item).map(|t| t.range);
-            items.push(atglyph_rules::ItemView { id: item, pos: pos.0, throw_range, gain });
+            let usable = uses && belongings.usable_lying(item);
+            items.push(atglyph_rules::ItemView { id: item, pos: pos.0, throw_range, gain, usable });
         }
     }
     if let Some(snapshot) = thinking.snapshot_mut() {

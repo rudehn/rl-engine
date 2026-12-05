@@ -2641,7 +2641,7 @@ mod tests {
             Faction(sides.theirs),
             Perception(8),
             Inventory::default(),
-            Mind(Arc::new(Brain::new().then(MeleeAdjacent).then(ThrowAtRange::default()).then(Scavenge { reach: 3 }))),
+            Mind(Arc::new(Brain::new().then(MeleeAdjacent).then(ThrowAtRange::default()).then(Scavenge { reach: 3, uses: false }))),
             Intelligence(wits),
         ));
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
@@ -2838,7 +2838,7 @@ mod tests {
                 Perception(8),
                 Inventory { items: vec![old] },
                 Equipped(worn),
-                Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))),
+                Mind(Arc::new(Brain::new().then(Scavenge { reach: 3, uses: false }))),
                 Intelligence(Wits::SAPIENT),
             ))
             .id();
@@ -2892,7 +2892,7 @@ mod tests {
                     Perception(8),
                     Inventory { items: vec![sword] },
                     Equipped(worn),
-                    Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))),
+                    Mind(Arc::new(Brain::new().then(Scavenge { reach: 3, uses: false }))),
                     Intelligence(Wits::SAPIENT),
                 ))
                 .id();
@@ -2939,7 +2939,7 @@ mod tests {
                 Perception(8),
                 Inventory { items: vec![old] },
                 Equipped(worn),
-                Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))),
+                Mind(Arc::new(Brain::new().then(Scavenge { reach: 3, uses: false }))),
                 Intelligence(Wits::SAPIENT),
             ))
             .id();
@@ -2977,7 +2977,7 @@ mod tests {
             .spawn((
                 (Actor, Blocks, Position(start.offset(3, 0)), Health::full(10), Faction(sides.theirs), Perception(8)),
                 (Inventory::default(), Equipped(Equipment::with_slot_count(1)), crate::items::OwnBlowScore(5)),
-                (Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))), Intelligence(Wits::SAPIENT)),
+                (Mind(Arc::new(Brain::new().then(Scavenge { reach: 3, uses: false }))), Intelligence(Wits::SAPIENT)),
             ))
             .id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
@@ -3013,7 +3013,7 @@ mod tests {
             .spawn((
                 (Actor, Blocks, Position(start.offset(3, 0)), Health::full(10), Faction(sides.theirs), Perception(8)),
                 (Inventory::default(), Equipped(Equipment::with_slot_count(1)), crate::items::OwnBlowScore(50), crate::combat::AddsOwnBlow),
-                (Mind(Arc::new(Brain::new().then(Scavenge { reach: 3 }))), Intelligence(Wits::SAPIENT)),
+                (Mind(Arc::new(Brain::new().then(Scavenge { reach: 3, uses: false }))), Intelligence(Wits::SAPIENT)),
             ))
             .id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
@@ -3318,6 +3318,28 @@ mod tests {
         assert!(app.world().get_entity(rod).is_err(), "the rod was taken, so the mind did choose it");
         assert_eq!(app.world().get::<Health>(player).unwrap().current, 30, "and nothing landed");
         assert!(app.world().get::<Health>(mind).is_some());
+    }
+
+    /// A mind that uses and picks things up walks to a rod lying in reach
+    /// and takes it, when its scavenging uses things; one that does not,
+    /// and one that is told to leave the rod alone, leave it lying.
+    #[test]
+    fn a_mind_that_uses_and_picks_up_walks_to_a_usable_thing_and_takes_it() {
+        use atglyph_rules::ai::tactics::Scavenge;
+        let fetch = |uses: bool, left_alone: bool| {
+            let (mut app, player, start, sides) = stocked();
+            let rod = thing(&mut app, ROD);
+            app.world_mut().entity_mut(rod).insert(Position(start.offset(5, 0)));
+            if left_alone {
+                app.world_mut().entity_mut(rod).insert(crate::items::LeftAlone);
+            }
+            let mind = carrier(&mut app, start.offset(3, 0), sides.theirs, 20, Wits::SAPIENT, vec![], Scavenge { reach: 5, uses });
+            wait_out(&mut app, player, 8);
+            app.world().get::<Inventory>(mind).unwrap().items.contains(&rod)
+        };
+        assert!(fetch(true, false), "it walked to the rod and took it");
+        assert!(!fetch(false, false), "a scavenger that does not use things leaves it");
+        assert!(!fetch(true, true), "and so does one told to leave it alone");
     }
 
     /// A thing that carries its user six cells, at most, to a cell on the

@@ -217,7 +217,7 @@ fn start(mut commands: Commands, seed: Res<Seed>, effect_kinds: Res<EffectKinds>
                 // crust when hurt.
                 .then(UseAbility::new(80))
                 .then(ThrowAtRange { chance_pct: 60 })
-                .then(Scavenge { reach: 9 })
+                .then(Scavenge { reach: 9, uses: false })
                 .then(Hunt)
                 .then(Idle { chance_pct: 30 }),
         ),

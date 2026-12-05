@@ -1661,7 +1661,8 @@ impl<A: Copy> Tactic<A> for ShootAtRange {
 }
 
 /// Fetch what is worth having from where it lies: gear better than what it
-/// wears, or something to throw while it carries nothing to throw.
+/// wears, something to throw while it carries nothing to throw, or, when
+/// `uses` is set, something it could use.
 ///
 /// Standing on it, it takes it: [`Decision::EquipFromGround`] for gear,
 /// which is quicker than picking up and putting on, and
@@ -1669,7 +1670,9 @@ impl<A: Copy> Tactic<A> for ShootAtRange {
 /// the nearest such thing no more than `reach` away, by the shortest walk
 /// round whatever is in the way. Gear takes [`Wits::EQUIPS`]; something to
 /// throw takes [`Wits::PICKS_UP`] and `Wits::THROWS`, since a knife it
-/// will never throw is not worth the walk.
+/// will never throw is not worth the walk. A thing to use takes
+/// [`Wits::PICKS_UP`] and `Wits::USES`, and is taken up as a missile is,
+/// by [`Decision::PickUp`].
 ///
 /// Where it sits in a brain says when it is worth the detour: above
 /// [`Hunt`], a thrower fetches a knife on its way into a fight; below it,
@@ -1678,17 +1681,25 @@ impl<A: Copy> Tactic<A> for ShootAtRange {
 pub struct Scavenge {
     /// The furthest it will go for something, in steps.
     pub reach: i32,
+    /// Whether it also wants a thing it could use: an [`ItemView`] that is
+    /// `usable`. Off, such a thing is left lying, so a game that sets it
+    /// only for a mind that weighs what it carries (`UseAbility::with_carried`)
+    /// does not fill a bag with what it will never use.
+    pub uses: bool,
 }
 
 impl Scavenge {
     /// Whether `item` is worth having to a mind that knows `snapshot`, and
     /// whether that is as gear.
-    fn wanted<A: Copy>(snapshot: &Snapshot<A>, item: &ItemView<A>) -> Option<Worth> {
+    fn wanted<A: Copy>(&self, snapshot: &Snapshot<A>, item: &ItemView<A>) -> Option<Worth> {
         if snapshot.wits.has(Wits::EQUIPS) && item.gain.is_some_and(|g| g > 0) {
             return Some(Worth::Gear);
         }
         let throws = snapshot.wits.has(Wits::PICKS_UP.with(Wits::THROWS));
-        (throws && item.throw_range.is_some() && snapshot.missiles.is_empty()).then_some(Worth::Missile)
+        if throws && item.throw_range.is_some() && snapshot.missiles.is_empty() {
+            return Some(Worth::Missile);
+        }
+        (self.uses && item.usable && snapshot.wits.has(Wits::PICKS_UP.with(Wits::USES))).then_some(Worth::Use)
     }
 }
 
@@ -1697,6 +1708,7 @@ impl Scavenge {
 enum Worth {
     Gear,
     Missile,
+    Use,
 }
 
 impl<A: Copy> Tactic<A> for Scavenge {
@@ -1707,13 +1719,13 @@ impl<A: Copy> Tactic<A> for Scavenge {
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         let s = ctx.snapshot;
         let me = s.me.pos;
-        if let Some((item, worth)) = s.items.iter().filter(|i| i.pos == me).find_map(|i| Self::wanted(s, i).map(|w| (i, w))) {
+        if let Some((item, worth)) = s.items.iter().filter(|i| i.pos == me).find_map(|i| self.wanted(s, i).map(|w| (i, w))) {
             return Some(match worth {
                 Worth::Gear => Decision::EquipFromGround(item.id),
-                Worth::Missile => Decision::PickUp,
+                Worth::Missile | Worth::Use => Decision::PickUp,
             });
         }
-        let target = s.items.iter().filter(|i| geometry::chebyshev(me, i.pos) <= self.reach).find(|i| Self::wanted(s, i).is_some())?;
+        let target = s.items.iter().filter(|i| geometry::chebyshev(me, i.pos) <= self.reach).find(|i| self.wanted(s, i).is_some())?;
         first_step(me, target.pos, self.reach + 2, ctx.can_step, &*ctx.fields).map(Decision::Step)
     }
 }
@@ -3380,8 +3392,8 @@ mod tests {
         let view_t = t.view(&r);
         let can_step = |p: Point| view_t.is_walkable(p);
         let mut rng = StdRng::seed_from_u64(3);
-        let blade = ItemView { id: 50, pos: Point::new(8, 5), throw_range: None, gain: Some(2) };
-        let rag = ItemView { id: 51, pos: Point::new(4, 5), throw_range: None, gain: Some(-1) };
+        let blade = ItemView { id: 50, pos: Point::new(8, 5), throw_range: None, gain: Some(2), usable: false };
+        let rag = ItemView { id: 51, pos: Point::new(4, 5), throw_range: None, gain: Some(-1), usable: false };
         let mut me = Point::new(5, 5);
         for turn in 0..16 {
             let mut s = Snapshot::alone(view(1, me.x, me.y, 10));
@@ -3397,7 +3409,7 @@ mod tests {
                 predict_at: &NoPredictAt,
                 rng: &mut rng,
             };
-            let decision = Scavenge { reach: 5 }.evaluate(&mut ctx);
+            let decision = Scavenge { reach: 5, uses: false }.evaluate(&mut ctx);
             match decision {
                 Some(Decision::Step(to)) => {
                     assert!(view_t.is_walkable(to) && geometry::is_adjacent(me, to), "turn {turn}: a step from {me:?} to {to:?}");
@@ -3420,7 +3432,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(3);
         let can_step = |_: Point| true;
         let mut decide = |s: &Snapshot<u32>| {
-            Scavenge { reach: 4 }.evaluate(&mut TacticCtx {
+            Scavenge { reach: 4, uses: false }.evaluate(&mut TacticCtx {
                 snapshot: s,
                 fields: &mut NoFields,
                 can_step: &can_step,
@@ -3432,7 +3444,7 @@ mod tests {
             })
         };
         let mut s = Snapshot::alone(view(1, 5, 5, 10));
-        s.items = vec![ItemView { id: 60, pos: Point::new(5, 5), throw_range: Some(5), gain: None }];
+        s.items = vec![ItemView { id: 60, pos: Point::new(5, 5), throw_range: Some(5), gain: None, usable: false }];
         assert_eq!(decide(&s), Some(Decision::PickUp), "underfoot, it is taken up");
         s.missiles = vec![missile(61, 5)];
         assert_eq!(decide(&s), None, "with one in hand, the next is left");
@@ -3441,6 +3453,63 @@ mod tests {
         assert_eq!(decide(&s), None, "an animal has no use for it");
         s.wits = Wits::SAPIENT.without(Wits::THROWS);
         assert_eq!(decide(&s), None, "nor has a mind that will not throw it");
+    }
+
+    /// Decides what a scavenger of `reach` four does with `items` at `me`.
+    fn scavenges(uses: bool, wits: Wits, me: Point, items: Vec<ItemView<u32>>) -> Option<Decision<u32>> {
+        let mut rng = StdRng::seed_from_u64(3);
+        let can_step = |_: Point| true;
+        let mut s = Snapshot::alone(view(1, me.x, me.y, 10));
+        s.wits = wits;
+        s.items = items;
+        Scavenge { reach: 4, uses }.evaluate(&mut TacticCtx {
+            snapshot: &s,
+            fields: &mut NoFields,
+            can_step: &can_step,
+            blocks_shot: &nothing_blocks,
+            blocks_burst: &|_| false,
+            bounds: arena(),
+            predict_at: &NoPredictAt,
+            rng: &mut rng,
+        })
+    }
+
+    fn usable_at(x: i32, y: i32) -> ItemView<u32> {
+        ItemView { id: 70, pos: Point::new(x, y), throw_range: None, gain: None, usable: true }
+    }
+
+    /// A scavenger that uses things walks to a thing it could use, and
+    /// takes it up where it lies.
+    #[test]
+    fn a_scavenger_that_uses_things_walks_to_a_usable_thing_in_reach() {
+        let me = Point::new(5, 5);
+        let walked = scavenges(true, Wits::SAPIENT, me, vec![usable_at(8, 5)]);
+        assert!(matches!(walked, Some(Decision::Step(to)) if geometry::chebyshev(to, Point::new(8, 5)) == 2), "a step toward it, got {walked:?}");
+        assert_eq!(scavenges(true, Wits::SAPIENT, me, vec![usable_at(5, 5)]), Some(Decision::PickUp), "underfoot, it is taken up");
+        assert_eq!(scavenges(true, Wits::SAPIENT, me, vec![usable_at(12, 5)]), None, "out of reach it is left");
+        let wits = Wits::MINDLESS.with(Wits::USES).with(Wits::PICKS_UP);
+        assert_eq!(scavenges(true, wits, me, vec![usable_at(5, 5)]), Some(Decision::PickUp), "using and picking up are all it takes");
+    }
+
+    /// Without `uses` a scavenger leaves a usable thing lying, and so does
+    /// one that cannot both pick up and use.
+    #[test]
+    fn a_scavenger_that_does_not_use_things_leaves_it_lying() {
+        let me = Point::new(5, 5);
+        assert_eq!(scavenges(false, Wits::SAPIENT, me, vec![usable_at(5, 5)]), None);
+        assert_eq!(scavenges(false, Wits::SAPIENT, me, vec![usable_at(8, 5)]), None);
+        assert_eq!(scavenges(true, Wits::SAPIENT.without(Wits::USES), me, vec![usable_at(5, 5)]), None, "no wits to use it");
+        assert_eq!(scavenges(true, Wits::SAPIENT.without(Wits::PICKS_UP), me, vec![usable_at(5, 5)]), None, "no wits to take it");
+    }
+
+    /// A thing that is not `usable`, one left alone or one asking for
+    /// another thing, is never wanted, however a scavenger uses things.
+    #[test]
+    fn a_thing_left_alone_or_that_asks_for_another_is_never_wanted() {
+        let me = Point::new(5, 5);
+        let not_usable = ItemView { usable: false, ..usable_at(5, 5) };
+        assert_eq!(scavenges(true, Wits::SAPIENT, me, vec![not_usable]), None);
+        assert_eq!(scavenges(true, Wits::SAPIENT, me, vec![ItemView { usable: false, ..usable_at(7, 5) }]), None, "nor is it walked to");
     }
 
     /// An actor with nothing to use never reaches for one.

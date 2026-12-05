@@ -270,7 +270,7 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
             brain = brain.then(flee);
         }
         if let Some(reach) = chain.scavenge_reach.filter(|_| can.wits.takes_things()) {
-            brain = brain.then(Scavenge { reach });
+            brain = brain.then(Scavenge { reach, uses: carried });
         }
         brain = brain.with_all(before_hunt);
         if !instead_of_hunt.is_empty() {
@@ -351,6 +351,19 @@ mod tests {
         assert!(!names(&witless).contains(&"use_ability"), "without the wits to use things, none");
         let off: Brain<u32> = EVERY.brain(bare).build();
         assert!(!names(&off).contains(&"use_ability"), "and a game that does not opt in is as before");
+    }
+
+    /// A kind that uses and picks things up, and nothing else a scavenger
+    /// fetches for, gets a `scavenge` in the standard place.
+    #[test]
+    fn a_standard_brain_that_uses_carried_things_scavenges_for_them() {
+        let chain = Standard { uses_carried: true, ..EVERY };
+        let user = Repertoire { wits: Wits::MINDLESS.with(Wits::USES).with(Wits::PICKS_UP), abilities: false, ..capable() };
+        let brain: Brain<u32> = chain.brain(user).build();
+        assert!(names(&brain).contains(&"scavenge"), "{:?}", names(&brain));
+        let only_uses = Repertoire { wits: Wits::MINDLESS.with(Wits::USES), abilities: false, ..capable() };
+        let brain: Brain<u32> = chain.brain(only_uses).build();
+        assert!(!names(&brain).contains(&"scavenge"), "using alone fetches nothing");
     }
 
     #[test]
