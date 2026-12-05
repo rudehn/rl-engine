@@ -66,8 +66,12 @@ impl Odds {
     }
 
     /// The chance as a whole percent, rounded to nearest, for a panel.
+    /// Only a certain hit reads 100 and only a certain miss reads 0: a chance
+    /// that would round to either end reads 99 or 1, so a panel never
+    /// promises what the roll can break.
     pub fn percent(&self) -> u32 {
-        (self.hits * 100 + self.out_of / 2) / self.out_of
+        let rounded = (self.hits * 100 + self.out_of / 2) / self.out_of;
+        if self.hits == 0 || self.hits == self.out_of { rounded } else { rounded.clamp(1, 99) }
     }
 
     /// One draw: whether this attack lands.
@@ -326,6 +330,26 @@ mod tests {
         assert_eq!(Odds::new(2, 3, Vec::new()).percent(), 67);
         assert_eq!(Odds::new(9, 0, Vec::new()).out_of, 1, "an empty denominator is one, not a panic");
         assert_eq!(Odds::new(9, 4, Vec::new()).hits, 4, "never more hits than outcomes");
+    }
+
+    /// Only a hit that cannot miss reads 100, and only one that cannot land
+    /// reads 0: a chance that rounds to either end shows the step short of
+    /// it, so a panel never promises what the roll may break.
+    #[test]
+    fn percent_shows_the_ends_only_for_what_is_certain() {
+        assert_eq!(Odds::new(199, 200, Vec::new()).percent(), 99, "one miss in two hundred is not certain");
+        assert_eq!(Odds::new(999, 1000, Vec::new()).percent(), 99);
+        assert_eq!(Odds::new(1, 200, Vec::new()).percent(), 1, "one hit in two hundred is not hopeless");
+        assert_eq!(Odds::new(1, 1000, Vec::new()).percent(), 1);
+        assert_eq!(Odds::new(200, 200, Vec::new()).percent(), 100, "a certain hit");
+        assert_eq!(Odds::new(0, 200, Vec::new()).percent(), 0, "a certain miss");
+        for out_of in 1..=400 {
+            for hits in 0..=out_of {
+                let shown = Odds::new(hits, out_of, Vec::new()).percent();
+                assert_eq!(shown == 100, hits == out_of, "{hits} in {out_of} reads {shown}");
+                assert_eq!(shown == 0, hits == 0, "{hits} in {out_of} reads {shown}");
+            }
+        }
     }
 
     /// A d20 model: d20 + accuracy against 10 + evasion, a natural 1
