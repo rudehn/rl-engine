@@ -4,6 +4,7 @@ use std::any::Any;
 use std::fmt::Debug;
 
 use atglyph_core::{GridRect, Point};
+use atglyph_grid::Footprint;
 use rand::rngs::StdRng;
 
 use crate::ability::AbilityId;
@@ -12,6 +13,7 @@ use crate::work::Work;
 use crate::ai::band::Wants;
 use crate::ai::snapshot::Snapshot;
 use crate::ai::tactics::Station;
+use crate::ai::valuation::{Expected, UseKey};
 
 /// An action of the game's own, chosen by a tactic of the game's own.
 ///
@@ -215,6 +217,39 @@ impl Fields for NoFields {
     }
 }
 
+/// What a use would do to its user aimed so that it lands as a footprint
+/// does: carry it to the cell its flight came to rest on, or open the
+/// ground along it.
+///
+/// Asked by the tactic on the footprint it already worked out for each
+/// cell it tries, so there is still one footprint rule. What a use does to
+/// whoever stands under it is read from
+/// [`Snapshot::predicted`](crate::ai::Snapshot::predicted), per actor; this
+/// is what depends on the cell it is aimed at instead, which no actor
+/// stands for: a blink at an empty cell, a tunnel through a wall.
+///
+/// A trait so the rules stay free of the world they are asked of: the
+/// Bevy layer answers it from each effect's own prediction.
+pub trait PredictAt<A> {
+    /// What each effect of the use `key` would do to its user, aimed to
+    /// land as `shape`, with the chance it lands; an effect that cannot
+    /// tell by the aim says [`Impact::Unknown`](crate::ai::Impact::Unknown)
+    /// of its user, and is weighed as nothing here. Empty when nothing is
+    /// known.
+    fn at(&self, key: UseKey<A>, shape: &Footprint) -> Vec<Expected>;
+}
+
+/// Nothing foreseen by the aim: for a test, or a game with no use whose
+/// outcome depends on the cell it is aimed at.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPredictAt;
+
+impl<A> PredictAt<A> for NoPredictAt {
+    fn at(&self, _: UseKey<A>, _: &Footprint) -> Vec<Expected> {
+        Vec::new()
+    }
+}
+
 /// Everything a tactic may consult.
 pub struct TacticCtx<'a, A: Copy> {
     /// What the actor knows.
@@ -234,6 +269,9 @@ pub struct TacticCtx<'a, A: Copy> {
     pub blocks_burst: &'a dyn Fn(Point) -> bool,
     /// The tiles a shape may be resolved within.
     pub bounds: GridRect,
+    /// What a use would do to this actor by the cell it is aimed at;
+    /// [`NoPredictAt`] where nothing is.
+    pub predict_at: &'a dyn PredictAt<A>,
     /// This actor's stream for the turn.
     pub rng: &'a mut StdRng,
 }

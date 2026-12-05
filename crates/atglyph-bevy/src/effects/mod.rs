@@ -29,6 +29,7 @@ pub use triggers::*;
 use std::collections::BTreeMap;
 
 use atglyph_core::Point;
+use atglyph_grid::Footprint;
 use atglyph_rules::Names;
 use atglyph_rules::ability::AbilityId;
 use atglyph_rules::ability::RawValue;
@@ -438,6 +439,24 @@ pub trait Effect: Send + Sync + 'static {
         let _ = (on, user, ctx);
         Prospect::UNKNOWN
     }
+
+    /// What landing this as `shape` would do to `user` by the cell it was
+    /// aimed at, which no actor under it stands for: its user carried to
+    /// where its flight came to rest, or the ground along it opened.
+    ///
+    /// Asked by a mind's tactic for each cell it tries, on the footprint it
+    /// already worked out, beside what [`predict`](Self::predict) says of
+    /// whoever stands under it, and only `on_user` is read. Unknown unless
+    /// the effect says, so one whose outcome does not hang on the aim adds
+    /// nothing to it. The engine's `Teleport` says; a game's own blink
+    /// says [`Impact::Moves`](atglyph_rules::ai::Impact::Moves) to the cell
+    /// it would land on, and its tunnel
+    /// [`Impact::Opens`](atglyph_rules::ai::Impact::Opens). Read from the
+    /// world as it stands, and nothing rolled.
+    fn predict_at(&self, user: &ActorView<Entity>, shape: &Footprint, ctx: &PredictCtx<'_>) -> Prospect {
+        let _ = (user, shape, ctx);
+        Prospect::UNKNOWN
+    }
 }
 
 /// What an effect is asked what it would do with.
@@ -578,6 +597,12 @@ impl Effects {
     /// [`Effect::predict`], with the chance it lands.
     pub fn predict(&self, on: &ActorView<Entity>, user: &ActorView<Entity>, ctx: &PredictCtx<'_>) -> Vec<Expected> {
         self.0.iter().map(|b| Expected { chance: b.chance, outcome: b.effect.predict(on, user, ctx) }).collect()
+    }
+
+    /// What each of these would do to `user` landed as `shape`, by
+    /// [`Effect::predict_at`], with the chance it lands.
+    pub fn predict_at(&self, user: &ActorView<Entity>, shape: &Footprint, ctx: &PredictCtx<'_>) -> Vec<Expected> {
+        self.0.iter().map(|b| Expected { chance: b.chance, outcome: b.effect.predict_at(user, shape, ctx) }).collect()
     }
 
     /// Lands every effect on `landing`, rolling each that may miss.

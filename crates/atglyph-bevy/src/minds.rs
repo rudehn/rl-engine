@@ -31,6 +31,7 @@ use atglyph_rules::ai::tactics::{Herded, Movement, Moving, OnGround, OnRounds, S
 use atglyph_rules::ai::{StepAs, Trail, sort_roster, step_as};
 use atglyph_rules::{ActorView, Brain, Choice, Decision, MovementProfile, Snapshot, TacticCtx, Wits};
 use bevy::ecs::lifecycle::HookContext;
+use bevy::ecs::system::SystemState;
 use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
@@ -1307,18 +1308,14 @@ impl crate::seed::StreamDomain for MindDomain {
 /// does at its moments.
 type Shown = (&'static Position, Option<&'static OnMap>, &'static crate::effects::Triggers);
 
-/// The shared state a mind reads and the stream it draws from.
+/// What a mind reads as it decides, and nothing it changes, so what a use
+/// would do by its aim can be asked of the whole world beside it.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct MindWorld<'w, 's> {
-    fields: ResMut<'w, FlowFields>,
-    rng: ResMut<'w, MindRng>,
+    /// The hazards a mind will not step on.
+    thinking: Res<'w, Thinking>,
     map: Res<'w, WorldMap>,
     occupancy: Res<'w, Occupancy>,
-    /// What blocks and is no actor: what stands, for the fields.
-    standing: Query<'w, 's, (), (With<Blocks>, Without<Actor>)>,
-    /// Every shown prop that does something at a moment, for the traps a
-    /// wary mind steps round.
-    traps: Query<'w, 's, Shown, (With<crate::props::Prop>, Without<crate::props::Hidden>)>,
     /// Whose side gives way, and whether to minds.
     bumps: Option<Res<'w, crate::bump::BumpRules>>,
     /// How sides stand to each other, for who is neutral to whom.
@@ -1328,6 +1325,10 @@ pub(crate) struct MindWorld<'w, 's> {
     /// What anyone passes, for whether a swap puts the other where it can
     /// stand.
     passers: Query<'w, 's, &'static Passes>,
+    /// Who is on duty: walking a round, or holding a cell.
+    duties: Query<'w, 's, (Option<&'static Rounds>, Option<&'static Moves>)>,
+    /// The mind holding the turn.
+    minds: Query<'w, 's, Deciding, With<MyTurn>>,
 }
 
 /// A mind chose something of the game's own: what its tactic returned,
@@ -1395,16 +1396,44 @@ pub(crate) struct MindIntents<'w> {
 }
 
 /// The mind holding the turn, as the decision reads it.
-type Deciding = (
-    &'static Mind,
-    &'static Position,
-    Option<&'static Profile>,
-    Option<&'static Intelligence>,
-    Option<&'static Passes>,
-    &'static mut CameFrom,
-    &'static mut LastTactic,
-    &'static mut Trails,
-);
+type Deciding = (&'static Mind, &'static Position, Option<&'static Profile>, Option<&'static Intelligence>, Option<&'static Passes>);
+
+/// The mind holding the turn, as deciding changes it: where it stands and
+/// what it passes, and what it keeps of its turns.
+type Keeping = (&'static Position, Option<&'static Passes>, &'static mut CameFrom, &'static mut LastTactic, &'static mut Trails);
+
+/// What deciding a turn changes: the fields walked by, the snapshot
+/// closed, the turn claimed, the record of what the mind did and the
+/// intent it writes.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Minding<'w, 's> {
+    thinking: ResMut<'w, Thinking>,
+    intents: MindIntents<'w>,
+    acting: ResMut<'w, Acting>,
+    fields: ResMut<'w, FlowFields>,
+    map: Res<'w, WorldMap>,
+    occupancy: Res<'w, Occupancy>,
+    /// What blocks and is no actor: what stands, for the fields.
+    standing: Query<'w, 's, (), (With<Blocks>, Without<Actor>)>,
+    /// Every shown prop that does something at a moment, for the traps a
+    /// wary mind steps round.
+    traps: Query<'w, 's, Shown, (With<crate::props::Prop>, Without<crate::props::Hidden>)>,
+    /// The mind holding the turn, and what it keeps of its turns.
+    minds: Query<'w, 's, Keeping, With<MyTurn>>,
+}
+
+/// What a mind decided, with everything carrying it out needs that was
+/// read while it decided.
+struct Decided {
+    decision: Decision<Entity>,
+    /// The name of the tactic that decided.
+    tactic: Option<&'static str>,
+    /// Whom it would follow through a way to another map, for a mind that
+    /// follows through.
+    trail: Option<Vec<Entity>>,
+    /// How a step is taken, and whom a swap trades places with.
+    step: Option<(StepAs, Option<Entity>)>,
+}
 
 /// Lets the mind holding the turn decide it, from the snapshot the
 /// perceive stage filled.
@@ -1413,19 +1442,36 @@ type Deciding = (
 /// contributors ran in cannot reach a tactic. A game that decides for an
 /// actor itself claims it in [`TurnSet::Decide`](crate::plugin::TurnSet::Decide),
 /// and the stage never opens for that actor.
-pub(crate) fn decide_minds(
-    mut thinking: ResMut<Thinking>,
-    mut intents: MindIntents,
-    mut acting: ResMut<Acting>,
-    mut world: MindWorld,
-    mut minds: Query<Deciding, With<MyTurn>>,
-    duties: Query<(Option<&Rounds>, Option<&Moves>)>,
-) {
+///
+/// Exclusive, in three steps: the fields are brought up to date and the
+/// snapshot closed; the mind decides over the world as it stands, read and
+/// never changed, so a tactic may ask what a use would do by its aim of
+/// every effect's own prediction, which reads the whole world; and what it
+/// decided is carried out.
+pub(crate) fn decide_minds(world: &mut World, minding: &mut SystemState<Minding>, reading: &mut SystemState<MindWorld>) -> Result {
+    let Some((thinker, mut snapshot)) = begin_deciding(minding.get_mut(world)?) else { return Ok(()) };
+    snapshot.sort();
+    let decided = world.resource_scope(|world, mut fields: Mut<FlowFields>| {
+        world.resource_scope(|world, mut rng: Mut<MindRng>| {
+            let world: &World = world;
+            Ok::<_, BevyError>(decide(world, reading.get(world)?, thinker, &snapshot, &mut fields, &mut rng.0))
+        })
+    })?;
+    if let Some(decided) = decided {
+        carry_out(minding.get_mut(world)?, thinker, decided);
+    }
+    Ok(())
+}
+
+/// Brings the fields up to what stands and the traps shown, and closes the
+/// snapshot of the mind holding the turn, or gets it out of where it cannot
+/// stand and closes nothing.
+fn begin_deciding(mut m: Minding) -> Option<(Entity, Snapshot<Entity>)> {
     // Before anything returns early: a change is seen once, by the run of
     // this system that comes after it, whether or not a mind decides then.
-    if world.occupancy.is_changed() {
-        let standing = world.occupancy.iter().filter(|(_, e)| world.standing.contains(*e)).map(|(p, _)| p).collect();
-        world.fields.see_standing(standing);
+    if m.occupancy.is_changed() {
+        let standing = m.occupancy.iter().filter(|(_, e)| m.standing.contains(*e)).map(|(p, _)| p).collect();
+        m.fields.see_standing(standing);
     }
     // Every run, and not on a change: a trap is shown, hidden, spent,
     // carried off or left behind on another map by as many different
@@ -1434,33 +1480,40 @@ pub(crate) fn decide_minds(
     // each carries `Triggers` whether it has a moment to answer or not: a
     // read of each, far cheaper than one flood, and the fields are thrown
     // away only when the cells it finds differ.
-    let here = world.map.current();
+    let here = m.map.current();
     let live = |t: &crate::effects::Trigger| t.on == crate::effects::TriggerKinds::ENTERED && t.fires != Some(0);
     let traps =
-        world.traps.iter().filter(|(_, on, triggers)| on.map_or(MapId::ZERO, |m| m.0) == here && triggers.0.iter().any(live)).map(|(at, ..)| at.0).collect();
-    world.fields.see_traps(traps);
-    let Some((thinker, mut snapshot)) = thinking.close() else { return };
-    let Ok((mind, my_pos, profile, intelligence, passes, mut came_from, mut doing, mut trails)) = minds.get_mut(thinker) else { return };
+        m.traps.iter().filter(|(_, on, triggers)| on.map_or(MapId::ZERO, |m| m.0) == here && triggers.0.iter().any(live)).map(|(at, ..)| at.0).collect();
+    m.fields.see_traps(traps);
+    let (thinker, snapshot) = m.thinking.close()?;
+    let Ok((my_pos, passes, mut came_from, mut doing, _)) = m.minds.get_mut(thinker) else { return None };
     let passes = passes.copied().unwrap_or_default();
     // Put where it cannot stand, it thinks of nothing but getting out.
-    if crate::falling::stranded(&world.map, my_pos.0, passes) {
-        if acting.claim_decision(thinker) {
+    if crate::falling::stranded(&m.map, my_pos.0, passes) {
+        if m.acting.claim_decision(thinker) {
             came_from.0 = None;
             doing.0 = None;
-            match crate::falling::ashore(&world.map, &world.occupancy, my_pos.0, passes) {
+            match crate::falling::ashore(&m.map, &m.occupancy, my_pos.0, passes) {
                 Some(way) => {
-                    intents.flounders.write(Intent::new(thinker, crate::falling::Flounder(way)));
+                    m.intents.flounders.write(Intent::new(thinker, crate::falling::Flounder(way)));
                 }
                 None => {
-                    intents.waits.write(Intent::new(thinker, Wait));
+                    m.intents.waits.write(Intent::new(thinker, Wait));
                 }
             }
         }
-        return;
+        return None;
     }
-    let thinking = &*thinking;
-    let MindWorld { fields, rng, map, occupancy, bumps, rules, sides, passers, .. } = &mut world;
-    let (fields, rng, map, occupancy) = (&mut **fields, &mut **rng, &**map, &**occupancy);
+    Some((thinker, snapshot))
+}
+
+/// What `thinker` decides over `snapshot`, reading `world` and changing
+/// nothing in it but the fields it walks by and the stream it draws from.
+fn decide(world: &World, r: MindWorld, thinker: Entity, snapshot: &Snapshot<Entity>, fields: &mut FlowFields, rng: &mut rand::rngs::StdRng) -> Option<Decided> {
+    let MindWorld { thinking, map, occupancy, bumps, rules, sides, passers, duties, minds } = &r;
+    let Ok((mind, my_pos, profile, intelligence, passes)) = minds.get(thinker) else { return None };
+    let passes = passes.copied().unwrap_or_default();
+    let (map, occupancy) = (&**map, &**occupancy);
     // Who gives way to this mind: one neutral to it of a side the bump
     // rules name, when they say minds step past too, and never to a mind
     // of such a side itself, so two of them do not shuffle round each other;
@@ -1495,7 +1548,6 @@ pub(crate) fn decide_minds(
     };
     let wits = intelligence.map(|i| i.0).unwrap_or_default();
     let opens_doors = wits.has(Wits::OPENS_DOORS);
-    snapshot.sort();
 
     // A closed door is a step for a mind that opens doors, since stepping
     // into one opens it, and a wall for one that does not; a locked one is
@@ -1513,48 +1565,68 @@ pub(crate) fn decide_minds(
     let blocks_burst = |p: Point| map.blocks_projectiles(p);
     let wary = wits.has(Wits::WARY);
     let mut walking = Walking { fields, map, profile: profile.map(|p| p.0).unwrap_or_default(), opens_doors, wary, passes };
+    // What a use would do to it by the cell it is aimed at, asked of each
+    // effect over the world as it stands.
+    let foreseen = crate::ability::ForeseenAt { world, user: &snapshot.me };
     let mut ctx = TacticCtx {
-        snapshot: &snapshot,
+        snapshot,
         fields: &mut walking,
         can_step: &can_step,
         blocks_shot: &blocks_shot,
         blocks_burst: &blocks_burst,
         bounds: map.window_tiles(),
-        rng: &mut rng.0,
+        predict_at: &foreseen,
+        rng,
     };
     let (decision, which) = match mind.0.deciding(&mut ctx) {
         Some((decision, tactic)) => (decision, Some(tactic)),
         None => (Decision::Wait, None),
     };
-    if !acting.claim_decision(thinker) {
-        return;
-    }
-    came_from.0 = None;
-    doing.0 = which.map(|tactic| tactic.name());
-    if wits.has(Wits::FOLLOWS_THROUGH) {
+    let trail = wits.has(Wits::FOLLOWS_THROUGH).then(|| {
         let after = which.and_then(|tactic| tactic.keeps_with()) == Some(Station::Enemies);
         let beside = mind.0.keeps_with_allies();
         let enemies = snapshot.enemies.iter().filter(|_| after);
         let allies = snapshot.allies.iter().filter(|_| beside);
-        trails.0 = enemies.chain(allies).map(|seen| seen.id).collect();
+        enemies.chain(allies).map(|seen| seen.id).collect()
+    });
+    // A step onto a shut door is the turn spent opening it: the door is
+    // its own action, and the mind knows what it is walking into.
+    let step = match decision {
+        Decision::Step(to) => {
+            let how = step_as(my_pos.0, to, gives_way(to), map.opens(to).is_some() && !passes.shut_doors);
+            Some((how, matches!(how, StepAs::Swap).then(|| occupancy.at(to)[0])))
+        }
+        _ => None,
+    };
+    Some(Decided { decision, tactic: which.map(|tactic| tactic.name()), trail, step })
+}
+
+/// Claims `thinker`'s turn for what it `decided`, and writes it.
+fn carry_out(mut m: Minding, thinker: Entity, decided: Decided) {
+    if !m.acting.claim_decision(thinker) {
+        return;
     }
-    match decision {
-        // A step onto a shut door is the turn spent opening it: the door is
-        // its own action, and the mind knows what it is walking into.
-        Decision::Step(to) => match step_as(my_pos.0, to, gives_way(to), map.opens(to).is_some() && !passes.shut_doors) {
-            StepAs::Swap => {
+    let Ok((my_pos, _, mut came_from, mut doing, mut trails)) = m.minds.get_mut(thinker) else { return };
+    came_from.0 = None;
+    doing.0 = decided.tactic;
+    if let Some(trail) = decided.trail {
+        trails.0 = trail;
+    }
+    let intents = &mut m.intents;
+    match decided.decision {
+        Decision::Step(_) => match decided.step {
+            Some((StepAs::Swap, Some(other))) => {
                 came_from.0 = Some(my_pos.0);
-                let other = occupancy.at(to)[0];
                 intents.swaps.write(Intent::new(thinker, crate::bump::Swap(other)));
             }
-            StepAs::Open(d) => {
+            Some((StepAs::Open(d), _)) => {
                 intents.opens.write(Intent::new(thinker, Open(d)));
             }
-            StepAs::Step(d) => {
+            Some((StepAs::Step(d), _)) => {
                 came_from.0 = Some(my_pos.0);
                 intents.moves.write(Intent::new(thinker, Step(d)));
             }
-            StepAs::Wait => {
+            _ => {
                 intents.waits.write(Intent::new(thinker, Wait));
             }
         },
@@ -2963,10 +3035,25 @@ mod tests {
     /// An arena with items, their charges and the engine's effects, the two
     /// sides, and a player of thirty at `start`.
     fn stocked() -> (App, Entity, Point, crate::testing::TwoSides) {
+        stocked_foreseeing(false)
+    }
+
+    /// [`stocked`], and with `foreseeing` abilities too, none of them
+    /// known, so what a use would do is foreseen as a game with abilities
+    /// foresees it.
+    fn stocked_foreseeing(foreseeing: bool) -> (App, Entity, Point, crate::testing::TwoSides) {
         use crate::app::EngineApp;
         let (mut app, start, _) = arena();
         app.add_plugins((crate::items::ItemsPlugin, crate::effects::EffectsPlugin));
         app.add_engine_effects();
+        if foreseeing {
+            let abilities = {
+                let world = app.world();
+                let names = world.resource::<crate::registries::Registries>().names();
+                crate::ability::Abilities::load("[]", world.resource::<crate::effects::EffectKinds>(), &names).expect("no abilities load")
+            };
+            app.add_plugins(crate::ability::AbilitiesPlugin).insert_resource(abilities);
+        }
         let sides = crate::testing::two_sides(&mut app);
         let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), Health::full(30), Faction(sides.ours))).id();
         (app, player, start, sides)
@@ -3230,6 +3317,73 @@ mod tests {
         assert!(app.world().get_entity(rod).is_err(), "the rod was taken, so the mind did choose it");
         assert_eq!(app.world().get::<Health>(player).unwrap().current, 30, "and nothing landed");
         assert!(app.world().get::<Health>(mind).is_some());
+    }
+
+    /// A thing that carries its user six cells, at most, to a cell on the
+    /// ground.
+    const BLINK: &str = r#"[(on: "use", targeting: (mode: Bolt(range: 6), aim: Ground), effects: [(kind: "Teleport")])]"#;
+
+    /// A mind `off` cells east of the player at `hp` of twenty, carrying a
+    /// blink and weighing it before `then`, and where it stood after its
+    /// first turn, with whether that turn was the blink.
+    fn blinks(off: i32, hp: i32, then: impl FnOnce(Brain<Entity>) -> Brain<Entity>) -> (Point, Point, bool) {
+        use atglyph_rules::ai::tactics::UseAbility;
+        let (mut app, player, start, sides) = stocked_foreseeing(true);
+        let blink = thing(&mut app, BLINK);
+        let brain = then(Brain::new().then(UseAbility::new(100).with_carried()));
+        let mind = app
+            .world_mut()
+            .spawn((
+                (Actor, Blocks, Position(start.offset(off, 0)), Health { current: hp, max: 20 }, Faction(sides.theirs), Perception(10)),
+                (Inventory { items: vec![blink] }, Mind(Arc::new(brain)), Intelligence(Wits::SAPIENT)),
+            ))
+            .id();
+        let from = start.offset(off, 0);
+        for _ in 0..8 {
+            let used = wait_out(&mut app, player, 1).contains(&ItemEvent::Used { actor: mind, item: blink });
+            let at = app.world().get::<Position>(mind).unwrap().0;
+            if used || at != from {
+                return (start, at, used);
+            }
+        }
+        panic!("the mind never moved");
+    }
+
+    /// A brawler with a foe five off, past a step, blinks to its side,
+    /// stopping short of the body.
+    #[test]
+    fn a_melee_mind_blinks_toward_a_foe_it_cannot_reach_this_turn() {
+        let (start, at, used) = blinks(5, 20, |b| b.then(MeleeAdjacent).then(Hunt));
+        assert!(used, "it blinked");
+        assert_eq!(at, start.offset(1, 0), "to the foe's side");
+    }
+
+    /// Two off, a step reaches the foe, and a blink never stands in for one.
+    #[test]
+    fn a_melee_mind_steps_rather_than_blinks_when_a_step_reaches() {
+        let (start, at, used) = blinks(2, 20, |b| b.then(MeleeAdjacent).then(Hunt));
+        assert!(!used, "it did not blink");
+        assert_eq!(at, start.offset(1, 0), "it stepped");
+    }
+
+    /// A keeper caught beside its foe blinks back out into its band, four
+    /// to eight off, which no step would reach.
+    #[test]
+    fn a_keeping_mind_blinks_back_into_its_band() {
+        use atglyph_rules::ai::tactics::{Gap, Keep, Station};
+        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false };
+        let (start, at, used) = blinks(1, 20, |b| b.then(keep));
+        assert!(used, "it blinked");
+        assert_eq!(at, start.offset(7, 0), "six cells straight away");
+    }
+
+    /// A brawler hurt past its flight blinks away as far as it reaches.
+    #[test]
+    fn a_fleeing_mind_blinks_away() {
+        use atglyph_rules::ai::tactics::FleeWhenHurt;
+        let (start, at, used) = blinks(2, 4, |b| b.then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent));
+        assert!(used, "it blinked");
+        assert_eq!(at, start.offset(8, 0), "six cells straight away");
     }
 
     #[test]

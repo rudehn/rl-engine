@@ -106,9 +106,10 @@ fn foes<A: Copy>(snapshot: &Snapshot<A>) -> impl Iterator<Item = (Option<A>, Poi
 /// sight. Within a band, the gain is how far that distance lay outside the
 /// band before less how far it lies outside after, whoever moved; running
 /// [`Away`](Wanted::Away), it is the distance gained; wanting nothing, or
-/// with no foe and no trail, nought. A move of its own is worth nothing
-/// when some cell beside it that `can_step` allows already lies in the
-/// band, so a blink never stands in for a step.
+/// with no foe and no trail, nought. A move of its own gains nothing when
+/// some cell beside it that `can_step` allows already lies in the band, so
+/// a blink never stands in for a step, though one that loses ground is
+/// still that loss.
 pub fn band_gain<A: Copy + PartialEq>(snapshot: &Snapshot<A>, mover: A, to: Point, can_step: &dyn Fn(Point) -> bool) -> i32 {
     let me = snapshot.me.pos;
     let myself = mover == snapshot.me.id;
@@ -117,10 +118,13 @@ pub fn band_gain<A: Copy + PartialEq>(snapshot: &Snapshot<A>, mover: A, to: Poin
     let after = if myself { nearest(to, false) } else { nearest(me, true) }.unwrap_or(before);
     match snapshot.wanted {
         Wanted::Within(band) => {
+            let gain = band.gap(before) - band.gap(after);
             if myself && Direction::ALL.into_iter().map(|d| me + d.offset()).any(|p| can_step(p) && nearest(p, false).is_some_and(|d| band.holds(d))) {
-                return 0;
+                // Only a gain is held back: a move that loses ground is the
+                // loss it is, whether or not a step would do better.
+                return gain.min(0);
             }
-            band.gap(before) - band.gap(after)
+            gain
         }
         Wanted::Away => after - before,
         Wanted::Anywhere => 0,
@@ -241,7 +245,7 @@ mod tests {
     }
 
     /// A blink never stands in for a step: a cell already in the band one
-    /// step off makes any move of its own worth nothing.
+    /// step off makes any gain of its own worth nothing.
     #[test]
     fn a_step_already_in_reach_makes_a_move_worth_nothing() {
         let s = facing(Some(Point::new(2, 0)), Wanted::Within(ONE));
@@ -249,6 +253,16 @@ mod tests {
         assert_eq!(band_gain(&s, 0, Point::new(1, 0), &only_there), 0);
         assert_eq!(band_gain(&s, 0, Point::new(1, 0), &nowhere), 1, "with no step there, the move gains its cell");
         assert_eq!(band_gain(&s, 1, Point::new(1, 0), &only_there), 1, "a foe moved is not the mind stepping");
+    }
+
+    /// Only a gain is held back where a step would do: a move of its own
+    /// that loses ground is still the loss it is, so a keeper in its band
+    /// never blinks out of it.
+    #[test]
+    fn a_keeper_in_its_band_blinking_out_of_it_scores_negative() {
+        let s = facing(Some(Point::new(4, 0)), Wanted::Within(KEEP));
+        assert_eq!(band_gain(&s, 0, Point::new(-6, 0), &anywhere), -4, "ten off, four past its band");
+        assert_eq!(band_gain(&s, 0, Point::new(-1, 0), &anywhere), 0, "five off, still in it");
     }
 
     #[test]

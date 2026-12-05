@@ -1136,6 +1136,38 @@ pub(crate) fn predict_abilities(world: &mut World) {
     }
 }
 
+/// What a use the mind holding the turn could make would do to it by the
+/// cell it is aimed at, asked of each effect's own
+/// [`predict_at`](crate::effects::Effect::predict_at) over the world as it
+/// stands: an ability's effects, or a carried thing's use with the thing's
+/// own bonus, as [`predict_abilities`] asks them per actor.
+pub(crate) struct ForeseenAt<'w> {
+    /// The world, read and never changed.
+    pub(crate) world: &'w World,
+    /// The mind making the use.
+    pub(crate) user: &'w atglyph_rules::ai::ActorView<Entity>,
+}
+
+impl atglyph_rules::ai::PredictAt<Entity> for ForeseenAt<'_> {
+    fn at(&self, key: atglyph_rules::ai::UseKey<Entity>, shape: &atglyph_grid::Footprint) -> Vec<atglyph_rules::ai::Expected> {
+        let world = self.world;
+        if !world.contains_resource::<crate::registries::Registries>() {
+            return Vec::new();
+        }
+        match key {
+            atglyph_rules::ai::UseKey::Ability(ability) => {
+                let Some(effects) = world.get_resource::<Abilities>().and_then(|a| a.built.get(ability.index())) else { return Vec::new() };
+                effects.predict_at(self.user, shape, &crate::effects::PredictCtx::new(world, EffectBonus::default()))
+            }
+            atglyph_rules::ai::UseKey::Item(item) => {
+                let Some(triggers) = world.get::<crate::effects::Triggers>(item) else { return Vec::new() };
+                let ctx = crate::effects::PredictCtx::new(world, world.get::<EffectBonus>(item).copied().unwrap_or_default());
+                triggers.on(crate::effects::TriggerKinds::USE).flat_map(|t| t.effects.predict_at(self.user, shape, &ctx)).collect()
+            }
+        }
+    }
+}
+
 /// Rebuilds every actor's [`Known`] from its own [`Grants`].
 ///
 /// Rebuilt rather than edited, the way gear modifiers are: a grant taken

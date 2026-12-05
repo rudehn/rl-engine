@@ -44,7 +44,7 @@ pub use awareness::Awareness;
 pub use awareness::by_range::RangeRules;
 pub use awareness::per_observer::{NoticeStats, StealthStats, notices};
 pub use band::{Band, Wanted, Wants, band_gain, opens_way};
-pub use brain::{Brain, Choice, Decision, Fields, NoFields, Tactic, TacticCtx};
+pub use brain::{Brain, Choice, Decision, Fields, NoFields, NoPredictAt, PredictAt, Tactic, TacticCtx};
 pub use hearing::{HearingStats, Muffle};
 pub use profile::MovementProfile;
 pub use roster::{Trail, sort_roster};

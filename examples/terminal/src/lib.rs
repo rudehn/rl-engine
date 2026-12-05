@@ -16,7 +16,7 @@ use atglyph_mapgen::dungeon::{RandomStart, Rooms};
 use atglyph_mapgen::passes::StartPoint;
 use atglyph_mapgen::{BaseContext, Chain};
 use atglyph_rules::ai::tactics::{Hunt, MeleeAdjacent};
-use atglyph_rules::ai::{ActorView, Brain, Decision, NoFields, Snapshot, TacticCtx, Vitals};
+use atglyph_rules::ai::{ActorView, Brain, Decision, NoFields, NoPredictAt, Snapshot, TacticCtx, Vitals};
 use atglyph_rules::damage::apply_hit;
 use rand::rngs::StdRng;
 use rand::seq::IndexedRandom;
@@ -261,6 +261,7 @@ fn rat_turn(walk: &mut Walk, i: usize, brain: &Brain<Who>) {
         blocks_shot: &blocks,
         blocks_burst: &blocks,
         bounds: GridRect::new(0, 0, view.width(), view.height()),
+        predict_at: &NoPredictAt,
         rng: &mut walk.minds,
     });
     match decision {

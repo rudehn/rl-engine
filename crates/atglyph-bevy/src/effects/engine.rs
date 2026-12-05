@@ -501,6 +501,25 @@ impl Effect for Teleport {
         let Some(to) = landing.landed_at.or(Some(landing.aim)) else { return };
         world.place(landing.user, to);
     }
+
+    /// Nothing to whoever it lands on: where it carries its user hangs on
+    /// the aim, and is [`predict_at`](Effect::predict_at)'s.
+    fn predict(&self, _: &ActorView<Entity>, _: &ActorView<Entity>, _: &PredictCtx<'_>) -> Prospect {
+        Prospect::NOTHING
+    }
+
+    /// Its user carried to where the flight came to rest, by the rule
+    /// [`apply`](Effect::apply) places it by, and nowhere when that cell
+    /// would not take it or is where it stands.
+    fn predict_at(&self, user: &ActorView<Entity>, shape: &atglyph_grid::Footprint, ctx: &PredictCtx<'_>) -> Prospect {
+        let (Some(map), Some(occupancy)) = (ctx.world.get_resource::<crate::world::WorldMap>(), ctx.world.get_resource::<crate::turn::Occupancy>()) else {
+            return Prospect::UNKNOWN;
+        };
+        match shape.landing.filter(|to| *to != user.pos && map.is_walkable(*to) && !occupancy.is_occupied(*to)) {
+            Some(to) => Prospect { on_target: Impact::Nothing, on_user: Impact::Moves { to: Some(to) } },
+            None => Prospect::NOTHING,
+        }
+    }
 }
 
 impl FromArgs for Teleport {
@@ -755,6 +774,25 @@ mod tests {
         assert_eq!(predict_by(&shove, &user, &on, app.world()), Prospect::on(Impact::Nothing), "pinned against it, it goes nowhere");
     }
 
+    /// A teleport foresees its user carried to where its flight came to
+    /// rest, and nowhere when that cell would not take it: someone stands
+    /// there, it is where the user already stands, or the flight went
+    /// nowhere. Whoever it lands on it does nothing to.
+    #[test]
+    fn the_engines_teleport_predicts_its_user_lands_where_it_stopped() {
+        let (user, other, app) = shoving(3, &[]);
+        let at = |landing: Option<Point>| {
+            let shape = atglyph_grid::Footprint { landing, ..Default::default() };
+            Teleport.predict_at(&user, &shape, &super::super::PredictCtx::new(app.world(), EffectBonus::default()))
+        };
+        let there = user.pos + Point::new(0, 2);
+        assert_eq!(at(Some(there)), Prospect { on_target: Impact::Nothing, on_user: Impact::Moves { to: Some(there) } });
+        assert_eq!(at(Some(other.pos)), Prospect::NOTHING, "someone stands there");
+        assert_eq!(at(Some(user.pos)), Prospect::NOTHING, "where it stands");
+        assert_eq!(at(None), Prospect::NOTHING, "a flight that went nowhere");
+        assert_eq!(predict_by(&Teleport, &user, &other, app.world()), Prospect::NOTHING, "nothing to whoever it lands on");
+    }
+
     #[test]
     fn a_steadfast_target_is_predicted_not_to_move() {
         let (user, on, mut app) = shoving(1, &[]);
@@ -833,7 +871,7 @@ mod tests {
         let cure = Cleanse { status: slowed };
         assert_eq!(predict(&cure, &world, &holder), Prospect::on(Impact::Cleanse { id: slowed, boon: false }));
         assert_eq!(predict(&cure, &world, &someone(20)), Prospect::on(Impact::Nothing), "nothing to take off");
-        assert_eq!(predict(&Teleport, &world, &someone(20)), Prospect::UNKNOWN, "and what says nothing of itself is unknown");
+        assert_eq!(predict(&Ignite { turns: 3 }, &world, &someone(20)), Prospect::UNKNOWN, "and what says nothing of itself is unknown");
     }
 
     /// A bonus adds its amount to a harm and a mend roll and its turns to

@@ -418,7 +418,7 @@ mod tests {
     /// casts the bolt that would hurt the foe.
     #[test]
     fn a_valuation_given_to_the_chain_is_the_one_its_ability_tactic_scores_by() {
-        use crate::ai::brain::NoFields;
+        use crate::ai::brain::{NoFields, NoPredictAt};
         use crate::ai::snapshot::{ActorView, Snapshot, Vitals};
         use crate::ai::valuation::{Expected, Impact, Party, Prediction, Prospect, Recipient};
         use atglyph_core::{Id, Point};
@@ -456,6 +456,7 @@ mod tests {
                 blocks_shot: &|_| false,
                 blocks_burst: &|_| false,
                 bounds: atglyph_core::GridRect::new(0, 0, 20, 20),
+                predict_at: &NoPredictAt,
                 rng: &mut rng,
             };
             brain.deciding(&mut ctx).map(|(d, _)| d)
