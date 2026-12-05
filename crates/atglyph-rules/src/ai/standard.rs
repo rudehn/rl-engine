@@ -102,6 +102,13 @@ pub struct Standard {
     pub keep_away: bool,
     /// [`UseAbility`], at this chance in percent on a turn one is ready.
     pub ability_chance: Option<u32>,
+    /// Whether that one [`UseAbility`] is built
+    /// [`with_carried`](UseAbility::with_carried) for a kind with
+    /// [`Wits::USES`], weighing what it carries beside what it knows. A kind
+    /// with no abilities still gets the one, in the same place, at
+    /// `ability_chance` or, when that is unset, on every turn its scoring
+    /// finds a use worth something; a caster never gets two.
+    pub uses_carried: bool,
     /// [`MeleeAdjacent`].
     pub melee: bool,
     /// [`ShootAtRange`], on every turn there is a shot to take.
@@ -130,6 +137,7 @@ impl Standard {
         flee_after_attacks: false,
         keep_away: false,
         ability_chance: None,
+        uses_carried: false,
         melee: false,
         shoot: false,
         throw_chance: None,
@@ -239,8 +247,11 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
             brain = brain.then(Keep::enemies(keep.within, keep.no_closer));
         }
         brain = brain.with_all(before_attacks);
-        if let Some(chance_pct) = chain.ability_chance.filter(|_| can.abilities) {
+        let carried = chain.uses_carried && can.wits.has(Wits::USES);
+        let casting = if carried { Some(chain.ability_chance.unwrap_or(100)) } else { chain.ability_chance.filter(|_| can.abilities) };
+        if let Some(chance_pct) = casting {
             let tactic = UseAbility::new(chance_pct);
+            let tactic = if carried { tactic.with_carried() } else { tactic };
             brain = brain.then(match values {
                 Some(values) => tactic.valuing(values),
                 None => tactic,
@@ -302,6 +313,7 @@ mod tests {
         flee_after_attacks: false,
         keep_away: true,
         ability_chance: Some(40),
+        uses_carried: false,
         melee: true,
         shoot: true,
         throw_chance: Some(50),
@@ -318,6 +330,27 @@ mod tests {
 
     fn names(brain: &Brain<u32>) -> Vec<&'static str> {
         brain.names().collect()
+    }
+
+    /// A caster that uses what it carries has one `use_ability`, and a kind
+    /// with no abilities has that one in the same place, never two.
+    #[test]
+    fn a_standard_brain_that_uses_carried_things_has_one_use_ability_with_carried() {
+        let chain = Standard { uses_carried: true, ..EVERY };
+        let caster: Brain<u32> = chain.brain(capable()).build();
+        assert_eq!(names(&caster).iter().filter(|n| **n == "use_ability").count(), 1);
+        let bare = Repertoire { abilities: false, ..capable() };
+        let kind: Brain<u32> = chain.brain(bare).build();
+        assert_eq!(
+            names(&kind),
+            ["flee_when_hurt", "shadow", "use_ability", "melee_adjacent", "shoot_at_range", "throw_at_range", "scavenge", "hunt", "search_last_known", "idle"]
+        );
+        let unset: Brain<u32> = Standard { ability_chance: None, ..chain }.brain(bare).build();
+        assert!(names(&unset).contains(&"use_ability"), "at a hundred when no chance is set");
+        let witless: Brain<u32> = chain.brain(Repertoire { wits: Wits::SAPIENT.without(Wits::USES), abilities: false, ..capable() }).build();
+        assert!(!names(&witless).contains(&"use_ability"), "without the wits to use things, none");
+        let off: Brain<u32> = EVERY.brain(bare).build();
+        assert!(!names(&off).contains(&"use_ability"), "and a game that does not opt in is as before");
     }
 
     #[test]

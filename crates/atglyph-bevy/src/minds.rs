@@ -3202,6 +3202,36 @@ mod tests {
         assert_eq!(app.world().get::<Consumable>(rod).unwrap().left, 2, "for the one charge");
     }
 
+    /// A mind weighing what it carries decides on a snapshot, and what it
+    /// chose may be gone before the resolver reads the choice: the rod is
+    /// despawned between the decision and its resolution. The resolver
+    /// refuses the stale use as it refuses any use of a thing not carried,
+    /// with no panic, no charge, and no harm done to the player.
+    #[test]
+    fn a_carried_use_spent_before_it_lands_is_refused_for_free() {
+        use crate::plugin::{Turn, TurnSet};
+        use atglyph_rules::ai::tactics::UseAbility;
+
+        /// Takes the rod away once the mind has chosen to point it.
+        fn take_the_rod(mut commands: Commands, things: Query<Entity, With<crate::items::Item>>) {
+            for item in &things {
+                commands.entity(item).despawn();
+            }
+        }
+        let (mut app, player, start, sides) = stocked();
+        app.add_systems(
+            Turn,
+            take_the_rod.after(TurnSet::Decide).before(TurnSet::Resolve).run_if(|chosen: Res<Messages<Intent<UseItemAt>>>| !chosen.is_empty()),
+        );
+        let rod = thing(&mut app, ROD);
+        let mind = carrier(&mut app, start.offset(3, 0), sides.theirs, 20, Wits::SAPIENT, vec![rod], UseAbility::new(100).with_carried());
+        let used = wait_out(&mut app, player, 6).into_iter().filter(|e| matches!(e, ItemEvent::Used { .. })).count();
+        assert_eq!(used, 0, "the stale use is refused");
+        assert!(app.world().get_entity(rod).is_err(), "the rod was taken, so the mind did choose it");
+        assert_eq!(app.world().get::<Health>(player).unwrap().current, 30, "and nothing landed");
+        assert!(app.world().get::<Health>(mind).is_some());
+    }
+
     #[test]
     fn a_mind_spawned_without_the_plugin_is_reported_once() {
         let mut without = headless_app();

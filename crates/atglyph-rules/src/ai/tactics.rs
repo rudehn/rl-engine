@@ -8,10 +8,10 @@ use atglyph_grid::{TargetMode, clear_shot, footprint};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{Aim, Usable};
+use crate::ability::Aim;
 use crate::ai::band::{Band, Wants};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
-use crate::ai::snapshot::{ActorView, ItemView, Snapshot};
+use crate::ai::snapshot::{ActorView, Carried, ItemView, Snapshot};
 use crate::ai::valuation::{Party, StandardValuation, UseKey, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
@@ -1100,6 +1100,9 @@ pub struct UseAbility {
     /// What a foreseen outcome is worth to this mind; `None` is
     /// [`StandardValuation`].
     pub values: Option<Arc<dyn Valuation>>,
+    /// Whether what the mind carries is weighed beside what it knows; see
+    /// [`with_carried`](UseAbility::with_carried).
+    pub carried: bool,
 }
 
 impl Default for UseAbility {
@@ -1112,12 +1115,27 @@ impl UseAbility {
     /// Reaching for an ability at `chance_pct` on a turn one is ready,
     /// weighing what it foresees by [`StandardValuation`].
     pub fn new(chance_pct: u32) -> Self {
-        Self { chance_pct, values: None }
+        Self { chance_pct, values: None, carried: false }
     }
 
     /// Weighing what it foresees by `values` instead.
     pub fn valuing(mut self, values: Arc<dyn Valuation>) -> Self {
         self.values = Some(values);
+        self
+    }
+
+    /// Weighing what the mind carries beside what it knows.
+    ///
+    /// Each thing it carries whose use it may make, for a mind with
+    /// [`Wits::USES`], is a candidate beside each ability, aimed by its
+    /// own [`Targeting`](crate::ability::Targeting) (a use with none lands
+    /// on its user), scored through the same foreseen outcomes and the same
+    /// [`Valuation`], and chosen as [`Decision::UseItem`] for a use on its
+    /// user or [`Decision::UseItemAt`] otherwise. The chance covers the
+    /// whole pool. Without it a mind plays as it always did and leaves what
+    /// it carries to [`UseCarried`].
+    pub fn with_carried(mut self) -> Self {
+        self.carried = true;
         self
     }
 }
@@ -1244,7 +1262,7 @@ fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, key: UseKey<A>, on: A) ->
     snapshot.predicted.iter().find(|p| p.key == key && p.on == on).and_then(|p| helps(&p.effects))
 }
 
-/// The best cell to point `usable` at and what it is worth there, scored
+/// The best cell to point the use `key`, wanting `aim` in the shape `mode`, at and what it is worth there, scored
 /// by what it foresees wherever it can, and by its footprint wherever it
 /// cannot.
 ///
@@ -1252,9 +1270,9 @@ fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, key: UseKey<A>, on: A) ->
 /// its order; the foreseen aims are everyone the ability could strike,
 /// tried after them, so an ability aimed at anyone can go to a friend. A
 /// tie goes to the first tried.
-fn best_foreseen_aim<A: Copy + PartialEq>(usable: &Usable, ctx: &TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
+fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
     let snapshot = ctx.snapshot;
-    let (aim, me) = (usable.aim, snapshot.me.pos);
+    let me = snapshot.me.pos;
     if aim == Aim::SelfOnly {
         // Used only with a foe in sight, foreseen or not, as it always was:
         // a boon on itself with nobody about is spent before its fight.
@@ -1262,29 +1280,28 @@ fn best_foreseen_aim<A: Copy + PartialEq>(usable: &Usable, ctx: &TacticCtx<'_, A
             return None;
         }
         let cells = [me];
-        return foreseen_worth(UseKey::Ability(usable.ability), aim, &cells, snapshot, values)
+        return foreseen_worth(key, aim, &cells, snapshot, values)
             .or_else(|| Some(footprint_worth(aim, &cells, snapshot) * FOOTPRINT_POINT))
             .filter(|score| *score > 0)
             .map(|score| (score, me));
     }
     let mut best: Option<(i32, Point)> = None;
     let mut tried: Vec<Point> = Vec::new();
-    let worth_pointing_at = everyone(snapshot).filter(|(actor, relation, is_user)| {
-        aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, UseKey::Ability(usable.ability), actor.id))
-    });
+    let worth_pointing_at = everyone(snapshot)
+        .filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, key, actor.id)));
     let struck = everyone_seen(snapshot).filter(|(_, relation, is_user)| aim.hits(Some(*relation), *is_user));
     for (at, weighed) in worth_pointing_at.map(|(a, _, _)| (a.pos, true)).chain(struck.map(|(a, _, _)| (a.pos, false))) {
         if tried.contains(&at) {
             continue;
         }
         tried.push(at);
-        let shape = footprint(usable.mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
+        let shape = footprint(mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
         if shape.reached.is_some_and(|got| got != at) {
             continue;
         }
         // Foreseen, or else weighed by its footprint, which only an aim the
         // footprint rule would have tried is.
-        let score = match foreseen_worth(UseKey::Ability(usable.ability), aim, &shape.cells, snapshot, values) {
+        let score = match foreseen_worth(key, aim, &shape.cells, snapshot, values) {
             Some(score) => score,
             None if weighed => footprint_worth(aim, &shape.cells, snapshot) * FOOTPRINT_POINT,
             None => continue,
@@ -1305,27 +1322,37 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
     }
 
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
-        if ctx.snapshot.usable.is_empty() {
+        let carried: &[Carried<A>] = if self.carried && ctx.snapshot.wits.has(Wits::USES) { &ctx.snapshot.carried } else { &[] };
+        if ctx.snapshot.usable.is_empty() && carried.is_empty() {
             return None;
         }
         if self.chance_pct < 100 && !ctx.rng.random_ratio(self.chance_pct.min(100), 100) {
             return None;
         }
-        // Ties go to the ability declared first, and to the nearest aim,
-        // so two runs of one seed agree.
+        // Ties go to the ability declared first, then to the thing picked
+        // up first, and to the nearest aim, so two runs of one seed agree.
         let snapshot = ctx.snapshot;
         let own: &dyn Valuation = self.values.as_deref().unwrap_or(&StandardValuation);
         let weighted = Weighted::new(own, snapshot.me.cast_weights);
         let values: &dyn Valuation = if snapshot.me.cast_weights.is_even() { own } else { &weighted };
-        let mut best: Option<(i32, Usable, Point)> = None;
-        for usable in &snapshot.usable {
-            if let Some((score, aim)) = best_foreseen_aim(usable, ctx, values)
+        let mut best: Option<(i32, UseKey<A>, Point)> = None;
+        let abilities = snapshot.usable.iter().map(|u| (UseKey::Ability(u.ability), u.aim, u.mode));
+        let things = carried.iter().map(|c| {
+            let (aim, mode) = c.targeting.map_or((Aim::SelfOnly, TargetMode::Own), |t| (t.aim, t.mode));
+            (UseKey::Item(c.item), aim, mode)
+        });
+        for (key, aim, mode) in abilities.chain(things) {
+            if let Some((score, at)) = best_foreseen_aim(key, aim, mode, ctx, values)
                 && best.is_none_or(|(b, _, _)| score > b)
             {
-                best = Some((score, *usable, aim));
+                best = Some((score, key, at));
             }
         }
-        best.map(|(_, usable, aim)| Decision::Ability { ability: usable.ability, aim })
+        best.map(|(_, key, at)| match key {
+            UseKey::Ability(ability) => Decision::Ability { ability, aim: at },
+            UseKey::Item(item) if at == snapshot.me.pos && carried.iter().any(|c| c.item == item && c.targeting.is_none()) => Decision::UseItem(item),
+            UseKey::Item(item) => Decision::UseItemAt { item, at },
+        })
     }
 }
 
@@ -1632,6 +1659,7 @@ fn first_step(from: Point, to: Point, limit: i32, can_step: &dyn Fn(Point) -> bo
 mod tests {
     use super::*;
     use crate::StatusId;
+    use crate::ability::Usable;
     use crate::ai::brain::{Brain, Fields, NoFields};
     use crate::ai::snapshot::{ActorView, Carried, Missile, Snapshot, Vitals};
     use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, Valuation};
@@ -4015,6 +4043,65 @@ mod tests {
         s.enemies = vec![view(2, 3, 5, 10)];
         assert_eq!(ability(&s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(3, 5) }));
         assert_eq!(use_carried(UseCarried::default(), &s, &nothing_blocks), Some(Decision::UseItemAt { item: 40, at: Point::new(3, 5) }));
+    }
+
+    /// What the use of thing `raw` would do to `on`: one certain effect.
+    fn foresee_item(raw: u32, on: u32, target: Impact) -> Prediction<u32> {
+        Prediction { key: UseKey::Item(raw), on, effects: vec![Expected { chance: 100, outcome: Prospect { on_target: target, on_user: Impact::Nothing } }] }
+    }
+
+    /// A mind that weighs what it carries points a rod at the foe its use
+    /// would hurt, as `UseItemAt`.
+    #[test]
+    fn a_mind_using_what_it_carries_points_its_rod_at_a_foe() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
+        s.predicted = vec![foresee_item(40, 2, Impact::Damage(500))];
+        assert_eq!(choose(&UseAbility::default().with_carried(), &s), Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }));
+    }
+
+    /// A hurt mind with a foe in sight drinks what mends it, a use on
+    /// itself with no cell, as `UseItem`.
+    #[test]
+    fn a_mind_using_what_it_carries_mends_itself_with_a_self_use() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 4));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        s.carried = vec![carried(31, None, true)];
+        s.predicted = vec![foresee_item(31, 1, Impact::Heal(500))];
+        assert_eq!(choose(&UseAbility::default().with_carried(), &s), Some(Decision::UseItem(31)));
+    }
+
+    /// An ability and a carried use are scored together: whichever is worth
+    /// more is made, and the other when the worths are swapped.
+    #[test]
+    fn a_better_spell_wins_over_a_weaker_carried_use_and_the_reverse() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        let bolt_mode = atglyph_grid::TargetMode::Bolt { range: 6 };
+        s.usable = vec![usable(0, Aim::Foe, bolt_mode)];
+        s.carried = vec![carried(40, pointed(bolt_mode, Aim::Foe), false)];
+        let tactic = UseAbility::default().with_carried();
+        s.predicted = vec![foresee(0, 2, Impact::Damage(800), Impact::Nothing), foresee_item(40, 2, Impact::Damage(300))];
+        assert_eq!(choose(&tactic, &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(4, 5) }), "the spell is worth more");
+        s.predicted = vec![foresee(0, 2, Impact::Damage(300), Impact::Nothing), foresee_item(40, 2, Impact::Damage(800))];
+        assert_eq!(choose(&tactic, &s), Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }), "the rod is worth more");
+        s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing), foresee_item(40, 2, Impact::Damage(500))];
+        assert_eq!(choose(&tactic, &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(4, 5) }), "a tie goes to the spell tried first");
+    }
+
+    /// Without `with_carried`, or without the wits to use things, what a
+    /// mind carries is left alone.
+    #[test]
+    fn without_with_carried_a_mind_ignores_what_it_carries() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
+        s.predicted = vec![foresee_item(40, 2, Impact::Damage(500))];
+        assert_eq!(choose(&UseAbility::default(), &s), None, "as it always played");
+        assert!(choose(&UseAbility::default().with_carried(), &s).is_some());
+        s.wits = Wits::SAPIENT.without(Wits::USES);
+        assert_eq!(choose(&UseAbility::default().with_carried(), &s), None, "nor without the wits to use things");
     }
 
     /// Using what it carries takes the wits to: without them a mind
