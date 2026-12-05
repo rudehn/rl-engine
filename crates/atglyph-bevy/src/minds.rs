@@ -1098,6 +1098,7 @@ type MindsTurn = (With<Mind>, With<MyTurn>, Without<Player>);
 /// The mind holding the turn, as the stage opens it.
 type Thinker = (
     Entity,
+    &'static Mind,
     &'static Position,
     Option<&'static Health>,
     Option<&'static Faction>,
@@ -1119,13 +1120,14 @@ pub(crate) fn a_mind_holds_the_turn(minds: Query<(), MindsTurn>) -> bool {
 /// contributor works for a decision nobody will make.
 pub(crate) fn begin_thinking(mut thinking: ResMut<Thinking>, acting: Res<Acting>, map: Res<WorldMap>, minds: Query<Thinker, MindsTurn>) {
     thinking.close();
-    let Ok((actor, pos, health, faction, perception, intelligence, came_from)) = minds.single() else { return };
+    let Ok((actor, mind, pos, health, faction, perception, intelligence, came_from)) = minds.single() else { return };
     if acting.has_decided(actor) {
         return;
     }
     let me = ActorView::of(actor, pos.0, health.map(vitals), faction.map(|f| f.0));
     let mut snapshot = Snapshot::alone(me);
     snapshot.wits = intelligence.map(|i| i.0).unwrap_or_default();
+    snapshot.wanted = mind.0.wants().now(snapshot.wits, snapshot.me.hp_pct());
     snapshot.came_from = came_from.0;
     let reach = perception.map(|p| p.0).unwrap_or(DEFAULT_PERCEPTION);
     thinking.open(actor, snapshot, pos.0, reach, &map);
@@ -3125,6 +3127,42 @@ mod tests {
         ];
         assert_eq!(carried, expected, "the draught and the rod, and nothing else");
         assert!(told(Wits::SAPIENT.without(Wits::USES)).0.is_empty(), "and nothing without the wits to use things");
+    }
+
+    /// A tactic that only listens, keeping what its mind wanted of the
+    /// distance from its foes.
+    struct Wishes(Arc<std::sync::Mutex<Option<atglyph_rules::ai::Wanted>>>);
+
+    impl atglyph_rules::ai::Tactic<Entity> for Wishes {
+        fn name(&self) -> &'static str {
+            "wishes"
+        }
+        fn evaluate(&self, ctx: &mut atglyph_rules::ai::TacticCtx<'_, Entity>) -> Option<Decision<Entity>> {
+            *self.0.lock().expect("one listener") = Some(ctx.snapshot.wanted);
+            None
+        }
+    }
+
+    /// A mind is told what distance it wants from its foes: its brain's
+    /// band while it is whole, and away once its health is at or under its
+    /// flight.
+    #[test]
+    fn a_mind_is_told_the_distance_it_wanted_from_its_brain_and_health() {
+        use atglyph_rules::ai::tactics::FleeWhenHurt;
+        use atglyph_rules::ai::{Band, Wanted};
+        let wanted = |hp: i32| {
+            let (mut app, player, start, sides) = stocked();
+            let heard = Arc::new(std::sync::Mutex::new(None));
+            let brain = Brain::new().then(Wishes(heard.clone())).then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent);
+            app.world_mut().spawn((
+                (Actor, Blocks, Position(start.offset(4, 0)), Health { current: hp, max: 20 }, Faction(sides.theirs), Perception(10)),
+                (Mind(Arc::new(brain)), Intelligence(Wits::SAPIENT)),
+            ));
+            wait_out(&mut app, player, 3);
+            *heard.lock().expect("one listener")
+        };
+        assert_eq!(wanted(20), Some(Wanted::Within(Band { near: 1, far: 1 })));
+        assert_eq!(wanted(8), Some(Wanted::Away));
     }
 
     /// A tactic that points what it is handed where it is told, one use a

@@ -9,6 +9,7 @@ use rand::rngs::StdRng;
 use crate::ability::AbilityId;
 use crate::work::Work;
 
+use crate::ai::band::Wants;
 use crate::ai::snapshot::Snapshot;
 use crate::ai::tactics::Station;
 
@@ -285,16 +286,27 @@ pub trait Tactic<A: Copy>: Send + Sync {
     fn keeps_with(&self) -> Option<Station> {
         None
     }
+
+    /// The distance from its foes this tactic's own numbers say the mind
+    /// wants: a band, or a share of health it runs at. Nothing by default.
+    ///
+    /// Read when the brain is built, so a mind's wanted band is the one its
+    /// tactics walk by. A game's own tactic that keeps a distance states it
+    /// here.
+    fn wants(&self) -> Wants {
+        Wants::default()
+    }
 }
 
 /// An ordered list of tactics; the first that decides, wins.
 pub struct Brain<A: Copy> {
     tactics: Vec<Box<dyn Tactic<A>>>,
+    wants: Wants,
 }
 
 impl<A: Copy> Default for Brain<A> {
     fn default() -> Self {
-        Self { tactics: Vec::new() }
+        Self { tactics: Vec::new(), wants: Wants::default() }
     }
 }
 
@@ -312,14 +324,24 @@ impl<A: Copy> Brain<A> {
 
     /// Appends a tactic at the lowest priority so far.
     pub fn then(mut self, tactic: impl Tactic<A> + 'static) -> Self {
+        self.wants = self.wants.then(tactic.wants());
         self.tactics.push(Box::new(tactic));
         self
     }
 
     /// Appends `tactics`, in order, at the lowest priority so far.
     pub(crate) fn with_all(mut self, tactics: Vec<Box<dyn Tactic<A>>>) -> Self {
+        self.wants = tactics.iter().fold(self.wants, |wants, t| wants.then(t.wants()));
         self.tactics.extend(tactics);
         self
+    }
+
+    /// What the brain wants of the distance from its foes: the first band
+    /// any tactic states and the first flight, in brain order, which is
+    /// priority, so an archer's `Keep` before its `MeleeAdjacent` gives
+    /// the archer's band, as its turn would.
+    pub fn wants(&self) -> Wants {
+        self.wants
     }
 
     /// Decides, and says which tactic decided. `None` for the name means

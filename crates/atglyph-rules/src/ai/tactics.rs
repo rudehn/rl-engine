@@ -9,6 +9,7 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::{Aim, Usable};
+use crate::ai::band::{Band, Wants};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, ItemView, Snapshot};
 use crate::ai::valuation::{Party, StandardValuation, Valuation, Weighted, helps};
@@ -32,6 +33,9 @@ impl<A: Copy> Tactic<A> for MeleeAdjacent {
     }
     fn keeps_with(&self) -> Option<Station> {
         Some(Station::Enemies)
+    }
+    fn wants(&self) -> Wants {
+        Wants { band: Some(Band { near: 1, far: 1 }), flees_at: None }
     }
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         ctx.snapshot.adjacent_enemies().next().map(|e| Decision::Attack(e.id))
@@ -85,6 +89,9 @@ impl FleeWhenHurt {
 impl<A: Copy> Tactic<A> for FleeWhenHurt {
     fn name(&self) -> &'static str {
         "flee_when_hurt"
+    }
+    fn wants(&self) -> Wants {
+        Wants { band: None, flees_at: Some(self.at_pct) }
     }
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         let hurt = ctx.snapshot.me.hp_pct().is_some_and(|p| p <= self.at_pct);
@@ -502,6 +509,12 @@ impl<A: Copy> Tactic<A> for Keep {
     fn keeps_with(&self) -> Option<Station> {
         Some(self.on)
     }
+    fn wants(&self) -> Wants {
+        match self.on {
+            Station::Enemies => Wants { band: Some(Band { near: self.no_closer_than, far: self.keep_within }), flees_at: None },
+            _ => Wants::default(),
+        }
+    }
 
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         let me = ctx.snapshot.me.pos;
@@ -648,6 +661,10 @@ impl<A: Copy, T: Tactic<A>> Tactic<A> for Leashed<T> {
     fn keeps_with(&self) -> Option<Station> {
         self.inner.keeps_with()
     }
+
+    fn wants(&self) -> Wants {
+        self.inner.wants()
+    }
 }
 
 /// The tactic it wraps, held to the mind's ground: a step it would take
@@ -692,6 +709,10 @@ impl<A: Copy, T: Tactic<A>> Tactic<A> for Grounded<T> {
     fn keeps_with(&self) -> Option<Station> {
         self.0.keeps_with()
     }
+
+    fn wants(&self) -> Wants {
+        self.0.wants()
+    }
 }
 
 /// The tactic it wraps, only while the one the mind follows is out of its
@@ -719,6 +740,10 @@ impl<A: Copy, T: Tactic<A>> Tactic<A> for OutOfSight<T> {
 
     fn keeps_with(&self) -> Option<Station> {
         self.0.keeps_with()
+    }
+
+    fn wants(&self) -> Wants {
+        self.0.wants()
     }
 }
 
@@ -4001,5 +4026,52 @@ mod tests {
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "without them, nothing");
         s.wits = Wits::ANIMAL;
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "and an animal has none");
+    }
+
+    const SIX_TO_THREE: Band = Band { near: 3, far: 6 };
+
+    #[test]
+    fn a_keep_on_enemies_wants_its_own_band() {
+        assert_eq!(Tactic::<u32>::wants(&Keep::enemies(6, 3)).band, Some(SIX_TO_THREE));
+    }
+
+    #[test]
+    fn a_keep_on_allies_wants_no_band() {
+        assert_eq!(Tactic::<u32>::wants(&Keep::allies(4, 1)).band, None);
+    }
+
+    #[test]
+    fn a_keep_away_wants_as_far_as_it_can_get() {
+        let band = Tactic::<u32>::wants(&Keep::away(Station::Enemies, 5)).band;
+        assert_eq!(band, Some(Band { near: 5, far: i32::MAX }));
+    }
+
+    #[test]
+    fn melee_wants_to_stand_beside() {
+        assert_eq!(Tactic::<u32>::wants(&MeleeAdjacent).band, Some(Band { near: 1, far: 1 }));
+    }
+
+    #[test]
+    fn a_flight_wants_away_once_hurt() {
+        let wants = Tactic::<u32>::wants(&FleeWhenHurt { at_pct: 30, within: 20 });
+        assert_eq!((wants.flees_at, wants.band), (Some(30), None));
+    }
+
+    #[test]
+    fn the_first_band_in_brain_order_is_the_brains() {
+        let skirmisher = Brain::<u32>::new().then(Keep::enemies(6, 3)).then(MeleeAdjacent);
+        assert_eq!(skirmisher.wants().band, Some(SIX_TO_THREE));
+        let brawler = Brain::<u32>::new().then(MeleeAdjacent).then(Keep::enemies(6, 3));
+        assert_eq!(brawler.wants().band, Some(Band { near: 1, far: 1 }));
+        let hurt = Brain::<u32>::new().then(FleeWhenHurt::at(30)).then(MeleeAdjacent);
+        assert_eq!(hurt.wants(), Wants { band: Some(Band { near: 1, far: 1 }), flees_at: Some(30) });
+    }
+
+    #[test]
+    fn every_wrapper_keeps_the_band_it_wraps() {
+        let keep = Keep::enemies(6, 3);
+        assert_eq!(Tactic::<u32>::wants(&Leashed { inner: keep, reach: 3 }).band, Some(SIX_TO_THREE));
+        assert_eq!(Tactic::<u32>::wants(&Grounded(keep)).band, Some(SIX_TO_THREE));
+        assert_eq!(Tactic::<u32>::wants(&OutOfSight(keep)).band, Some(SIX_TO_THREE));
     }
 }

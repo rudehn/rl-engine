@@ -27,6 +27,7 @@
 //! anywhere in the list.
 
 pub mod awareness;
+pub mod band;
 pub mod brain;
 pub mod hearing;
 pub mod profile;
@@ -42,6 +43,7 @@ pub mod wits;
 pub use awareness::Awareness;
 pub use awareness::by_range::RangeRules;
 pub use awareness::per_observer::{NoticeStats, StealthStats, notices};
+pub use band::{Band, Wanted, Wants};
 pub use brain::{Brain, Choice, Decision, Fields, NoFields, Tactic, TacticCtx};
 pub use hearing::{HearingStats, Muffle};
 pub use profile::MovementProfile;

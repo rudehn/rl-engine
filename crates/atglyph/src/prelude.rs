@@ -132,9 +132,9 @@ pub mod minds {
     pub use atglyph_bevy::stealth::{Aware, Hides, Notice, Noticed, Stealth, StealthPlugin, StealthRange, Unseen, Watchers};
     pub use atglyph_rules::ai::tactics::{Herded, Idle, Movement, Moving, OnGround, OnRounds, WalkRounds};
     pub use atglyph_rules::ai::{
-        ActorView, Awareness, Carried, CastWeights, Choice, Decision, Expected, Fields, HearingStats, Impact, ItemView, Missile, MovementProfile, Muffle,
+        ActorView, Awareness, Band, Carried, CastWeights, Choice, Decision, Expected, Fields, HearingStats, Impact, ItemView, Missile, MovementProfile, Muffle,
         NoFields, NoticeStats, Party, Prediction, Prospect, RangeRules, Recipient, Repertoire, Sense, Snapshot, Standard, StandardBrain, StandardValuation,
-        StealthStats, Tactic, TacticCtx, Valuation, Vitals, Weighted, Wits, notices, tactics,
+        StealthStats, Tactic, TacticCtx, Valuation, Vitals, Wanted, Wants, Weighted, Wits, notices, tactics,
     };
     pub use atglyph_rules::faction::{Factions, Relation};
 }

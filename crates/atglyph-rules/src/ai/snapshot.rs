@@ -4,8 +4,8 @@ use std::any::Any;
 use std::fmt::Debug;
 
 use crate::ability::{Targeting, Usable};
-use crate::ai::Wits;
 use crate::ai::valuation::{CastWeights, Prediction};
+use crate::ai::{Wanted, Wits};
 use crate::damage::Resistances;
 use crate::{FactionId, StatusId};
 use atglyph_core::{Point, geometry};
@@ -84,7 +84,7 @@ impl<A: Copy> ActorView<A> {
     }
 
     /// Health as a percentage, when it has health.
-    pub(crate) fn hp_pct(&self) -> Option<i32> {
+    pub fn hp_pct(&self) -> Option<i32> {
         self.health.map(|h| h.pct())
     }
 
@@ -220,6 +220,10 @@ pub struct Snapshot<A: Copy> {
     /// What the actor is able to do. A tactic that needs a capability asks
     /// here before it decides, whatever the brain it sits in would like.
     pub wits: Wits,
+    /// What distance from its foes the mind wants this turn, from its
+    /// brain and its health. [`Wanted::Anywhere`] until the engine's
+    /// `begin_thinking` fills it.
+    pub wanted: Wanted,
     /// What it carries that it could throw, less what it wears, which it
     /// fights with rather than throws. Empty for an actor with no bag,
     /// which is most of them.
@@ -274,6 +278,7 @@ impl<A: Copy> Snapshot<A> {
             predicted: Vec::new(),
             last_known: None,
             wits: Wits::default(),
+            wanted: Wanted::Anywhere,
             missiles: Vec::new(),
             carried: Vec::new(),
             reach: None,
