@@ -43,7 +43,7 @@ pub mod wits;
 pub use awareness::Awareness;
 pub use awareness::by_range::RangeRules;
 pub use awareness::per_observer::{NoticeStats, StealthStats, notices};
-pub use band::{Band, Wanted, Wants};
+pub use band::{Band, Wanted, Wants, band_gain, opens_way};
 pub use brain::{Brain, Choice, Decision, Fields, NoFields, Tactic, TacticCtx};
 pub use hearing::{HearingStats, Muffle};
 pub use profile::MovementProfile;

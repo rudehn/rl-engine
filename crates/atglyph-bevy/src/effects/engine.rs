@@ -371,6 +371,33 @@ impl Effect for Shove {
             moved(world, landing.user, target, at, landed);
         }
     }
+
+    /// Where it would carry `on`, away from its user, at the average of its
+    /// cells; nothing on one that holds its ground or has nowhere to go.
+    fn predict(&self, on: &ActorView<Entity>, user: &ActorView<Entity>, ctx: &PredictCtx<'_>) -> Prospect {
+        let away = Point::new(on.pos.x + (on.pos.x - user.pos.x).signum(), on.pos.y + (on.pos.y - user.pos.y).signum());
+        foresee_carry(on, away, self.cells, ctx)
+    }
+}
+
+/// What carrying `on` up to `cells` toward `toward` would do, as a shove's
+/// or a pull's slide would carry it over the world as it stands, at the
+/// average of the cells, rounded half up, so nothing is rolled: `Moves` to
+/// where it ends, or nothing for one that is [`Steadfast`] or would end
+/// where it stands. Unknown in a world with no map to carry it over.
+fn foresee_carry(on: &ActorView<Entity>, toward: Point, cells: DiceRoll, ctx: &PredictCtx<'_>) -> Prospect {
+    if ctx.world.get::<Steadfast>(on.id).is_some() {
+        return Prospect::on(Impact::Nothing);
+    }
+    let world = ctx.world;
+    let (Some(map), Some(occupancy)) = (world.get_resource::<crate::world::WorldMap>(), world.get_resource::<crate::turn::Occupancy>()) else {
+        return Prospect::UNKNOWN;
+    };
+    // In halves, so a mean of 3.5 is exact and rounds up once.
+    let halves = i64::from(cells.num) * (i64::from(cells.sides) + 1) + 2 * i64::from(cells.bonus);
+    let average = i32::try_from((halves + 1).div_euclid(2)).unwrap_or(i32::MAX);
+    let to = atglyph_grid::slide::carry(on.pos, toward, average, |p| super::carried_onto(map, occupancy, p));
+    if to == on.pos { Prospect::on(Impact::Nothing) } else { Prospect::on(Impact::Moves { to: Some(to) }) }
 }
 
 /// The cell a shove pushes away from and a pull draws towards for a target
@@ -440,6 +467,12 @@ impl Effect for Pull {
             let landed = world.slide(target, at, towards, cells);
             moved(world, landing.user, target, at, landed);
         }
+    }
+
+    /// Where it would draw `on`, toward its user, at the average of its
+    /// cells; nothing on one that holds its ground or has nowhere to go.
+    fn predict(&self, on: &ActorView<Entity>, user: &ActorView<Entity>, ctx: &PredictCtx<'_>) -> Prospect {
+        foresee_carry(on, user.pos, self.cells, ctx)
     }
 }
 
@@ -674,6 +707,65 @@ mod tests {
         ActorView::of(Entity::from_bits(2), Point::new(3, 0), Some(Vitals { current: hp, max: 20 }), None)
     }
 
+    /// Open ground with the user standing at its middle and someone `gap`
+    /// cells east of it, both indexed as standing there, and walls at
+    /// `walls` off the middle. The user, the other, and the world.
+    fn shoving(gap: i32, walls: &[Point]) -> (ActorView<Entity>, ActorView<Entity>, App) {
+        let mut app = crate::testing::headless_app();
+        let mid = crate::testing::ground(&mut app);
+        crate::testing::wall_off(&mut app, &walls.iter().map(|w| mid + *w).collect::<Vec<_>>());
+        app.insert_resource(Registries::default());
+        let (user, target) = (app.world_mut().spawn_empty().id(), app.world_mut().spawn_empty().id());
+        let mut occupancy = app.world_mut().resource_mut::<crate::turn::Occupancy>();
+        occupancy.insert(mid, user);
+        occupancy.insert(mid + Point::new(gap, 0), target);
+        (ActorView::at(user, mid), ActorView::at(target, mid + Point::new(gap, 0)), app)
+    }
+
+    fn predict_by(effect: &dyn Effect, user: &ActorView<Entity>, on: &ActorView<Entity>, world: &World) -> Prospect {
+        effect.predict(on, user, &super::super::PredictCtx::new(world, EffectBonus::default()))
+    }
+
+    #[test]
+    fn a_shove_predicts_where_its_target_ends() {
+        let (user, on, app) = shoving(1, &[]);
+        let shove = Shove { cells: DiceRoll::flat(2) };
+        assert_eq!(predict_by(&shove, &user, &on, app.world()), Prospect::on(Impact::Moves { to: Some(on.pos + Point::new(2, 0)) }));
+        let rolled = Shove { cells: DiceRoll::new(1, 6) };
+        assert_eq!(
+            predict_by(&rolled, &user, &on, app.world()),
+            Prospect::on(Impact::Moves { to: Some(on.pos + Point::new(4, 0)) }),
+            "at 1d6's average, rounded half up"
+        );
+        let (user, far, app) = shoving(3, &[]);
+        let pull = Pull { cells: DiceRoll::flat(5) };
+        assert_eq!(
+            predict_by(&pull, &user, &far, app.world()),
+            Prospect::on(Impact::Moves { to: Some(user.pos + Point::new(1, 0)) }),
+            "a pull stops beside its user"
+        );
+    }
+
+    #[test]
+    fn a_shove_into_a_wall_predicts_the_cell_before_it() {
+        let (user, on, app) = shoving(1, &[Point::new(3, 0)]);
+        let shove = Shove { cells: DiceRoll::flat(5) };
+        assert_eq!(predict_by(&shove, &user, &on, app.world()), Prospect::on(Impact::Moves { to: Some(on.pos + Point::new(1, 0)) }));
+        let (user, on, app) = shoving(1, &[Point::new(2, 0)]);
+        assert_eq!(predict_by(&shove, &user, &on, app.world()), Prospect::on(Impact::Nothing), "pinned against it, it goes nowhere");
+    }
+
+    #[test]
+    fn a_steadfast_target_is_predicted_not_to_move() {
+        let (user, on, mut app) = shoving(1, &[]);
+        app.world_mut().entity_mut(on.id).insert(Steadfast);
+        for effect in [&Shove { cells: DiceRoll::flat(2) } as &dyn Effect, &Pull { cells: DiceRoll::flat(2) }] {
+            let foreseen = predict_by(effect, &user, &on, app.world());
+            assert_eq!(foreseen, Prospect::on(Impact::Nothing));
+            assert!(!matches!(foreseen.on_target, Impact::Moves { .. }));
+        }
+    }
+
     /// A harm predicts its average through the game's own stages, roll by
     /// roll as the stages would take each: about half on one that resists
     /// half, a heal on one that absorbs, nothing on one immune, and armor
@@ -741,7 +833,7 @@ mod tests {
         let cure = Cleanse { status: slowed };
         assert_eq!(predict(&cure, &world, &holder), Prospect::on(Impact::Cleanse { id: slowed, boon: false }));
         assert_eq!(predict(&cure, &world, &someone(20)), Prospect::on(Impact::Nothing), "nothing to take off");
-        assert_eq!(predict(&Shove { cells: DiceRoll::flat(2) }, &world, &someone(20)), Prospect::UNKNOWN, "and what says nothing of itself is unknown");
+        assert_eq!(predict(&Teleport, &world, &someone(20)), Prospect::UNKNOWN, "and what says nothing of itself is unknown");
     }
 
     /// A bonus adds its amount to a harm and a mend roll and its turns to

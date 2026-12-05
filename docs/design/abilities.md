@@ -399,6 +399,8 @@ A use aimed at its user alone still waits for a foe in sight, foreseen or not.
 
 The views carry what an effect needs to answer truly: what each actor resists and its armor, filled by combat, and the statuses it holds and can never be given, filled by statuses.
 `Harm` runs every roll it could make through the game's own damage stages, the same call the resolver lands it through, so a floor at nothing after armor or an absorbing resistance is weighed as it bites.
+An effect that moves someone or opens cells predicts it as `Impact::Moves` or `Impact::Opens`; `Shove` and `Pull` say where their slide would carry the target, by the same footing the slide is carried by.
+What that is worth hangs on the distance the mind wants from its foes, so the tactic measures it against `Snapshot::wanted` (`band_gain`, `opens_way`) and the `Valuation` prices what was measured (`moved`, `sent_away`, `opened`), the effect knowing nothing of who wants it.
 
 Rejected:
 - Predicting per aim in the contributor. It would have had the contributor compute every footprint, a second copy of the tactic's own rule; per actor is enough, since the tactic already knows whom a footprint strikes.

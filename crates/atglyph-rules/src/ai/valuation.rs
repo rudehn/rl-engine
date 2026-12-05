@@ -17,11 +17,22 @@
 //! Scores are in hundredths of a point of health, the unit a change is
 //! written in, so a game's own valuation weighs a status against so many
 //! points of damage.
+//!
+//! A change that moves someone or opens cells is worth what it does for
+//! the distance the mind wants from its foes, its
+//! [`Wanted`], which a change alone does not say: the
+//! tactic measures it, by [`band_gain`](crate::ai::band::band_gain) and
+//! [`opens_way`](crate::ai::band::opens_way), and a valuation prices what
+//! was measured, by [`moved`](Valuation::moved),
+//! [`sent_away`](Valuation::sent_away) and [`opened`](Valuation::opened).
 
 use std::fmt::Debug;
 
+use atglyph_core::Point;
+
 use crate::FactionId;
 use crate::StatusId;
+use crate::ai::band::Wanted;
 use crate::ai::snapshot::{ActorView, Vitals};
 use crate::damage::Resistances;
 
@@ -45,6 +56,20 @@ pub enum Impact {
         id: StatusId,
         /// Whether holding it was good for its holder.
         boon: bool,
+    },
+    /// Carries it to `to`, or, when `None`, far off and out of reach: a
+    /// shove, a pull, a blink, a sending away.
+    Moves {
+        /// Where it ends.
+        to: Option<Point>,
+    },
+    /// Makes the cells along the line from `from` to `to` passable: a
+    /// tunnel. On the user's half, since the way opened is its own.
+    Opens {
+        /// The near end of the line.
+        from: Point,
+        /// The far end.
+        to: Point,
     },
     /// Nothing at all: a mend on the unhurt, a status on its holder or on
     /// one immune to it, a blow on one immune to its kind.
@@ -105,7 +130,7 @@ pub fn helps(effects: &[Expected]) -> Option<bool> {
         Impact::Heal(_) => true,
         Impact::Status { boon, .. } => boon,
         Impact::Cleanse { boon, .. } => !boon,
-        Impact::Damage(_) | Impact::Nothing | Impact::Unknown => false,
+        Impact::Damage(_) | Impact::Moves { .. } | Impact::Opens { .. } | Impact::Nothing | Impact::Unknown => false,
     };
     if effects.iter().any(|e| good(e.outcome.on_target)) {
         return Some(true);
@@ -180,6 +205,10 @@ impl<A: Copy> ActorView<A> {
 ///
 /// Positive is worth doing, negative is a cost. Each method answers one
 /// kind of change; [`worth`](Self::worth) picks the one a change asks.
+/// A move and cells opened are priced from what the tactic measured of
+/// them against the band, by [`moved`](Self::moved),
+/// [`sent_away`](Self::sent_away) and [`opened`](Self::opened), each the
+/// [`StandardValuation`]'s unless a game says otherwise.
 pub trait Valuation: Debug + Send + Sync {
     /// `hundredths` of damage to `who`.
     fn damage(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32;
@@ -190,7 +219,47 @@ pub trait Valuation: Debug + Send + Sync {
     /// Status `id` taken off `who`.
     fn cleanse(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32;
 
-    /// What `change` is worth, or `None` when it is [`Impact::Unknown`].
+    /// `nearer` cells gained toward the band, as
+    /// [`band_gain`](crate::ai::band::band_gain) counts them, by `to`
+    /// moving or being moved: the mind itself or a foe. A cell lost is a
+    /// cost.
+    ///
+    /// [`STEP_WORTH`] a cell, and nothing for an ally or a bystander moved,
+    /// whose place is no part of the band.
+    fn moved(&self, nearer: i32, to: Party) -> i32 {
+        match to {
+            Party::Myself | Party::Foe => nearer.saturating_mul(STEP_WORTH),
+            Party::Ally | Party::Neutral => 0,
+        }
+    }
+
+    /// A foe, `who`, carried far off and out of reach, while the mind
+    /// wants `wanted`.
+    ///
+    /// While it is [`Wanted::Away`], what killing the foe would be, its
+    /// health as [`damage`](Self::damage) to a foe, since the threat is
+    /// gone; otherwise nothing, since the mind wanted the fight.
+    fn sent_away(&self, who: &Recipient<'_>, wanted: Wanted) -> i32 {
+        match (wanted, who.health) {
+            (Wanted::Away, Some(health)) => self.damage(health.current.max(0).saturating_mul(100), Party::Foe, who),
+            _ => 0,
+        }
+    }
+
+    /// Cells opened, on the user's half: whether they let the mind walk to
+    /// its band when it could not before, as
+    /// [`opens_way`](crate::ai::band::opens_way) says.
+    ///
+    /// [`STATUS_WORTH`] when they do, nothing otherwise.
+    fn opened(&self, reaches: bool) -> i32 {
+        if reaches { STATUS_WORTH } else { 0 }
+    }
+
+    /// What `change` is worth, or `None` when it is [`Impact::Unknown`], or
+    /// a move or cells opened, whose worth hangs on where the mind and its
+    /// foes stand, which the change alone does not say: those are priced
+    /// by [`moved`](Self::moved), [`sent_away`](Self::sent_away) and
+    /// [`opened`](Self::opened) from what the tactic measured.
     fn worth(&self, change: Impact, to: Party, who: &Recipient<'_>) -> Option<i32> {
         Some(match change {
             Impact::Damage(h) => self.damage(h, to, who),
@@ -198,7 +267,7 @@ pub trait Valuation: Debug + Send + Sync {
             Impact::Status { id, boon } => self.status(id, boon, to, who),
             Impact::Cleanse { id, boon } => self.cleanse(id, boon, to, who),
             Impact::Nothing => 0,
-            Impact::Unknown => return None,
+            Impact::Moves { .. } | Impact::Opens { .. } | Impact::Unknown => return None,
         })
     }
 }
@@ -242,7 +311,8 @@ impl CastWeights {
 /// valuation is weighed the same way as the engine's. The kind of a good
 /// outcome is read off the change: damage is `harm`, a heal `mend`, a boon
 /// given or a bane taken off `boon` and a bane given or a boon taken off
-/// `bane`.
+/// `bane`; a move of its own and cells opened are `boon`, and a foe moved
+/// or sent away `bane`.
 #[derive(Debug, Clone, Copy)]
 pub struct Weighted<'a> {
     inner: &'a dyn Valuation,
@@ -278,11 +348,31 @@ impl Valuation for Weighted<'_> {
         // A bane off a friend is a boon's kind, a boon off a foe a bane's.
         Self::scaled(self.inner.cleanse(id, boon, to, who), if boon { self.weights.bane } else { self.weights.boon })
     }
+
+    fn moved(&self, nearer: i32, to: Party) -> i32 {
+        // Its own place is a boon's kind, a foe's a bane's.
+        Self::scaled(self.inner.moved(nearer, to), if to == Party::Foe { self.weights.bane } else { self.weights.boon })
+    }
+
+    fn sent_away(&self, who: &Recipient<'_>, wanted: Wanted) -> i32 {
+        Self::scaled(self.inner.sent_away(who, wanted), self.weights.bane)
+    }
+
+    fn opened(&self, reaches: bool) -> i32 {
+        Self::scaled(self.inner.opened(reaches), self.weights.boon)
+    }
 }
 
 /// What a status given or taken is worth by [`StandardValuation`], in
 /// hundredths: three points of health, about one good blow early on.
 pub const STATUS_WORTH: i32 = 300;
+
+/// What a cell gained toward the band is worth by [`StandardValuation`],
+/// in hundredths of a point of health: one point a cell, under the three
+/// and a half of an average blow of a six-sided die, so a hit in reach is
+/// worth more than a cell or two closed, and five cells closed by a blink
+/// a little more than one blow.
+pub const STEP_WORTH: i32 = 100;
 
 /// The engine's valuation: hurt foes and help friends, never the reverse.
 ///
@@ -296,6 +386,9 @@ pub const STATUS_WORTH: i32 = 300;
 /// status is [`STATUS_WORTH`], plus where a boon lands on a friend or a
 /// bane on a foe and minus the other way round; taking one off is the same
 /// with the sign turned. A bystander's boon is nothing, its bane a cost.
+/// A cell gained toward the band, by the mind or a foe it moved, is
+/// [`STEP_WORTH`]; a foe sent far off is its health while the mind runs and
+/// nothing while it fights; cells that open its way are [`STATUS_WORTH`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct StandardValuation;
 
@@ -449,6 +542,54 @@ mod tests {
             let (got, base) = both(change, to);
             assert!(base < 0 && got == base, "a cost is left as it is: {change:?} to {to:?}");
         }
+    }
+
+    /// A cell gained toward the band is worth less than an average blow of
+    /// a six-sided die, by the mind itself or by a foe it moved; an ally
+    /// or a bystander moved is nothing.
+    #[test]
+    fn a_cell_gained_is_worth_its_step_for_the_mind_and_its_foes_alone() {
+        const { assert!(STEP_WORTH > 0 && STEP_WORTH < 350, "below an average 1d6") };
+        assert_eq!(StandardValuation.moved(3, Party::Myself), 3 * STEP_WORTH);
+        assert_eq!(StandardValuation.moved(-2, Party::Foe), -2 * STEP_WORTH, "a foe moved the wrong way is a cost");
+        assert_eq!((StandardValuation.moved(3, Party::Ally), StandardValuation.moved(3, Party::Neutral)), (0, 0));
+    }
+
+    #[test]
+    fn sending_a_foe_away_is_worth_its_death_only_while_fleeing() {
+        let foe = at(4, 10);
+        let death = StandardValuation.damage(400, Party::Foe, &foe.recipient());
+        assert_eq!(StandardValuation.sent_away(&foe.recipient(), Wanted::Away), death);
+        assert_eq!(death, 400);
+        let band = Wanted::Within(crate::ai::Band { near: 1, far: 1 });
+        assert_eq!(StandardValuation.sent_away(&foe.recipient(), band), 0, "it wanted the fight");
+        assert_eq!(StandardValuation.sent_away(&foe.recipient(), Wanted::Anywhere), 0);
+    }
+
+    /// A move of its own and cells opened are a boon's kind, a foe moved
+    /// or sent away a bane's, and a cost keeps its full weight.
+    #[test]
+    fn weighted_forwards_moves_as_boon_and_bane() {
+        let foe = at(4, 10);
+        let weighted = Weighted::new(&StandardValuation, CastWeights { harm: 200, mend: 300, boon: 400, bane: 500 });
+        assert_eq!(weighted.moved(2, Party::Myself), 2 * STEP_WORTH * 4);
+        assert_eq!(weighted.moved(2, Party::Foe), 2 * STEP_WORTH * 5);
+        assert_eq!(weighted.moved(-2, Party::Myself), -2 * STEP_WORTH, "a cost is left as it is");
+        assert_eq!(weighted.sent_away(&foe.recipient(), Wanted::Away), 400 * 5);
+        assert_eq!(weighted.opened(true), STATUS_WORTH * 4);
+        assert_eq!(weighted.opened(false), 0);
+    }
+
+    /// A move or cells opened are worth what the band says, which a change
+    /// alone does not: `worth` leaves them to the tactic that knows it.
+    #[test]
+    fn a_move_or_cells_opened_are_not_weighed_by_the_change_alone() {
+        let who = at(10, 10);
+        let p = atglyph_core::Point::new(1, 0);
+        for change in [Impact::Moves { to: Some(p) }, Impact::Moves { to: None }, Impact::Opens { from: p, to: p }] {
+            assert_eq!(StandardValuation.worth(change, Party::Foe, &who.recipient()), None, "{change:?}");
+        }
+        assert_eq!(helps(&[Expected { chance: 100, outcome: Prospect::on(Impact::Moves { to: Some(p) }) }]), Some(false), "a move does its target no good");
     }
 
     #[test]

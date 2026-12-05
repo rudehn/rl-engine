@@ -9,10 +9,10 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::ability::Aim;
-use crate::ai::band::{Band, Wants};
+use crate::ai::band::{Band, Wants, band_gain, opens_way};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, Carried, ItemView, Snapshot};
-use crate::ai::valuation::{Party, StandardValuation, UseKey, Valuation, Weighted, helps};
+use crate::ai::valuation::{Impact, Party, Recipient, StandardValuation, UseKey, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
 
@@ -1202,10 +1202,27 @@ fn party(relation: Relation, is_user: bool) -> Party {
     }
 }
 
+/// What `change` landing on `on`, `to` the user, is worth by `values`, or
+/// `None` when it cannot be foreseen: a move or cells opened scored
+/// against the mind's band, by [`band_gain`] and [`opens_way`], and any
+/// other change by [`Valuation::worth`].
+fn change_worth<A: Copy + PartialEq>(change: Impact, on: A, to: Party, who: &Recipient<'_>, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<i32> {
+    let snapshot = ctx.snapshot;
+    Some(match change {
+        Impact::Moves { to: Some(cell) } => values.moved(band_gain(snapshot, on, cell, ctx.can_step), to),
+        // Only a foe sent off is worth anything: its threat goes with it.
+        Impact::Moves { to: None } if to == Party::Foe => values.sent_away(who, snapshot.wanted),
+        Impact::Moves { to: None } => 0,
+        Impact::Opens { to: far, .. } => values.opened(opens_way(snapshot, ctx.fields, far)),
+        change => values.worth(change, to, who)?,
+    })
+}
+
 /// What the use `key` landing on everyone under `cells` is worth by `values`,
 /// or `None` when any of them, or what it would do to the user, cannot be
 /// foreseen.
-fn foreseen_worth<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, cells: &[Point], snapshot: &Snapshot<A>, values: &dyn Valuation) -> Option<i32> {
+fn foreseen_worth<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, cells: &[Point], ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<i32> {
+    let snapshot = ctx.snapshot;
     let me = snapshot.me.recipient();
     let mut total: i64 = 0;
     for (actor, relation, is_user) in everyone_seen(snapshot) {
@@ -1215,8 +1232,8 @@ fn foreseen_worth<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, cells: &[Point]
         let predicted = snapshot.predicted.iter().find(|p| p.key == key && p.on == actor.id)?;
         let (to, who) = (party(relation, is_user), actor.recipient());
         for expected in &predicted.effects {
-            let target = values.worth(expected.outcome.on_target, to, &who)?;
-            let user = values.worth(expected.outcome.on_user, Party::Myself, &me)?;
+            let target = change_worth(expected.outcome.on_target, actor.id, to, &who, ctx, values)?;
+            let user = change_worth(expected.outcome.on_user, snapshot.me.id, Party::Myself, &me, ctx, values)?;
             total += i64::from(expected.chance) * (i64::from(target) + i64::from(user)) / 100;
         }
     }
@@ -1270,7 +1287,13 @@ fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, key: UseKey<A>, on: A) ->
 /// its order; the foreseen aims are everyone the ability could strike,
 /// tried after them, so an ability aimed at anyone can go to a friend. A
 /// tie goes to the first tried.
-fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
+fn best_foreseen_aim<A: Copy + PartialEq>(
+    key: UseKey<A>,
+    aim: Aim,
+    mode: TargetMode,
+    ctx: &mut TacticCtx<'_, A>,
+    values: &dyn Valuation,
+) -> Option<(i32, Point)> {
     let snapshot = ctx.snapshot;
     let me = snapshot.me.pos;
     if aim == Aim::SelfOnly {
@@ -1280,7 +1303,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, mode: Target
             return None;
         }
         let cells = [me];
-        return foreseen_worth(key, aim, &cells, snapshot, values)
+        return foreseen_worth(key, aim, &cells, ctx, values)
             .or_else(|| Some(footprint_worth(aim, &cells, snapshot) * FOOTPRINT_POINT))
             .filter(|score| *score > 0)
             .map(|score| (score, me));
@@ -1301,7 +1324,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, mode: Target
         }
         // Foreseen, or else weighed by its footprint, which only an aim the
         // footprint rule would have tried is.
-        let score = match foreseen_worth(key, aim, &shape.cells, snapshot, values) {
+        let score = match foreseen_worth(key, aim, &shape.cells, ctx, values) {
             Some(score) => score,
             None if weighed => footprint_worth(aim, &shape.cells, snapshot) * FOOTPRINT_POINT,
             None => continue,
@@ -1660,9 +1683,10 @@ mod tests {
     use super::*;
     use crate::StatusId;
     use crate::ability::Usable;
+    use crate::ai::band::Wanted;
     use crate::ai::brain::{Brain, Fields, NoFields};
     use crate::ai::snapshot::{ActorView, Carried, Missile, Snapshot, Vitals};
-    use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, Valuation};
+    use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, STATUS_WORTH, STEP_WORTH, Valuation};
     use atglyph_core::Id;
     use atglyph_grid::{DijkstraMap, PathRules, Terrain, TileRegistry};
     use rand::{SeedableRng, rngs::StdRng};
@@ -3034,6 +3058,46 @@ mod tests {
         assert_eq!(cast_with(Some(CastWeights { boon: 120, ..CastWeights::default() }), boon_or_bolt()), Some(1), "a weight that does not tip it");
     }
 
+    /// What the use of ability 0 landing on `cells` is foreseen to be
+    /// worth over `s`, every cell steppable and no field to walk.
+    fn foreseen_over(s: &Snapshot<u32>, aim: Aim, cells: &[Point], values: &dyn Valuation) -> Option<i32> {
+        let mut rng = StdRng::seed_from_u64(7);
+        let mut ctx = TacticCtx {
+            snapshot: s,
+            fields: &mut NoFields,
+            can_step: &|_| true,
+            blocks_shot: &nothing_blocks,
+            blocks_burst: &|_| false,
+            bounds: arena(),
+            rng: &mut rng,
+        };
+        foreseen_worth(UseKey::Ability(Id::from_raw(0)), aim, cells, &mut ctx, values)
+    }
+
+    /// A foe carried off is scored by the cells it puts between the mind
+    /// and its band, sent far off by whether the mind is running, and
+    /// cells opened by whether they open its way.
+    #[test]
+    fn a_foreseen_move_is_scored_against_the_band() {
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 1, 5, 10)];
+        let foe = [Point::new(1, 5)];
+        s.predicted = vec![foresee(0, 2, Impact::Moves { to: Some(Point::new(4, 5)) }, Impact::Nothing)];
+        s.wanted = Wanted::Within(Band { near: 3, far: 6 });
+        assert_eq!(foreseen_over(&s, Aim::Foe, &foe, &StandardValuation), Some(2 * STEP_WORTH), "a keeper shoves its foe into its band");
+        s.wanted = Wanted::Within(Band { near: 1, far: 1 });
+        assert_eq!(foreseen_over(&s, Aim::Foe, &foe, &StandardValuation), Some(-3 * STEP_WORTH), "a brawler loses its reach, three cells of it");
+        s.predicted = vec![foresee(0, 2, Impact::Moves { to: None }, Impact::Nothing)];
+        assert_eq!(foreseen_over(&s, Aim::Foe, &foe, &StandardValuation), Some(0), "sent off while it wanted the fight");
+        s.wanted = Wanted::Away;
+        assert_eq!(foreseen_over(&s, Aim::Foe, &foe, &StandardValuation), Some(1000), "sent off while it runs: its health");
+        let mut far = Snapshot::alone(view(1, 0, 5, 10));
+        far.enemies = vec![view(2, 6, 5, 10)];
+        far.wanted = Wanted::Within(Band { near: 1, far: 1 });
+        far.predicted = vec![foresee(0, 2, Impact::Nothing, Impact::Opens { from: Point::new(1, 5), to: Point::new(5, 5) })];
+        assert_eq!(foreseen_over(&far, Aim::Foe, &[Point::new(6, 5)], &StandardValuation), Some(STATUS_WORTH), "a way opened to its band");
+    }
+
     #[test]
     fn a_weight_never_scales_a_cost() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
@@ -3042,7 +3106,7 @@ mod tests {
         s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing), foresee(0, 3, Impact::Damage(100), Impact::Nothing)];
         let score = |cells: &[Point], weights: CastWeights| {
             let values = Weighted::new(&StandardValuation, weights);
-            foreseen_worth(UseKey::Ability(Id::from_raw(0)), Aim::Ground, cells, &s, &values).unwrap()
+            foreseen_over(&s, Aim::Ground, cells, &values).unwrap()
         };
         let (foe, both) = ([Point::new(4, 5)], [Point::new(4, 5), Point::new(4, 6)]);
         let harsh = CastWeights { harm: 1000, ..CastWeights::default() };
@@ -3060,7 +3124,7 @@ mod tests {
         s.me.cast_weights = CastWeights { harm: u32::MAX, mend: u32::MAX, ..CastWeights::default() };
         let values = Weighted::new(&StandardValuation, s.me.cast_weights);
         let cells = [Point::new(4, 5)];
-        let worth = foreseen_worth(UseKey::Ability(Id::from_raw(0)), Aim::Foe, &cells, &s, &values).unwrap();
+        let worth = foreseen_over(&s, Aim::Foe, &cells, &values).unwrap();
         assert_eq!(worth, i32::MAX, "two huge gains clamp high, never wrap to a cost");
     }
 

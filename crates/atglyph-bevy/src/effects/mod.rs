@@ -356,11 +356,7 @@ impl EffectWorld<'_, '_> {
     /// of a chasm, which it falls down, or of lava, said as a
     /// [`Plunged`](crate::falling::Plunged) for the game to answer.
     pub fn slide(&mut self, e: Entity, from: Point, to: Point, cells: i32) -> Point {
-        let (map, occupancy) = (&self.map, &self.occupancy);
-        let at = atglyph_grid::slide::carry(from, to, cells, |p| {
-            let footing = map.footing(p);
-            (!occupancy.is_occupied(p) && (map.is_walkable(p) || footing.is_liquid())).then_some(footing)
-        });
+        let at = atglyph_grid::slide::carry(from, to, cells, |p| carried_onto(&self.map, &self.occupancy, p));
         if at != from {
             self.put(e, at);
             if self.map.footing(at) == atglyph_grid::Footing::Molten {
@@ -369,6 +365,15 @@ impl EffectWorld<'_, '_> {
         }
         at
     }
+}
+
+/// What a body carried by force finds at `p` of the current map: what lies
+/// underfoot there, or `None` where somebody stands or nothing walkable or
+/// liquid is. The one rule a slide is carried by and a shove or a pull is
+/// foreseen by, so what a mind foresees is where the slide ends.
+pub(crate) fn carried_onto(map: &WorldMap, occupancy: &Occupancy, p: Point) -> Option<atglyph_grid::Footing> {
+    let footing = map.footing(p);
+    (!occupancy.is_occupied(p) && (map.is_walkable(p) || footing.is_liquid())).then_some(footing)
 }
 
 /// One thing an ability does when it lands.
