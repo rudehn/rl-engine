@@ -411,7 +411,7 @@ mod tests {
         s.enemies = vec![view(2, 4)];
         s.usable = vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 } }];
         let outcome = Prospect::on(Impact::Damage(500));
-        s.predicted = vec![Prediction { ability: Id::from_raw(0), on: 2, effects: vec![Expected { chance: 100, outcome }] }];
+        s.predicted = vec![Prediction { key: crate::ai::UseKey::Ability(Id::from_raw(0)), on: 2, effects: vec![Expected { chance: 100, outcome }] }];
         let caster = Standard { ability_chance: Some(100), ..Standard::NONE };
         let can = Repertoire { abilities: true, ..Repertoire::default() };
         let chosen = |brain: Brain<u32>| {

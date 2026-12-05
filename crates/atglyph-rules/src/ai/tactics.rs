@@ -12,7 +12,7 @@ use crate::ability::{Aim, Usable};
 use crate::ai::band::{Band, Wants};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, ItemView, Snapshot};
-use crate::ai::valuation::{Party, StandardValuation, Valuation, Weighted, helps};
+use crate::ai::valuation::{Party, StandardValuation, UseKey, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
 
@@ -1184,17 +1184,17 @@ fn party(relation: Relation, is_user: bool) -> Party {
     }
 }
 
-/// What `ability` landing on everyone under `cells` is worth by `values`,
+/// What the use `key` landing on everyone under `cells` is worth by `values`,
 /// or `None` when any of them, or what it would do to the user, cannot be
 /// foreseen.
-fn foreseen_worth<A: Copy + PartialEq>(ability: crate::AbilityId, aim: Aim, cells: &[Point], snapshot: &Snapshot<A>, values: &dyn Valuation) -> Option<i32> {
+fn foreseen_worth<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, cells: &[Point], snapshot: &Snapshot<A>, values: &dyn Valuation) -> Option<i32> {
     let me = snapshot.me.recipient();
     let mut total: i64 = 0;
     for (actor, relation, is_user) in everyone_seen(snapshot) {
         if !cells.contains(&actor.pos) || !aim.hits(Some(relation), is_user) {
             continue;
         }
-        let predicted = snapshot.predicted.iter().find(|p| p.ability == ability && p.on == actor.id)?;
+        let predicted = snapshot.predicted.iter().find(|p| p.key == key && p.on == actor.id)?;
         let (to, who) = (party(relation, is_user), actor.recipient());
         for expected in &predicted.effects {
             let target = values.worth(expected.outcome.on_target, to, &who)?;
@@ -1238,10 +1238,10 @@ fn best_aim_by<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, wort
     best
 }
 
-/// Whether `ability` is foreseen to do `on` good, by [`helps`]: what an aim
+/// Whether the use `key` is foreseen to do `on` good, by [`helps`]: what an aim
 /// at allies is worth pointing at an ally by, beside whether it is hurt.
-fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, ability: crate::AbilityId, on: A) -> Option<bool> {
-    snapshot.predicted.iter().find(|p| p.ability == ability && p.on == on).and_then(|p| helps(&p.effects))
+fn helped<A: Copy + PartialEq>(snapshot: &Snapshot<A>, key: UseKey<A>, on: A) -> Option<bool> {
+    snapshot.predicted.iter().find(|p| p.key == key && p.on == on).and_then(|p| helps(&p.effects))
 }
 
 /// The best cell to point `usable` at and what it is worth there, scored
@@ -1262,15 +1262,16 @@ fn best_foreseen_aim<A: Copy + PartialEq>(usable: &Usable, ctx: &TacticCtx<'_, A
             return None;
         }
         let cells = [me];
-        return foreseen_worth(usable.ability, aim, &cells, snapshot, values)
+        return foreseen_worth(UseKey::Ability(usable.ability), aim, &cells, snapshot, values)
             .or_else(|| Some(footprint_worth(aim, &cells, snapshot) * FOOTPRINT_POINT))
             .filter(|score| *score > 0)
             .map(|score| (score, me));
     }
     let mut best: Option<(i32, Point)> = None;
     let mut tried: Vec<Point> = Vec::new();
-    let worth_pointing_at = everyone(snapshot)
-        .filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, usable.ability, actor.id)));
+    let worth_pointing_at = everyone(snapshot).filter(|(actor, relation, is_user)| {
+        aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, UseKey::Ability(usable.ability), actor.id))
+    });
     let struck = everyone_seen(snapshot).filter(|(_, relation, is_user)| aim.hits(Some(*relation), *is_user));
     for (at, weighed) in worth_pointing_at.map(|(a, _, _)| (a.pos, true)).chain(struck.map(|(a, _, _)| (a.pos, false))) {
         if tried.contains(&at) {
@@ -1283,7 +1284,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(usable: &Usable, ctx: &TacticCtx<'_, A
         }
         // Foreseen, or else weighed by its footprint, which only an aim the
         // footprint rule would have tried is.
-        let score = match foreseen_worth(usable.ability, aim, &shape.cells, snapshot, values) {
+        let score = match foreseen_worth(UseKey::Ability(usable.ability), aim, &shape.cells, snapshot, values) {
             Some(score) => score,
             None if weighed => footprint_worth(aim, &shape.cells, snapshot) * FOOTPRINT_POINT,
             None => continue,
@@ -2779,7 +2780,11 @@ mod tests {
     /// What ability `raw` would do to `on`: one certain effect, `target`
     /// to it and `user` to the caster.
     fn foresee(raw: u32, on: u32, target: Impact, user: Impact) -> Prediction<u32> {
-        Prediction { ability: Id::from_raw(raw), on, effects: vec![Expected { chance: 100, outcome: Prospect { on_target: target, on_user: user } }] }
+        Prediction {
+            key: UseKey::Ability(Id::from_raw(raw)),
+            on,
+            effects: vec![Expected { chance: 100, outcome: Prospect { on_target: target, on_user: user } }],
+        }
     }
 
     /// What `tactic` chooses over `snapshot`, nothing in the way.
@@ -3009,7 +3014,7 @@ mod tests {
         s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing), foresee(0, 3, Impact::Damage(100), Impact::Nothing)];
         let score = |cells: &[Point], weights: CastWeights| {
             let values = Weighted::new(&StandardValuation, weights);
-            foreseen_worth(Id::from_raw(0), Aim::Ground, cells, &s, &values).unwrap()
+            foreseen_worth(UseKey::Ability(Id::from_raw(0)), Aim::Ground, cells, &s, &values).unwrap()
         };
         let (foe, both) = ([Point::new(4, 5)], [Point::new(4, 5), Point::new(4, 6)]);
         let harsh = CastWeights { harm: 1000, ..CastWeights::default() };
@@ -3023,11 +3028,11 @@ mod tests {
         let mut s = Snapshot::alone(ActorView { health: Some(Vitals { current: 1, max: 10_000 }), ..view(1, 0, 5, 10) });
         s.enemies = vec![ActorView { health: Some(Vitals { current: 10_000, max: 10_000 }), ..view(2, 4, 5, 10) }];
         let hurt = Prospect { on_target: Impact::Damage(1_000_000), on_user: Impact::Heal(1_000_000) };
-        s.predicted = vec![Prediction { ability: Id::from_raw(0), on: 2, effects: vec![Expected { chance: 100, outcome: hurt }] }];
+        s.predicted = vec![Prediction { key: UseKey::Ability(Id::from_raw(0)), on: 2, effects: vec![Expected { chance: 100, outcome: hurt }] }];
         s.me.cast_weights = CastWeights { harm: u32::MAX, mend: u32::MAX, ..CastWeights::default() };
         let values = Weighted::new(&StandardValuation, s.me.cast_weights);
         let cells = [Point::new(4, 5)];
-        let worth = foreseen_worth(Id::from_raw(0), Aim::Foe, &cells, &s, &values).unwrap();
+        let worth = foreseen_worth(UseKey::Ability(Id::from_raw(0)), Aim::Foe, &cells, &s, &values).unwrap();
         assert_eq!(worth, i32::MAX, "two huge gains clamp high, never wrap to a cost");
     }
 

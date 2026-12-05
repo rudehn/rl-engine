@@ -134,7 +134,7 @@ pub mod minds {
     pub use atglyph_rules::ai::{
         ActorView, Awareness, Band, Carried, CastWeights, Choice, Decision, Expected, Fields, HearingStats, Impact, ItemView, Missile, MovementProfile, Muffle,
         NoFields, NoticeStats, Party, Prediction, Prospect, RangeRules, Recipient, Repertoire, Sense, Snapshot, Standard, StandardBrain, StandardValuation,
-        StealthStats, Tactic, TacticCtx, Valuation, Vitals, Wanted, Wants, Weighted, Wits, notices, tactics,
+        StealthStats, Tactic, TacticCtx, UseKey, Valuation, Vitals, Wanted, Wants, Weighted, Wits, notices, tactics,
     };
     pub use atglyph_rules::faction::{Factions, Relation};
 }

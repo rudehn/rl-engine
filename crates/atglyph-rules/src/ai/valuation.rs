@@ -116,12 +116,25 @@ pub fn helps(effects: &[Expected]) -> Option<bool> {
     Some(false)
 }
 
-/// What one ability would do to one actor the mind can see, itself
-/// included, effect by effect in the ability's order.
+/// Which use a [`Prediction`] is of: an ability the mind knows, or the use
+/// of a thing it carries.
+///
+/// Kept apart so a carried thing is never mistaken for an ability, and an
+/// ability never for a thing: a thing's use stays the thing's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UseKey<A> {
+    /// An ability the mind may use.
+    Ability(crate::AbilityId),
+    /// The use of a thing it carries.
+    Item(A),
+}
+
+/// What one use would do to one actor the mind can see, itself included,
+/// effect by effect in the use's order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prediction<A: Copy> {
-    /// Which ability.
-    pub ability: crate::AbilityId,
+    /// Which use: an ability, or a carried thing's.
+    pub key: UseKey<A>,
     /// On whom.
     pub on: A,
     /// Each of its effects.

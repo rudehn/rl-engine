@@ -1003,19 +1003,23 @@ pub(crate) fn perceive_abilities(mut thinking: ResMut<crate::minds::Thinking>, o
 /// player is offered what they can afford and judges what it is worth.
 pub(crate) fn weigh_self_abilities(world: &mut World) {
     let Some(thinking) = world.get_resource::<crate::minds::Thinking>() else { return };
-    let (Some(thinker), Some(usable)) = (thinking.actor(), thinking.snapshot().map(|s| s.usable.clone())) else { return };
-    if !usable.iter().any(|u| u.aim == Aim::SelfOnly) {
+    let (Some(thinker), Some(usable), Some(carried)) =
+        (thinking.actor(), thinking.snapshot().map(|s| s.usable.clone()), thinking.snapshot().map(|s| s.carried.clone()))
+    else {
+        return;
+    };
+    if !usable.iter().any(|u| u.aim == Aim::SelfOnly) && !carried.iter().any(self_aimed) {
         return;
     }
     let Some(origin) = world.get::<crate::components::Position>(thinker).map(|p| p.0) else { return };
-    let kept: Vec<Usable> = {
+    let (kept, kept_carried): (Vec<Usable>, Vec<atglyph_rules::Carried<Entity>>) = {
         let world: &World = world;
         let (Some(abilities), Some(map), Some(occupancy)) =
             (world.get_resource::<Abilities>(), world.get_resource::<WorldMap>(), world.get_resource::<Occupancy>())
         else {
             return;
         };
-        usable
+        let usable = usable
             .into_iter()
             .filter(|u| {
                 if u.aim != Aim::SelfOnly {
@@ -1038,11 +1042,42 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
                 };
                 abilities.built[u.ability.index()].would_act(&landing, world)
             })
-            .collect()
+            .collect();
+        let carried = carried
+            .into_iter()
+            .filter(|c| {
+                if !self_aimed(c) {
+                    return true;
+                }
+                let Some(triggers) = world.get::<crate::effects::Triggers>(c.item) else { return true };
+                let landing = Landing {
+                    user: thinker,
+                    source: Source::Trigger { on: c.item, moment: crate::effects::TriggerKinds::USE },
+                    origin,
+                    aim: origin,
+                    cells: Vec::new(),
+                    path: Vec::new(),
+                    landed_at: None,
+                    targets: vec![thinker],
+                    bonus: world.get::<EffectBonus>(c.item).copied().unwrap_or_default(),
+                    on: None,
+                    turned_by: Vec::new(),
+                };
+                triggers.on(crate::effects::TriggerKinds::USE).any(|t| t.effects.would_act(&landing, world))
+            })
+            .collect();
+        (usable, carried)
     };
     if let Some(snapshot) = world.resource_mut::<crate::minds::Thinking>().snapshot_mut() {
         snapshot.usable = kept;
+        snapshot.carried = kept_carried;
     }
+}
+
+/// Whether a carried thing's use lands on its user alone: one with no
+/// targeting of its own, or one aimed at nobody but its user.
+fn self_aimed(carried: &atglyph_rules::Carried<Entity>) -> bool {
+    carried.targeting.is_none_or(|t| t.aim == Aim::SelfOnly)
 }
 
 /// Tells the mind holding the turn what each ability it may use would do
@@ -1060,7 +1095,7 @@ pub(crate) fn predict_abilities(world: &mut World) {
         let world: &World = world;
         let (Some(thinking), Some(abilities)) = (world.get_resource::<crate::minds::Thinking>(), world.get_resource::<Abilities>()) else { return };
         let Some(snapshot) = thinking.snapshot() else { return };
-        if snapshot.usable.is_empty() || world.get_resource::<crate::registries::Registries>().is_none() {
+        if (snapshot.usable.is_empty() && snapshot.carried.is_empty()) || world.get_resource::<crate::registries::Registries>().is_none() {
             return;
         }
         let ctx = crate::effects::PredictCtx::new(world, EffectBonus::default());
@@ -1074,7 +1109,23 @@ pub(crate) fn predict_abilities(world: &mut World) {
             for view in on {
                 let expected = effects.predict(view, &snapshot.me, &ctx);
                 if !expected.is_empty() && expected.iter().any(|e| !e.outcome.is_unknown()) {
-                    predicted.push(atglyph_rules::ai::Prediction { ability: usable.ability, on: view.id, effects: expected });
+                    predicted.push(atglyph_rules::ai::Prediction { key: atglyph_rules::ai::UseKey::Ability(usable.ability), on: view.id, effects: expected });
+                }
+            }
+        }
+        // A carried thing's use, with its own bonus, keyed apart.
+        for carried in &snapshot.carried {
+            let Some(triggers) = world.get::<crate::effects::Triggers>(carried.item) else { continue };
+            let ctx = crate::effects::PredictCtx::new(world, world.get::<EffectBonus>(carried.item).copied().unwrap_or_default());
+            let on: Vec<&atglyph_rules::ai::ActorView<Entity>> = match carried.targeting {
+                None => vec![&snapshot.me],
+                Some(t) if t.aim == Aim::SelfOnly => vec![&snapshot.me],
+                Some(_) => snapshot.views().collect(),
+            };
+            for view in on {
+                let expected: Vec<_> = triggers.on(crate::effects::TriggerKinds::USE).flat_map(|t| t.effects.predict(view, &snapshot.me, &ctx)).collect();
+                if expected.iter().any(|e| !e.outcome.is_unknown()) {
+                    predicted.push(atglyph_rules::ai::Prediction { key: atglyph_rules::ai::UseKey::Item(carried.item), on: view.id, effects: expected });
                 }
             }
         }
@@ -2221,13 +2272,20 @@ mod tests {
     /// What the mind holding the turn saw and foresaw, as the perceive
     /// stage left it.
     #[derive(Resource, Default)]
-    struct Foresaw(Vec<(Entity, atglyph_rules::ai::ActorView<Entity>)>, Vec<atglyph_rules::ai::Prediction<Entity>>);
+    struct Foresaw(
+        Vec<(Entity, atglyph_rules::ai::ActorView<Entity>)>,
+        Vec<atglyph_rules::ai::Prediction<Entity>>,
+        Vec<Usable>,
+        Vec<atglyph_rules::Carried<Entity>>,
+    );
 
     fn record_foresight(thinking: Res<crate::minds::Thinking>, mut foresaw: ResMut<Foresaw>) {
         let (Some(thinker), Some(s)) = (thinking.actor(), thinking.snapshot()) else { return };
         let views = std::iter::once(&s.me).chain(&s.enemies).chain(&s.allies).chain(&s.others);
         foresaw.0 = views.map(|v| (thinker, v.clone())).collect();
         foresaw.1 = s.predicted.clone();
+        foresaw.2 = s.usable.clone();
+        foresaw.3 = s.carried.clone();
     }
 
     /// A monster knowing `known`, with a mind that casts them, four cells
@@ -2300,12 +2358,91 @@ mod tests {
         );
         let on = |who: Entity, name: &str| {
             let id = ability(&app, name);
-            foresaw.1.iter().find(|p| p.ability == id && p.on == who).map(|p| p.effects.iter().map(|e| e.outcome).collect::<Vec<_>>())
+            foresaw
+                .1
+                .iter()
+                .find(|p| p.key == atglyph_rules::ai::UseKey::Ability(id) && p.on == who)
+                .map(|p| p.effects.iter().map(|e| e.outcome).collect::<Vec<_>>())
         };
         use atglyph_rules::ai::{Impact, Prospect};
         assert_eq!(on(me, "bolt"), Some(vec![Prospect::on(Impact::Damage(100))]), "four, less two, less half");
         assert_eq!(on(them, "brace"), Some(vec![Prospect::on(Impact::Nothing)]), "it is braced already");
         assert_eq!(on(me, "brace"), None, "and a self-aimed ability foresees only its user");
+    }
+
+    /// A rod in the bag of the monster `foreseeing` makes, a bolt of harm
+    /// of four unless `triggers` says otherwise, and its mind given the
+    /// wits to use things; a second foe of its side stands beside the player.
+    fn foreseeing_carrying(triggers: &str) -> (App, Entity, Entity, Entity) {
+        use crate::effects::{TriggerKinds, Triggers};
+        let (mut app, me, them) = foreseeing(&[]);
+        let content = Content::new();
+        let names = content.names();
+        let specs: Vec<atglyph_rules::TriggerSpec> = names.load_list(triggers).expect("the triggers parse");
+        let built = {
+            let world = app.world();
+            Triggers::build(&specs, &[], world.resource::<TriggerKinds>(), world.resource::<crate::effects::EffectKinds>(), &names).expect("the triggers build")
+        };
+        let rod = app.world_mut().spawn((Item, built)).id();
+        app.world_mut().get_mut::<Inventory>(them).expect("a bag").items.push(rod);
+        app.world_mut().entity_mut(them).insert(crate::minds::Intelligence(atglyph_rules::Wits::SAPIENT));
+        (app, me, them, rod)
+    }
+
+    const ROD: &str = r#"[(on: "use", targeting: (mode: Bolt(range: 6), aim: Foe), effects: [(kind: "Harm", args: (kind: "fire", roll: "4"))])]"#;
+
+    /// What the carried rod is foreseen to do to `on`, outcome by outcome.
+    fn rod_on(app: &App, rod: Entity, on: Entity) -> Option<Vec<atglyph_rules::ai::Prospect>> {
+        let key = atglyph_rules::ai::UseKey::Item(rod);
+        app.world().resource::<Foresaw>().1.iter().find(|p| p.key == key && p.on == on).map(|p| p.effects.iter().map(|e| e.outcome).collect())
+    }
+
+    /// A carried bolt of harm is foreseen as the abilities are, on each
+    /// foe in sight, keyed by the thing and not by an ability.
+    #[test]
+    fn a_carried_bolt_of_harm_is_predicted_on_every_foe_in_sight() {
+        let (mut app, me, them, rod) = foreseeing_carrying(ROD);
+        let at = app.world().get::<Position>(me).unwrap().0.offset(0, 1);
+        let other = friend(&mut app, at);
+        waits_out(&mut app, me, them);
+        use atglyph_rules::ai::{Impact, Prospect};
+        for foe in [me, other] {
+            assert_eq!(rod_on(&app, rod, foe), Some(vec![Prospect::on(Impact::Damage(400))]), "four on {foe:?}");
+        }
+        assert!(app.world().resource::<Foresaw>().1.iter().all(|p| matches!(p.key, atglyph_rules::ai::UseKey::Item(_))), "and it knows no ability");
+    }
+
+    /// What a carried thing's level adds, its prediction adds.
+    #[test]
+    fn a_carried_use_is_predicted_with_its_carriers_bonus() {
+        let (mut app, me, them, rod) = foreseeing_carrying(ROD);
+        app.world_mut().entity_mut(rod).insert(crate::effects::EffectBonus { turns: 0, amount: 3 });
+        waits_out(&mut app, me, them);
+        use atglyph_rules::ai::{Impact, Prospect};
+        assert_eq!(rod_on(&app, rod, me), Some(vec![Prospect::on(Impact::Damage(700))]), "four and the bonus's three");
+    }
+
+    /// A mend that would restore nothing is not foreseen, nor told of.
+    #[test]
+    fn a_self_aimed_carried_use_that_would_do_nothing_is_dropped() {
+        let (mut app, me, them, mend) = foreseeing_carrying(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "4"))])]"#);
+        waits_out(&mut app, me, them);
+        let foresaw = app.world().resource::<Foresaw>();
+        assert!(foresaw.1.iter().all(|p| p.key != atglyph_rules::ai::UseKey::Item(mend)), "a whole mind has nothing to mend");
+        assert!(foresaw.3.is_empty(), "and is not told it could");
+        app.world_mut().get_mut::<Health>(them).unwrap().current = 5;
+        waits_out(&mut app, me, them);
+        assert_eq!(rod_on(&app, mend, them).map(|p| p.len()), Some(1), "hurt, it foresees the mend on itself");
+    }
+
+    /// An item's use stays the item's: it is no ability known or usable.
+    #[test]
+    fn a_carried_use_never_reaches_known_or_the_usable_abilities() {
+        let (mut app, me, them, rod) = foreseeing_carrying(ROD);
+        waits_out(&mut app, me, them);
+        assert!(rod_on(&app, rod, me).is_some(), "it is foreseen");
+        assert!(app.world().get::<Known>(them).expect("known").iter().next().is_none(), "known to nobody");
+        assert!(app.world().resource::<Foresaw>().2.is_empty(), "and no usable ability");
     }
 
     /// A caster never looses a bolt at a foe its bolt would heal, and does
