@@ -800,7 +800,6 @@ mod tests {
         for effect in [&Shove { cells: DiceRoll::flat(2) } as &dyn Effect, &Pull { cells: DiceRoll::flat(2) }] {
             let foreseen = predict_by(effect, &user, &on, app.world());
             assert_eq!(foreseen, Prospect::on(Impact::Nothing));
-            assert!(!matches!(foreseen.on_target, Impact::Moves { .. }));
         }
     }
 

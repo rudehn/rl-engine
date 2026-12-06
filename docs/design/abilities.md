@@ -411,7 +411,7 @@ This keeps the one footprint rule: the contributor still predicts per actor and 
 The rejection below stands for per-actor outcomes; what is amended is only that a per-aim question now exists beside them, for the effects whose outcome is not about whoever stands under the footprint.
 
 Rejected:
-- Predicting per aim in the contributor. It would have had the contributor compute every footprint, a second copy of the tactic's own rule; per actor is enough, since the tactic already knows whom a footprint strikes. The per-aim `predict_at` is asked by the tactic itself, on its own footprint, so this rejection is kept.
+- Predicting per aim in the contributor. It would have had the contributor compute every footprint, a second copy of the tactic's own rule; per actor is enough, since the tactic already knows whom a footprint strikes.
 - A game's own targeting tactic. Every game that has a use that heals the wrong side would write the same one, and the engine's `UseAbility` would stay wrong for all of them.
 - A fixed scoring in the engine. What a status is worth beside so much damage is a game's judgement, and may differ between two monsters of one kind, so the score is a `Valuation` a brain is given (`UseAbility::valuing`, `StandardBrain::valuing`), with `StandardValuation` when none is.
 - A valuation on `Standard` or `Repertoire`. Both are plain, copyable descriptions of a chain and a kind; a judgement is per brain, so it rides on the brain being built.

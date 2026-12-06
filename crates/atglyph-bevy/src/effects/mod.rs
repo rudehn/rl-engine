@@ -452,7 +452,9 @@ pub trait Effect: Send + Sync + 'static {
     /// says [`Impact::Moves`](atglyph_rules::ai::Impact::Moves) to the cell
     /// it would land on, and its tunnel
     /// [`Impact::Opens`](atglyph_rules::ai::Impact::Opens). Read from the
-    /// world as it stands, and nothing rolled.
+    /// world as it stands, and nothing rolled. Asked while a mind decides,
+    /// when the `FlowFields` it walks by and the `MindRng` it draws from
+    /// are out of the world, so neither is there to read.
     fn predict_at(&self, user: &ActorView<Entity>, shape: &Footprint, ctx: &PredictCtx<'_>) -> Prospect {
         let _ = (user, shape, ctx);
         Prospect::UNKNOWN

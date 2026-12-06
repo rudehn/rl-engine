@@ -140,6 +140,10 @@ None of the three touches `decide_minds`, `TacticCtx` or the sort at the head of
 A later slice did add one field to `TacticCtx`, `predict_at`, a `PredictAt` the Bevy layer answers from each effect's own `Effect::predict_at`.
 It exists because what a blink or a tunnel does depends on the cell it is aimed at, which no actor stands for and so no `Snapshot::predicted` entry can hold; and tier 1 must stay free of the world, so the tactic asks through a trait and a game with nothing of the kind hands `NoPredictAt`.
 Beside it the snapshot gained `wanted`, the distance a mind wants from its foes, written by `begin_thinking` alone from its tactics' own numbers, which is what a move or cells opened are scored against.
+It also added `sees`, the mind's own sight, so a use whose targeting wants its cell seen is never pointed where the resolver would refuse it, a refused use costing a monster the turn it would choose again.
+And `decide_minds` became an exclusive system.
+Answering `predict_at` asks each effect's own prediction, which may read any component in the world, so the mind decides over `&World`, read and never changed, in three steps: the fields brought up to date and the snapshot closed, the decision, and what was decided carried out.
+While it decides, `FlowFields` and `MindRng` are taken out of the world for the mind to walk by and draw from, so an effect's prediction never finds either.
 
 ## 8. A kind of monster made of parts
 
