@@ -51,5 +51,7 @@ pub use roster::{Trail, sort_roster};
 pub use snapshot::{ActorView, Carried, ItemView, Missile, PropView, Sense, Snapshot, Vitals};
 pub use standard::{Repertoire, Standard, StandardBrain};
 pub use step::{StepAs, step_as};
-pub use valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, StandardValuation, UseKey, Valuation, Weighted, helps};
+pub use valuation::{
+    CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, STATUS_WORTH, STEP_WORTH, StandardValuation, UseKey, Valuation, Weighted, helps,
+};
 pub use wits::Wits;
