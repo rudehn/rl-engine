@@ -936,6 +936,10 @@ impl atglyph_rules::Fields for Walking<'_> {
         field.value(local).and_then(|v| u32::try_from(v).ok())
     }
 
+    fn walks(&self) -> bool {
+        true
+    }
+
     /// The move resolver's own corner rule, so a mind that opens doors
     /// never picks the diagonal past a closed door it would be refused,
     /// and one that passes rock squeezes past the rock it could stand in.
@@ -1568,6 +1572,10 @@ fn decide(world: &World, r: MindWorld, thinker: Entity, snapshot: &Snapshot<Enti
     // What a use would do to it by the cell it is aimed at, asked of each
     // effect over the world as it stands.
     let foreseen = crate::ability::ForeseenAt { world, user: &snapshot.me };
+    // The sight the resolver refuses an aim by: its own viewshed, and any
+    // cell for a mind with none, which the resolver trusts.
+    let sight = world.get::<Viewshed>(thinker);
+    let sees = |p: Point| sight.is_none_or(|v| v.can_see(p));
     let mut ctx = TacticCtx {
         snapshot,
         fields: &mut walking,
@@ -1576,6 +1584,7 @@ fn decide(world: &World, r: MindWorld, thinker: Entity, snapshot: &Snapshot<Enti
         blocks_burst: &blocks_burst,
         bounds: map.window_tiles(),
         predict_at: &foreseen,
+        sees: &sees,
         rng,
     };
     let (decision, which) = match mind.0.deciding(&mut ctx) {
@@ -3322,24 +3331,33 @@ mod tests {
 
     /// A mind that uses and picks things up walks to a rod lying in reach
     /// and takes it, when its scavenging uses things; one that does not,
-    /// and one that is told to leave the rod alone, leave it lying.
+    /// one that is told to leave the rod alone, and a trader, whose take is
+    /// stock and never its own to use, leave it lying. Nor does any walk to
+    /// a thing whose use asks for another thing, which it could not choose.
     #[test]
     fn a_mind_that_uses_and_picks_up_walks_to_a_usable_thing_and_takes_it() {
         use atglyph_rules::ai::tactics::Scavenge;
-        let fetch = |uses: bool, left_alone: bool| {
+        let fetch_of = |triggers: &str, uses: bool, left_alone: bool, trades: bool| {
             let (mut app, player, start, sides) = stocked();
-            let rod = thing(&mut app, ROD);
+            let rod = thing(&mut app, triggers);
             app.world_mut().entity_mut(rod).insert(Position(start.offset(5, 0)));
             if left_alone {
                 app.world_mut().entity_mut(rod).insert(crate::items::LeftAlone);
             }
             let mind = carrier(&mut app, start.offset(3, 0), sides.theirs, 20, Wits::SAPIENT, vec![], Scavenge { reach: 5, uses });
+            if trades {
+                app.world_mut().entity_mut(mind).insert(crate::trade::Trader::default());
+            }
             wait_out(&mut app, player, 8);
             app.world().get::<Inventory>(mind).unwrap().items.contains(&rod)
         };
-        assert!(fetch(true, false), "it walked to the rod and took it");
-        assert!(!fetch(false, false), "a scavenger that does not use things leaves it");
-        assert!(!fetch(true, true), "and so does one told to leave it alone");
+        let fetch = |uses: bool, left_alone: bool, trades: bool| fetch_of(ROD, uses, left_alone, trades);
+        assert!(fetch(true, false, false), "it walked to the rod and took it");
+        assert!(!fetch(false, false, false), "a scavenger that does not use things leaves it");
+        assert!(!fetch(true, true, false), "and so does one told to leave it alone");
+        assert!(!fetch(true, false, true), "and a trader");
+        let polish = r#"[(on: "use", asks: (prompt: "On which?"), effects: [(kind: "Mend", args: (roll: "1"))])]"#;
+        assert!(!fetch_of(polish, true, false, false), "and a thing whose use asks for another is left lying");
     }
 
     /// A thing that carries its user six cells, at most, to a cell on the
@@ -3356,26 +3374,66 @@ mod tests {
     /// [`blinks`], in a game with abilities when `abilities`, none of them
     /// known.
     fn blinks_in(abilities: bool, off: i32, hp: i32, then: impl FnOnce(Brain<Entity>) -> Brain<Entity>) -> (Point, Point, bool) {
+        let blinked = blinks_seeing(abilities, 10, 0, off, hp, then);
+        assert!(blinked.pointed.iter().all(|(_, seen)| *seen), "every cell it pointed at was in its sight");
+        let (start, at, used) = (blinked.start, blinked.at, blinked.used);
+        assert!(used || at != start.offset(off, 0), "the mind never moved");
+        (start, at, used)
+    }
+
+    /// How a blinking mind's turns went: where the player stood, where the
+    /// mind stood after its first turn that moved it or blinked, whether
+    /// that turn was the blink, and every cell it pointed the blink at,
+    /// with whether it saw that cell as it chose.
+    struct Blinked {
+        start: Point,
+        at: Point,
+        used: bool,
+        pointed: Vec<(Point, bool)>,
+    }
+
+    /// Every cell a mind pointed a carried use at, with whether its own
+    /// sight held that cell as it chose.
+    #[derive(Resource, Default)]
+    struct Pointed(Vec<(Point, bool)>);
+
+    /// Notes each pointed use a mind chose, between its choice and the
+    /// resolver's answer.
+    fn note_pointed(mut pointed: ResMut<Pointed>, mut chosen: bevy::ecs::message::MessageReader<Intent<UseItemAt>>, sight: Query<&Viewshed>) {
+        for intent in chosen.read() {
+            let seen = sight.get(intent.actor).is_ok_and(|v| v.can_see(intent.action.at));
+            pointed.0.push((intent.action.at, seen));
+        }
+    }
+
+    /// [`blinks_in`] for a mind seeing `perception` cells, in a run of
+    /// `seed`, played for up to eight turns.
+    fn blinks_seeing(abilities: bool, perception: i32, seed: u64, off: i32, hp: i32, then: impl FnOnce(Brain<Entity>) -> Brain<Entity>) -> Blinked {
+        use crate::plugin::{Turn, TurnSet};
         use atglyph_rules::ai::tactics::UseAbility;
         let (mut app, player, start, sides) = stocked_foreseeing(abilities);
+        app.insert_resource(crate::seed::Seed(atglyph_core::RunSeed(seed)));
+        app.init_resource::<Pointed>().add_systems(Turn, note_pointed.after(TurnSet::Decide).before(TurnSet::Resolve));
         let blink = thing(&mut app, BLINK);
         let brain = then(Brain::new().then(UseAbility::new(100).with_carried()));
         let mind = app
             .world_mut()
             .spawn((
-                (Actor, Blocks, Position(start.offset(off, 0)), Health { current: hp, max: 20 }, Faction(sides.theirs), Perception(10)),
+                (Actor, Blocks, Position(start.offset(off, 0)), Health { current: hp, max: 20 }, Faction(sides.theirs), Perception(perception)),
                 (Inventory { items: vec![blink] }, Mind(Arc::new(brain)), Intelligence(Wits::SAPIENT)),
             ))
             .id();
         let from = start.offset(off, 0);
+        let (mut at, mut used) = (from, false);
         for _ in 0..8 {
-            let used = wait_out(&mut app, player, 1).contains(&ItemEvent::Used { actor: mind, item: blink });
-            let at = app.world().get::<Position>(mind).unwrap().0;
+            used = wait_out(&mut app, player, 1).contains(&ItemEvent::Used { actor: mind, item: blink });
+            at = app.world().get::<Position>(mind).unwrap().0;
             if used || at != from {
-                return (start, at, used);
+                break;
             }
         }
-        panic!("the mind never moved");
+        let pointed = std::mem::take(&mut app.world_mut().resource_mut::<Pointed>().0);
+        Blinked { start, at, used, pointed }
     }
 
     /// A brawler with a foe five off, past a step, blinks to its side,
@@ -3416,6 +3474,43 @@ mod tests {
         let (start, at, used) = blinks(2, 4, |b| b.then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent));
         assert!(used, "it blinked");
         assert_eq!(at, start.offset(8, 0), "six cells straight away");
+    }
+
+    /// A runner that sees three cells blinks away only as far as it sees,
+    /// since the resolver refuses a blink pointed at a cell out of its
+    /// sight, and a refused one costs the turn it would choose again.
+    #[test]
+    fn a_fleeing_mind_that_sees_little_blinks_no_farther_than_it_sees() {
+        use atglyph_rules::ai::tactics::FleeWhenHurt;
+        let blinked = blinks_seeing(false, 3, 0, 2, 4, |b| b.then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent));
+        assert_eq!(blinked.pointed.iter().filter(|(_, seen)| !seen).count(), 0, "never pointed out of its sight: {:?}", blinked.pointed);
+        assert!(blinked.used, "it blinked");
+        assert_eq!(blinked.at, blinked.start.offset(5, 0), "three cells straight away, as far as it sees");
+    }
+
+    /// Whatever a blinking mind wants, however far it sees and whatever
+    /// its run, it never points the blink at a cell out of its sight, which
+    /// the resolver would refuse, and with its foe in sight its first turn
+    /// moves it or blinks.
+    #[test]
+    fn a_blinking_mind_never_points_out_of_its_sight() {
+        use atglyph_rules::ai::tactics::{FleeWhenHurt, Gap, Keep, Station};
+        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false };
+        for seed in 0..2 {
+            for perception in [2, 3, 5] {
+                let flees = blinks_seeing(false, perception, seed, 2, 4, |b| b.then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent));
+                let keeps = blinks_seeing(false, perception, seed, 1, 20, |b| b.then(keep));
+                let closes = blinks_seeing(false, perception, seed, 5, 20, |b| b.then(MeleeAdjacent).then(Hunt));
+                for (what, blinked, off) in [("runner", flees, 2), ("keeper", keeps, 1), ("brawler", closes, 5)] {
+                    let case = format!("{what}, seeing {perception}, seed {seed}");
+                    assert!(blinked.pointed.iter().all(|(_, seen)| *seen), "{case}: pointed out of its sight: {:?}", blinked.pointed);
+                    // A foe out of its sight it neither saw nor heard of, and
+                    // so it has no cause to move.
+                    let sees_foe = off <= perception;
+                    assert!(!sees_foe || blinked.used || blinked.at != blinked.start.offset(off, 0), "{case}: never moved");
+                }
+            }
+        }
     }
 
     #[test]

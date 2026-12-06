@@ -1430,8 +1430,13 @@ impl Belongings<'_, '_> {
     /// once it carried it: [`Belongings::carried`]'s rule, asked of a thing
     /// not yet in the bag and so not worn. Nothing for what is
     /// [`LeftAlone`], which the caller leaves out, nor for a thing that can
-    /// be worn, which is used by wearing it.
-    fn usable_lying(&self, item: Entity) -> bool {
+    /// be worn, which is used by wearing it, nor for anything at all to a
+    /// [`Trader`](crate::trade::Trader), since what it picks up and does
+    /// not wear is stock, which it is never told it may use.
+    fn usable_lying(&self, thinker: Entity, item: Entity) -> bool {
+        if self.traders.contains(thinker) {
+            return false;
+        }
         let Ok(does) = self.uses.get(item) else { return false };
         let known_empty = self.charges.get(item).ok().is_some_and(|c| c.is_empty());
         Self::choosable(does) && atglyph_rules::equip::may_use(true, known_empty, self.wearables.contains(item), false)
@@ -1488,7 +1493,7 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
             }
             let gain = wearable.filter(|_| score.is_some()).and_then(|shape| belongings.gain(thinker, item, shape));
             let throw_range = belongings.throws.of(thinker, item).map(|t| t.range);
-            let usable = uses && belongings.usable_lying(item);
+            let usable = uses && belongings.usable_lying(thinker, item);
             items.push(atglyph_rules::ItemView { id: item, pos: pos.0, throw_range, gain, usable });
         }
     }

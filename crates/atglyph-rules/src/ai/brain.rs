@@ -184,6 +184,17 @@ pub trait Fields {
         None
     }
 
+    /// Whether [`on_foot`](Self::on_foot) answers a walk at all, so its
+    /// `None` means no way rather than no field: a question it cannot ask
+    /// otherwise, since both say `None`. False by default, with the
+    /// default `on_foot`; whoever answers `on_foot` from fields says true,
+    /// and until it does, what hangs on a walk being missing, such as
+    /// [`opens_way`](crate::ai::opens_way), is worth nothing rather than
+    /// guessed.
+    fn walks(&self) -> bool {
+        false
+    }
+
     /// Whether a diagonal step may cut past the corner at `p`, by the rule
     /// the move resolver refuses one by, asked of both cells a diagonal
     /// squeezes between by every tactic that picks a neighbour itself.
@@ -272,6 +283,12 @@ pub struct TacticCtx<'a, A: Copy> {
     /// What a use would do to this actor by the cell it is aimed at;
     /// [`NoPredictAt`] where nothing is.
     pub predict_at: &'a dyn PredictAt<A>,
+    /// Whether the actor sees `p`, by the sight the resolver refuses an aim
+    /// by: a use whose targeting wants its cell seen is never pointed where
+    /// this says no, since a refused use costs a monster the turn it would
+    /// choose again. `|_| true` for a mind with no sight to ask, which the
+    /// resolver trusts with any cell.
+    pub sees: &'a dyn Fn(Point) -> bool,
     /// This actor's stream for the turn.
     pub rng: &'a mut StdRng,
 }

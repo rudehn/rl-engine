@@ -8,11 +8,11 @@ use atglyph_grid::{TargetMode, clear_shot, footprint};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::ability::Aim;
+use crate::ability::{Aim, Usable};
 use crate::ai::band::{Band, Wants, band_gain, opens_way};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, Carried, ItemView, Snapshot};
-use crate::ai::valuation::{Impact, Party, Recipient, StandardValuation, UseKey, Valuation, Weighted, helps};
+use crate::ai::valuation::{Expected, Impact, Party, Recipient, StandardValuation, UseKey, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
 
@@ -1103,6 +1103,10 @@ pub struct UseAbility {
     /// Whether what the mind carries is weighed beside what it knows; see
     /// [`with_carried`](UseAbility::with_carried).
     pub carried: bool,
+    /// Whether the abilities the mind knows are weighed at all; off for
+    /// one that weighs only what it carries, see
+    /// [`carried_only`](UseAbility::carried_only).
+    pub abilities: bool,
 }
 
 impl Default for UseAbility {
@@ -1115,7 +1119,7 @@ impl UseAbility {
     /// Reaching for an ability at `chance_pct` on a turn one is ready,
     /// weighing what it foresees by [`StandardValuation`].
     pub fn new(chance_pct: u32) -> Self {
-        Self { chance_pct, values: None, carried: false }
+        Self { chance_pct, values: None, carried: false, abilities: true }
     }
 
     /// Weighing what it foresees by `values` instead.
@@ -1129,16 +1133,23 @@ impl UseAbility {
     /// Each thing it carries whose use it may make, for a mind with
     /// [`Wits::USES`], is a candidate beside each ability, aimed by its
     /// own [`Targeting`](crate::ability::Targeting), scored through the
-    /// same foreseen outcomes and the same [`Valuation`]. A use with no
-    /// targeting lands on its user and is chosen as [`Decision::UseItem`];
-    /// one with a targeting, a self-aimed one included, is chosen as
-    /// [`Decision::UseItemAt`] at its target, the user's own cell for a
-    /// self-aimed one, since the resolver refuses `UseItem` for a pointed
-    /// thing. The chance covers the whole pool. Without it a mind plays as
+    /// same foreseen outcomes and the same [`Valuation`].
+    /// A use with no targeting is chosen as [`Decision::UseItem`].
+    /// A use with any targeting, a self-aimed one included, is chosen as [`Decision::UseItemAt`], at its own cell for a self-aimed one.
+    /// The chance covers the whole pool. Without it a mind plays as
     /// it always did and leaves what it carries to [`UseCarried`], which
     /// still leaves a use aimed at anyone or at the ground alone.
     pub fn with_carried(mut self) -> Self {
         self.carried = true;
+        self
+    }
+
+    /// Weighing what the mind carries and leaving what it knows alone:
+    /// for a mind whose abilities a game gave no chance to cast, so that
+    /// weighing what it carries never starts it casting them.
+    pub fn carried_only(mut self) -> Self {
+        self.carried = true;
+        self.abilities = false;
         self
     }
 }
@@ -1298,14 +1309,19 @@ fn reach(mode: TargetMode) -> i32 {
 /// then the cell straight away from it, each at the use's reach.
 ///
 /// The two directions a band can want, and at most two cells a foe, never
-/// every cell in reach. Each line is walked from the user and ends at the
-/// edge of the map, at a wall, which is aimed at, since a use pointed at a
-/// wall gets there and comes to rest before it, or short of whoever
-/// stands in the way, since one pointed past a body stops on it and is
-/// refused: so a blink toward a foe stops at its side, and a tunnel toward
-/// one behind a wall is pointed at the wall. A line that leaves the user
-/// nowhere is no cell.
-fn ground_aims<A: Copy>(mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Vec<Point> {
+/// every cell in reach. Each line is walked from the user, no farther than
+/// the use reaches, and ends at the edge of the map, at a wall, which is
+/// aimed at, since a use pointed at a wall gets there and comes to rest
+/// before it, or short of whoever stands in the way, since one pointed
+/// past a body stops on it and is refused: so a blink toward a foe stops at
+/// its side, and a tunnel toward one behind a wall is pointed at the wall.
+/// Nor does it end on a cell anyone it sees stands on, an ally a shot
+/// flies past included, so a blink lands short of a friend rather than on
+/// it. For a use that wants its cell seen, `sight`, the line ends at the
+/// last cell the mind sees, since the resolver refuses one pointed past
+/// it, and a refused use costs the turn it would be chosen again on. A
+/// line that leaves the user nowhere is no cell.
+fn ground_aims<A: Copy>(mode: TargetMode, sight: bool, ctx: &TacticCtx<'_, A>) -> Vec<Point> {
     let snapshot = ctx.snapshot;
     let me = snapshot.me.pos;
     let range = reach(mode);
@@ -1315,10 +1331,11 @@ fn ground_aims<A: Copy>(mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Vec<Point> 
     if foes.is_empty() {
         foes.extend(snapshot.last_known);
     }
+    let stood = |p: Point| everyone_seen(snapshot).any(|(actor, _, _)| actor.pos == p);
     let walk = |far: Point| {
         let mut last = None;
-        for p in geometry::line(me, far).skip(1) {
-            if !ctx.bounds.contains(p) {
+        for p in geometry::line(me, far).skip(1).take(range.max(0) as usize) {
+            if !ctx.bounds.contains(p) || (sight && !(ctx.sees)(p)) {
                 break;
             }
             if (ctx.blocks_burst)(p) {
@@ -1327,7 +1344,9 @@ fn ground_aims<A: Copy>(mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Vec<Point> 
             if (ctx.blocks_shot)(p) {
                 break;
             }
-            last = Some(p);
+            if !stood(p) {
+                last = Some(p);
+            }
         }
         last
     };
@@ -1337,20 +1356,18 @@ fn ground_aims<A: Copy>(mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Vec<Point> 
         if d == 0 || range <= 0 {
             continue;
         }
-        let toward = geometry::line(me, foe).nth(d.min(range) as usize).unwrap_or(foe);
         let away = Point::new(me.x + (me.x - foe.x) * range / d, me.y + (me.y - foe.y) * range / d);
-        aims.extend([toward, away].into_iter().filter_map(walk));
+        aims.extend([foe, away].into_iter().filter_map(walk));
     }
     aims
 }
 
-/// What the use `key`, landing as `shape`, would do to its user by the
-/// cell it was aimed at, as [`TacticCtx::predict_at`] foresees it, worth
-/// by `values`: a move of its own or cells opened, scored against its
-/// band. Once an aim, beside what it does to whoever stands under it; an
-/// effect that cannot tell by the aim adds nothing.
-fn aimed_worth<A: Copy + PartialEq>(key: UseKey<A>, shape: &atglyph_grid::Footprint, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> i32 {
-    let expected = ctx.predict_at.at(key, shape);
+/// What `expected`, what a use landing as some footprint would do to its
+/// user by the cell it was aimed at as [`TacticCtx::predict_at`] foresees
+/// it, is worth by `values`: a move of its own or cells opened, scored
+/// against its band. Once an aim, beside what it does to whoever stands
+/// under it; an effect that cannot tell by the aim adds nothing.
+fn aimed_worth<A: Copy + PartialEq>(expected: &[Expected], ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> i32 {
     let snapshot = ctx.snapshot;
     let me = snapshot.me.recipient();
     let mut total: i64 = 0;
@@ -1362,25 +1379,32 @@ fn aimed_worth<A: Copy + PartialEq>(key: UseKey<A>, shape: &atglyph_grid::Footpr
     total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// The best cell to point the use `key`, wanting `aim` in the shape `mode`, at and what it is worth there, scored
-/// by what it foresees wherever it can, and by its footprint wherever it
-/// cannot.
+/// How a use is pointed, as a tactic weighs it: what it wants under it,
+/// its shape, and whether the cell it is pointed at must be seen.
+#[derive(Debug, Clone, Copy)]
+struct Pointing {
+    aim: Aim,
+    mode: TargetMode,
+    sight: bool,
+}
+
+/// The best cell to point the use `key`, pointed as `pointing`, at and
+/// what it is worth there, scored by what it foresees wherever it can, and
+/// by its footprint wherever it cannot.
 ///
 /// The aims a footprint is weighed at are the ones [`best_aim`] tries, in
 /// its order; the foreseen aims are everyone the ability could strike,
 /// tried after them, so an ability aimed at anyone can go to a friend; and
-/// a use aimed at the ground is tried last at the [`ground_aims`], which
-/// only what it foresees can score. At each, what it would do to its user
-/// by the aim, [`aimed_worth`], is added to what it does to whoever it
-/// lands on, so a blink at an empty cell is weighed by where it carries
-/// its user. A tie goes to the first tried.
-fn best_foreseen_aim<A: Copy + PartialEq>(
-    key: UseKey<A>,
-    aim: Aim,
-    mode: TargetMode,
-    ctx: &mut TacticCtx<'_, A>,
-    values: &dyn Valuation,
-) -> Option<(i32, Point)> {
+/// a use aimed at the ground is tried last at the [`ground_aims`], kept
+/// only where what it would do to its user by the aim is foreseen, so a
+/// burst nobody foresees by its aim is pointed where it always was. At
+/// each, what it would do to its user by the aim, [`aimed_worth`], is
+/// added to what it does to whoever it lands on, so a blink at an empty
+/// cell is weighed by where it carries its user. A cell the use wants
+/// seen and the mind does not see is never picked, since the resolver
+/// refuses it. A tie goes to the first tried.
+fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Pointing, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
+    let Pointing { aim, mode, sight } = pointing;
     let snapshot = ctx.snapshot;
     let me = snapshot.me.pos;
     if aim == Aim::SelfOnly {
@@ -1400,30 +1424,49 @@ fn best_foreseen_aim<A: Copy + PartialEq>(
     let worth_pointing_at = everyone(snapshot)
         .filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, key, actor.id)));
     let struck = everyone_seen(snapshot).filter(|(_, relation, is_user)| aim.hits(Some(*relation), *is_user));
-    let ground = if aim == Aim::Ground { ground_aims(mode, ctx) } else { Vec::new() };
-    let aims = worth_pointing_at.map(|(a, _, _)| (a.pos, true)).chain(struck.map(|(a, _, _)| (a.pos, false)));
-    for (at, weighed) in aims.chain(ground.into_iter().map(|at| (at, false))) {
+    let ground = if aim == Aim::Ground { ground_aims(mode, sight, ctx) } else { Vec::new() };
+    let aims = worth_pointing_at.map(|(a, _, _)| (a.pos, Tried::Weighed)).chain(struck.map(|(a, _, _)| (a.pos, Tried::Foreseen)));
+    for (at, tried_as) in aims.chain(ground.into_iter().map(|at| (at, Tried::Ground))) {
         if tried.contains(&at) {
             continue;
         }
         tried.push(at);
+        if sight && !(ctx.sees)(at) {
+            continue;
+        }
         let shape = footprint(mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
         if shape.reached.is_some_and(|got| got != at) {
+            continue;
+        }
+        let by_aim = ctx.predict_at.at(key, &shape);
+        if tried_as == Tried::Ground && by_aim.iter().all(|e| e.outcome.on_user == Impact::Unknown) {
             continue;
         }
         // Foreseen, or else weighed by its footprint, which only an aim the
         // footprint rule would have tried is.
         let score = match foreseen_worth(key, aim, &shape.cells, ctx, values) {
             Some(score) => score,
-            None if weighed => footprint_worth(aim, &shape.cells, snapshot) * FOOTPRINT_POINT,
+            None if tried_as == Tried::Weighed => footprint_worth(aim, &shape.cells, snapshot) * FOOTPRINT_POINT,
             None => continue,
         };
-        let score = score.saturating_add(aimed_worth(key, &shape, ctx, values));
+        let score = score.saturating_add(aimed_worth(&by_aim, ctx, values));
         if score > 0 && best.is_none_or(|(b, _)| score > b) {
             best = Some((score, at));
         }
     }
     best
+}
+
+/// Why [`best_foreseen_aim`] tries a cell: one the footprint rule would
+/// point at, weighed by its footprint where nothing is foreseen; one
+/// whoever stands there could be struck at, weighed only by what is
+/// foreseen; or a cell of the ground, weighed by what the use does to its
+/// user by the aim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tried {
+    Weighed,
+    Foreseen,
+    Ground,
 }
 
 impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
@@ -1436,7 +1479,8 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
 
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         let carried: &[Carried<A>] = if self.carried && ctx.snapshot.wits.has(Wits::USES) { &ctx.snapshot.carried } else { &[] };
-        if ctx.snapshot.usable.is_empty() && carried.is_empty() {
+        let usable: &[Usable] = if self.abilities { &ctx.snapshot.usable } else { &[] };
+        if usable.is_empty() && carried.is_empty() {
             return None;
         }
         if self.chance_pct < 100 && !ctx.rng.random_ratio(self.chance_pct.min(100), 100) {
@@ -1449,13 +1493,17 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
         let weighted = Weighted::new(own, snapshot.me.cast_weights);
         let values: &dyn Valuation = if snapshot.me.cast_weights.is_even() { own } else { &weighted };
         let mut best: Option<(i32, UseKey<A>, Point)> = None;
-        let abilities = snapshot.usable.iter().map(|u| (UseKey::Ability(u.ability), u.aim, u.mode));
+        let abilities = usable.iter().map(|u| (UseKey::Ability(u.ability), Pointing { aim: u.aim, mode: u.mode, sight: u.sight }));
         let things = carried.iter().map(|c| {
-            let (aim, mode) = c.targeting.map_or((Aim::SelfOnly, TargetMode::Own), |t| (t.aim, t.mode));
-            (UseKey::Item(c.item), aim, mode)
+            let pointing = c.targeting.map_or(Pointing { aim: Aim::SelfOnly, mode: TargetMode::Own, sight: false }, |t| Pointing {
+                aim: t.aim,
+                mode: t.mode,
+                sight: t.sight,
+            });
+            (UseKey::Item(c.item), pointing)
         });
-        for (key, aim, mode) in abilities.chain(things) {
-            if let Some((score, at)) = best_foreseen_aim(key, aim, mode, ctx, values)
+        for (key, pointing) in abilities.chain(things) {
+            if let Some((score, at)) = best_foreseen_aim(key, pointing, ctx, values)
                 && best.is_none_or(|(b, _, _)| score > b)
             {
                 best = Some((score, key, at));
@@ -1886,6 +1934,7 @@ mod tests {
                     blocks_burst: &nothing_blocks,
                     bounds: arena(),
                     predict_at: &NoPredictAt,
+                    sees: &|_| true,
                     rng: &mut rng,
                 })
                 .0
@@ -1928,6 +1977,7 @@ mod tests {
                     blocks_burst: &nothing_blocks,
                     bounds: arena(),
                     predict_at: &NoPredictAt,
+                    sees: &|_| true,
                     rng: &mut rng,
                 })
                 .0
@@ -2028,6 +2078,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             });
             assert_ne!(decision, Decision::Step(corner), "{name} decided on the squeeze: {which:?}");
@@ -2079,6 +2130,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             });
             assert_ne!(decision, Decision::Step(corner), "{name} decided on the diagonal past the door: {which:?}");
@@ -2103,6 +2155,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             })
         };
@@ -2145,6 +2198,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             })
             .1
@@ -2197,6 +2251,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -2222,6 +2277,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -2291,6 +2347,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         assert_eq!(decision, Decision::Wait, "the only open cell is through a corner, so there is nowhere to drift");
@@ -2405,6 +2462,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -2550,6 +2608,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         Asks { decision, whole: fields.whole, near: fields.near, within: fields.within }
@@ -2652,6 +2711,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         assert_eq!((d, who), (Decision::Attack(2), Some("melee_adjacent")));
@@ -2666,6 +2726,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         assert_eq!((d, who), (Decision::Step(Point::new(4, 5)), Some("flee_when_hurt")));
@@ -2681,6 +2742,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         assert_eq!((d, who), (Decision::Step(Point::new(6, 5)), Some("hunt")));
@@ -2695,6 +2757,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         assert!(matches!(d, Decision::Step(_)));
@@ -2708,6 +2771,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng
             }),
             (Decision::Wait, None)
@@ -2731,6 +2795,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         });
         match d {
@@ -2755,7 +2820,7 @@ mod tests {
     }
 
     fn usable(raw: u32, aim: Aim, mode: atglyph_grid::TargetMode) -> Usable {
-        Usable { ability: Id::from_raw(raw), aim, mode }
+        Usable { ability: Id::from_raw(raw), aim, mode, sight: true }
     }
 
     /// A mind picks the aim that covers the most of what the ability
@@ -2780,6 +2845,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         let decision = UseAbility::default().evaluate(&mut ctx);
@@ -2802,6 +2868,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         let Some(Decision::Ability { aim, .. }) = UseAbility::default().evaluate(&mut ctx) else { panic!("expected an ability") };
@@ -2832,6 +2899,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng,
             };
             UseAbility::default().evaluate(&mut ctx)
@@ -2866,6 +2934,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         let Some(Decision::Ability { aim, .. }) = UseAbility::default().evaluate(&mut ctx) else { panic!("expected an ability") };
@@ -2882,6 +2951,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         let Some(Decision::Ability { aim, .. }) = UseAbility::default().evaluate(&mut ctx) else { panic!("expected an ability") };
@@ -2899,6 +2969,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(0, 5) }));
@@ -2914,6 +2985,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), None);
@@ -2935,6 +3007,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), None, "no enemies, no aim");
@@ -2952,6 +3025,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), None, "the wall is in the way");
@@ -2978,6 +3052,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -3190,15 +3265,39 @@ mod tests {
     /// What the use of ability 0 landing on `cells` is foreseen to be
     /// worth over `s`, every cell steppable and no field to walk.
     fn foreseen_over(s: &Snapshot<u32>, aim: Aim, cells: &[Point], values: &dyn Valuation) -> Option<i32> {
+        foreseen_walking(s, aim, cells, values, &mut NoFields)
+    }
+
+    /// Fields that walk and find no way anywhere: every cell walled off
+    /// from every other.
+    struct NoWay;
+
+    impl Fields for NoWay {
+        fn descents_toward(&mut self, _: &[Point], _: Point) -> Vec<Point> {
+            Vec::new()
+        }
+
+        fn descents_away(&mut self, _: &[Point], _: Point) -> Vec<Point> {
+            Vec::new()
+        }
+
+        fn walks(&self) -> bool {
+            true
+        }
+    }
+
+    /// [`foreseen_over`], walking by `fields`.
+    fn foreseen_walking(s: &Snapshot<u32>, aim: Aim, cells: &[Point], values: &dyn Valuation, fields: &mut dyn Fields) -> Option<i32> {
         let mut rng = StdRng::seed_from_u64(7);
         let mut ctx = TacticCtx {
             snapshot: s,
-            fields: &mut NoFields,
+            fields,
             can_step: &|_| true,
             blocks_shot: &nothing_blocks,
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         foreseen_worth(UseKey::Ability(Id::from_raw(0)), aim, cells, &mut ctx, values)
@@ -3225,7 +3324,12 @@ mod tests {
         far.enemies = vec![view(2, 6, 5, 10)];
         far.wanted = Wanted::Within(Band { near: 1, far: 1 });
         far.predicted = vec![foresee(0, 2, Impact::Nothing, Impact::Opens { from: Point::new(1, 5), to: Point::new(5, 5) })];
-        assert_eq!(foreseen_over(&far, Aim::Foe, &[Point::new(6, 5)], &StandardValuation), Some(STATUS_WORTH), "a way opened to its band");
+        assert_eq!(foreseen_walking(&far, Aim::Foe, &[Point::new(6, 5)], &StandardValuation, &mut NoWay), Some(STATUS_WORTH), "a way opened to its band");
+        assert_eq!(
+            foreseen_over(&far, Aim::Foe, &[Point::new(6, 5)], &StandardValuation),
+            Some(0),
+            "and nothing by fields that do not walk, which say no way of every way"
+        );
     }
 
     #[test]
@@ -3294,6 +3398,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng,
             })
         };
@@ -3327,6 +3432,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut StdRng::seed_from_u64(0),
             })
         };
@@ -3360,6 +3466,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -3410,6 +3517,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             };
             let decision = Scavenge { reach: 5, uses: false }.evaluate(&mut ctx);
@@ -3443,6 +3551,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             })
         };
@@ -3473,6 +3582,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -3530,6 +3640,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), None);
@@ -3559,6 +3670,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         tactic.evaluate(&mut ctx)
@@ -3586,6 +3698,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         tactic.evaluate(&mut ctx)
@@ -3699,6 +3812,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(keep.evaluate(&mut ctx), None, "a mindless thing does not remember where");
@@ -3731,6 +3845,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng,
             };
             keep.evaluate(&mut ctx)
@@ -3757,6 +3872,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(keep.evaluate(&mut ctx), None, "an enemy is not company: with no ally in sight there is nobody to follow");
@@ -3785,6 +3901,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         keep.evaluate(&mut ctx)
@@ -3826,6 +3943,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         tactic.evaluate(&mut ctx)
@@ -3869,6 +3987,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -3975,6 +4094,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         keep.evaluate(&mut ctx)
@@ -4100,6 +4220,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         };
         assert_eq!(keep.evaluate(&mut ctx), None, "with no enemy in sight there is nobody to shadow");
@@ -4175,6 +4296,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             })
         };
@@ -4211,6 +4333,7 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: &|_| true,
             rng: &mut rng,
         })
     }
@@ -4304,6 +4427,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             })
         };
@@ -4364,7 +4488,14 @@ mod tests {
     /// past its actor cells, where whoever is in sight stops a flight and
     /// so do `walls`.
     fn ground_aims_over(s: &Snapshot<u32>, range: i32, walls: &[Point]) -> Vec<Point> {
-        let bodies: Vec<Point> = s.views().map(|a| a.pos).filter(|p| *p != s.me.pos).collect();
+        ground_aims_seeing(s, range, walls, None)
+    }
+
+    /// [`ground_aims_over`] for a use that wants its cell seen, by a mind
+    /// seeing what `sees` says, when it is given; allies in sight are
+    /// flown past, as a shot flies past whoever the mind spares.
+    fn ground_aims_seeing(s: &Snapshot<u32>, range: i32, walls: &[Point], sees: Option<&dyn Fn(Point) -> bool>) -> Vec<Point> {
+        let bodies: Vec<Point> = s.enemies.iter().chain(&s.others).map(|a| a.pos).collect();
         let blocks_shot = |p: Point| bodies.contains(&p) || walls.contains(&p);
         let blocks_burst = |p: Point| walls.contains(&p);
         let mut rng = StdRng::seed_from_u64(7);
@@ -4376,9 +4507,36 @@ mod tests {
             blocks_burst: &blocks_burst,
             bounds: arena(),
             predict_at: &NoPredictAt,
+            sees: sees.unwrap_or(&|_| true),
             rng: &mut rng,
         };
-        ground_aims(atglyph_grid::TargetMode::Bolt { range }, &ctx)
+        ground_aims(atglyph_grid::TargetMode::Bolt { range }, sees.is_some(), &ctx)
+    }
+
+    /// A use that wants its cell seen is tried no farther along each line
+    /// than the last cell its mind sees, which the resolver would refuse;
+    /// one that needs no sight is tried as far as it reaches.
+    #[test]
+    fn a_ground_use_that_wants_its_cell_seen_stops_at_the_last_cell_seen() {
+        let p = Point::new;
+        let mut s = Snapshot::alone(view(1, 10, 10, 10));
+        s.enemies = vec![view(2, 12, 10, 10)];
+        let near = |c: Point| geometry::chebyshev(c, p(10, 10)) <= 3;
+        assert_eq!(ground_aims_seeing(&s, 6, &[], Some(&near)), vec![p(11, 10), p(7, 10)], "three away, as far as it sees");
+        let walled = |c: Point| near(c) && c != p(8, 10);
+        assert_eq!(ground_aims_seeing(&s, 6, &[p(7, 10)], Some(&walled)), vec![p(11, 10), p(9, 10)], "a wall past what it sees is not aimed at");
+        assert_eq!(ground_aims_over(&s, 6, &[]), vec![p(11, 10), p(4, 10)], "and as far as it reaches with no sight wanted");
+    }
+
+    /// A line toward a foe passes an ally a shot flies by, and never ends
+    /// on it, so a blink lands short of a friend rather than on it.
+    #[test]
+    fn a_ground_use_never_ends_on_an_ally_it_flies_past() {
+        let p = Point::new;
+        let mut s = Snapshot::alone(view(1, 10, 10, 10));
+        s.enemies = vec![view(2, 18, 10, 10)];
+        s.allies = vec![view(3, 16, 10, 10)];
+        assert_eq!(ground_aims_over(&s, 6, &[]), vec![p(15, 10), p(4, 10)]);
     }
 
     /// Toward each foe and then away from it, the nearest foe first: toward
@@ -4407,6 +4565,63 @@ mod tests {
         assert_eq!(ground_aims_over(&s, 6, &[]), vec![p(14, 14), p(4, 4)]);
         s.last_known = None;
         assert_eq!(ground_aims_over(&s, 6, &[]), Vec::<Point>::new(), "and nothing with no foe to measure from");
+    }
+
+    /// A carried use aimed at its user alone but with a targeting of its
+    /// own is chosen as `UseItemAt` at the user's own cell, since the
+    /// resolver refuses `UseItem` for a pointed thing; one with no
+    /// targeting is chosen as `UseItem`.
+    #[test]
+    fn a_self_aimed_carried_use_with_a_targeting_is_used_at_its_own_cell() {
+        let mut s = Snapshot::alone(view(1, 10, 10, 10));
+        s.enemies = vec![view(2, 14, 10, 10)];
+        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Own, Aim::SelfOnly), false)];
+        let tactic = UseAbility::default().with_carried();
+        assert_eq!(choose(&tactic, &s), Some(Decision::UseItemAt { item: 40, at: Point::new(10, 10) }));
+        s.carried = vec![carried(40, None, false)];
+        assert_eq!(choose(&tactic, &s), Some(Decision::UseItem(40)));
+    }
+
+    /// A use that foresees nothing by its aim but that it leaves its user
+    /// where it is: known, so its ground cells are tried.
+    struct StaysPut;
+
+    impl PredictAt<u32> for StaysPut {
+        fn at(&self, _: UseKey<u32>, _: &atglyph_grid::Footprint) -> Vec<Expected> {
+            vec![Expected { chance: 100, outcome: Prospect { on_target: Impact::Unknown, on_user: Impact::Nothing } }]
+        }
+    }
+
+    /// A ground burst of harm whose aim foresees nothing of its user is
+    /// pointed only where it always was, at the actors it could strike:
+    /// with an ally behind the foe, at the foe itself, as before ground
+    /// cells were tried, and never at the cell short of the foe that would
+    /// spare the ally, which only a use foreseen by its aim is tried at.
+    #[test]
+    fn a_ground_burst_foreseen_by_nothing_of_its_aim_is_pointed_as_it_always_was() {
+        let p = Point::new;
+        let mut s = Snapshot::alone(view(1, 10, 10, 10));
+        s.enemies = vec![view(2, 14, 10, 10)];
+        s.allies = vec![view(3, 15, 10, 10)];
+        let ball = atglyph_grid::TargetMode::Ball { range: 6, radius: 1 };
+        s.usable = vec![usable(0, Aim::Ground, ball)];
+        s.predicted = vec![foresee(0, 2, Impact::Damage(900), Impact::Nothing), foresee(0, 3, Impact::Damage(100), Impact::Nothing)];
+        let decide = |predict_at: &dyn PredictAt<u32>| {
+            let mut rng = StdRng::seed_from_u64(7);
+            UseAbility::default().evaluate(&mut TacticCtx {
+                snapshot: &s,
+                fields: &mut NoFields,
+                can_step: &|_| true,
+                blocks_shot: &|q| q == p(14, 10) || q == p(15, 10),
+                blocks_burst: &|_| false,
+                bounds: arena(),
+                predict_at,
+                sees: &|_| true,
+                rng: &mut rng,
+            })
+        };
+        assert_eq!(decide(&NoPredictAt), Some(Decision::Ability { ability: Id::from_raw(0), aim: p(14, 10) }), "at the foe, as before");
+        assert_eq!(decide(&StaysPut), Some(Decision::Ability { ability: Id::from_raw(0), aim: p(13, 10) }), "short of it, once its aim is foreseen");
     }
 
     /// A use that carries its user to where its flight lands.
@@ -4438,6 +4653,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: arena(),
                 predict_at,
+                sees: &|_| true,
                 rng: &mut rng,
             })
         };

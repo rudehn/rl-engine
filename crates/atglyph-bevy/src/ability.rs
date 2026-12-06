@@ -965,7 +965,7 @@ pub(crate) fn offer_abilities(
         let def = abilities.get(id);
         let why = gate(actor, id, def, &state, now);
         if why.is_empty() {
-            offered.usable.push(Usable { ability: id, aim: def.aim, mode: def.mode });
+            offered.usable.push(Usable { ability: id, aim: def.aim, mode: def.mode, sight: def.sight });
         } else {
             offered.refused.push((id, why));
         }
@@ -1003,11 +1003,8 @@ pub(crate) fn perceive_abilities(mut thinking: ResMut<crate::minds::Thinking>, o
 /// player is offered what they can afford and judges what it is worth.
 pub(crate) fn weigh_self_abilities(world: &mut World) {
     let Some(thinking) = world.get_resource::<crate::minds::Thinking>() else { return };
-    let (Some(thinker), Some(usable), Some(carried)) =
-        (thinking.actor(), thinking.snapshot().map(|s| s.usable.clone()), thinking.snapshot().map(|s| s.carried.clone()))
-    else {
-        return;
-    };
+    let (Some(thinker), Some(snapshot)) = (thinking.actor(), thinking.snapshot()) else { return };
+    let (usable, carried) = (snapshot.usable.clone(), snapshot.carried.clone());
     if !usable.iter().any(|u| u.aim == Aim::SelfOnly) && !carried.iter().any(self_aimed) {
         return;
     }
@@ -1020,27 +1017,14 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
         let (Some(map), Some(occupancy)) = (world.get_resource::<WorldMap>(), world.get_resource::<Occupancy>()) else {
             return;
         };
+        let landing = |source: Source, mode: TargetMode, bonus: EffectBonus| self_landing(map, occupancy, thinker, origin, source, mode, bonus);
         let usable = usable
             .into_iter()
             .filter(|u| {
                 if u.aim != Aim::SelfOnly {
                     return true;
                 }
-                let cells = crate::combat::projectile(map, occupancy, u.mode, origin, origin, |_| false).cells;
-                let source = Source::Ability(u.ability);
-                let landing = Landing {
-                    user: thinker,
-                    source,
-                    origin,
-                    aim: origin,
-                    cells,
-                    path: Vec::new(),
-                    landed_at: None,
-                    targets: vec![thinker],
-                    bonus: EffectBonus::default(),
-                    on: None,
-                    turned_by: Vec::new(),
-                };
+                let landing = landing(Source::Ability(u.ability), u.mode, EffectBonus::default());
                 abilities.and_then(|a| a.built.get(u.ability.index())).is_none_or(|effects| effects.would_act(&landing, world))
             })
             .collect();
@@ -1051,19 +1035,9 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
                     return true;
                 }
                 let Some(triggers) = world.get::<crate::effects::Triggers>(c.item) else { return true };
-                let landing = Landing {
-                    user: thinker,
-                    source: Source::Trigger { on: c.item, moment: crate::effects::TriggerKinds::USE },
-                    origin,
-                    aim: origin,
-                    cells: Vec::new(),
-                    path: Vec::new(),
-                    landed_at: None,
-                    targets: vec![thinker],
-                    bonus: world.get::<EffectBonus>(c.item).copied().unwrap_or_default(),
-                    on: None,
-                    turned_by: Vec::new(),
-                };
+                let source = Source::Trigger { on: c.item, moment: crate::effects::TriggerKinds::USE };
+                let mode = c.targeting.map_or(TargetMode::Own, |t| t.mode);
+                let landing = landing(source, mode, world.get::<EffectBonus>(c.item).copied().unwrap_or_default());
                 triggers.on(crate::effects::TriggerKinds::USE).any(|t| t.effects.would_act(&landing, world))
             })
             .collect();
@@ -1072,6 +1046,27 @@ pub(crate) fn weigh_self_abilities(world: &mut World) {
     if let Some(snapshot) = world.resource_mut::<crate::minds::Thinking>().snapshot_mut() {
         snapshot.usable = kept;
         snapshot.carried = kept_carried;
+    }
+}
+
+/// The landing a use aimed at its user alone would land as, from `origin`
+/// in the shape `mode`, `Own` for a carried use with no targeting: on the
+/// user's own cell, with the cells the resolver would give it, empty for a
+/// shape that flies, which aimed at its own user goes nowhere. One rule
+/// for an ability and a carried thing's use alike.
+fn self_landing(map: &WorldMap, occupancy: &Occupancy, user: Entity, origin: Point, source: Source, mode: TargetMode, bonus: EffectBonus) -> Landing {
+    Landing {
+        user,
+        source,
+        origin,
+        aim: origin,
+        cells: crate::combat::projectile(map, occupancy, mode, origin, origin, |_| false).cells,
+        path: Vec::new(),
+        landed_at: None,
+        targets: vec![user],
+        bonus,
+        on: None,
+        turned_by: Vec::new(),
     }
 }
 
@@ -1462,6 +1457,28 @@ mod tests {
         }
     }
 
+    /// Acts on nothing it lands on, and would act only where its landing
+    /// covers its user's own cell: a stand-in for an effect that reads the
+    /// ground under a self-aimed use, such as one that lights or clears it.
+    #[derive(Debug, Clone, Copy)]
+    struct UnderfootOnly;
+
+    impl Effect for UnderfootOnly {
+        fn apply(&self, _: &Landing, _: &mut EffectWorld<'_, '_>) {}
+
+        fn would_act(&self, landing: &Landing, _: &World) -> bool {
+            landing.cells.contains(&landing.origin)
+        }
+    }
+
+    impl FromArgs for UnderfootOnly {
+        const KIND: &'static str = "UnderfootOnly";
+
+        fn from_args(_args: &RawValue, _names: &Names<'_>) -> Result<Self, String> {
+            Ok(Self)
+        }
+    }
+
     /// Where a use landed its cells and on whom, as the effects saw it,
     /// for the reflection tests to read back: a stand-in for any effect
     /// that changes the ground, such as fire or gas.
@@ -1492,7 +1509,7 @@ mod tests {
     fn app() -> (App, Point) {
         let mut app = crate::testing::headless_app();
         app.add_plugins((crate::fov::FovPlugin, crate::combat::CombatPlugin, crate::minds::MindsPlugin, crate::items::ItemsPlugin, AbilitiesPlugin));
-        app.add_engine_effects().add_effect::<Mark>().add_effect::<Probe>().add_effect::<Paint>();
+        app.add_engine_effects().add_effect::<Mark>().add_effect::<Probe>().add_effect::<Paint>().add_effect::<UnderfootOnly>();
 
         let content = Content::new();
         let abilities = Abilities::load(ABILITIES, app.world().resource::<EffectKinds>(), &content.names()).expect("the abilities load and build");
@@ -2323,6 +2340,40 @@ mod tests {
         assert!(used_by_them(&mut app), "hurt, it mends");
     }
 
+    /// A mind's shove, foreseen through the whole chain a monster decides
+    /// by, is cast by where it carries its foe against the band the mind
+    /// wants: a keeper with its foe beside it shoves it off, out toward its
+    /// band, and a brawler, which wants its foe beside it, never does.
+    #[test]
+    fn a_keeper_shoves_a_foe_beside_it_and_a_brawler_does_not() {
+        use atglyph_rules::ai::tactics::{Keep, MeleeAdjacent, UseAbility};
+        use atglyph_rules::{Brain, MovementProfile};
+        use std::sync::Arc;
+
+        let shoved = |brain: Brain<Entity>| {
+            let (mut app, start) = app();
+            let heave = ability(&app, "heave");
+            let me = caster(&mut app, start, 20, &[]);
+            let them = foe(&mut app, start.offset(1, 0));
+            app.world_mut().entity_mut(them).insert((
+                crate::minds::Mind(Arc::new(brain)),
+                crate::minds::Perception(10),
+                crate::minds::Profile(MovementProfile::default()),
+                Grants(vec![heave]),
+                Inventory::default(),
+            ));
+            settle(&mut app);
+            app.world_mut().write_message(Intent::new(me, crate::turn::Wait));
+            app.update();
+            let used = app.world_mut().resource_mut::<Messages<AbilityEvent>>().drain().any(|e| matches!(e, AbilityEvent::Used { user, .. } if user == them));
+            (used, app.world().get::<Position>(me).unwrap().0 - start)
+        };
+        let keeper = Brain::new().then(UseAbility::default()).then(Keep::enemies(8, 4));
+        assert_eq!(shoved(keeper), (true, Point::new(-2, 0)), "the keeper heaves its foe two cells off");
+        let brawler = Brain::new().then(UseAbility::default()).then(MeleeAdjacent);
+        assert_eq!(shoved(brawler), (false, Point::new(0, 0)), "the brawler keeps its foe beside it");
+    }
+
     /// What the mind holding the turn saw and foresaw, as the perceive
     /// stage left it.
     #[derive(Resource, Default)]
@@ -2487,6 +2538,18 @@ mod tests {
         app.world_mut().get_mut::<Health>(them).unwrap().current = 5;
         waits_out(&mut app, me, them);
         assert_eq!(rod_on(&app, mend, them).map(|p| p.len()), Some(1), "hurt, it foresees the mend on itself");
+    }
+
+    /// A self-aimed carried use is weighed on the landing an ability aimed
+    /// at its user would be, its cells the resolver's for its shape: one
+    /// with no targeting lands as `Own`, on its user's cell, so an effect
+    /// that acts on that cell is kept and the mind told of it.
+    #[test]
+    fn a_self_aimed_carried_use_is_weighed_on_its_users_own_cell() {
+        let (mut app, me, them, thing) = foreseeing_carrying(r#"[(on: "use", effects: [(kind: "UnderfootOnly")])]"#);
+        waits_out(&mut app, me, them);
+        let foresaw = app.world().resource::<Foresaw>();
+        assert!(foresaw.3.iter().any(|c| c.item == thing), "its own cell is under it, so it is kept: {:?}", foresaw.3);
     }
 
     /// An item's use stays the item's: it is no ability known or usable.

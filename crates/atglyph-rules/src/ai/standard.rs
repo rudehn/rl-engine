@@ -248,10 +248,17 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
         }
         brain = brain.with_all(before_attacks);
         let carried = chain.uses_carried && can.wits.has(Wits::USES);
-        let casting = if carried { Some(chain.ability_chance.unwrap_or(100)) } else { chain.ability_chance.filter(|_| can.abilities) };
-        if let Some(chance_pct) = casting {
-            let tactic = UseAbility::new(chance_pct);
-            let tactic = if carried { tactic.with_carried() } else { tactic };
+        // A chance the game set covers what the mind knows and what it
+        // carries alike; with none set, what it knows is never cast, as
+        // before, and only what it carries is weighed, every turn.
+        let casting = chain.ability_chance.filter(|_| can.abilities || carried);
+        let tactic = match casting {
+            Some(chance_pct) if carried => Some(UseAbility::new(chance_pct).with_carried()),
+            Some(chance_pct) => Some(UseAbility::new(chance_pct)),
+            None if carried => Some(UseAbility::new(100).carried_only()),
+            None => None,
+        };
+        if let Some(tactic) = tactic {
             brain = brain.then(match values {
                 Some(values) => tactic.valuing(values),
                 None => tactic,
@@ -269,7 +276,12 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
         if let Some(flee) = flee.filter(|_| chain.flee_after_attacks) {
             brain = brain.then(flee);
         }
-        if let Some(reach) = chain.scavenge_reach.filter(|_| can.wits.takes_things()) {
+        // Fetching what it could use is for a kind that opted in, so a kind
+        // that uses and picks up and takes nothing else fetches nothing in
+        // a game that weighs nothing it carries.
+        let fetches =
+            can.wits.has(Wits::EQUIPS) || can.wits.has(Wits::PICKS_UP.with(Wits::THROWS)) || (carried && can.wits.has(Wits::PICKS_UP.with(Wits::USES)));
+        if let Some(reach) = chain.scavenge_reach.filter(|_| fetches) {
             brain = brain.then(Scavenge { reach, uses: carried });
         }
         brain = brain.with_all(before_hunt);
@@ -364,6 +376,61 @@ mod tests {
         let only_uses = Repertoire { wits: Wits::MINDLESS.with(Wits::USES), abilities: false, ..capable() };
         let brain: Brain<u32> = chain.brain(only_uses).build();
         assert!(!names(&brain).contains(&"scavenge"), "using alone fetches nothing");
+        let brain: Brain<u32> = Standard { uses_carried: false, ..chain }.brain(user).build();
+        assert!(!names(&brain).contains(&"scavenge"), "nor does a kind that uses and picks up without uses_carried");
+    }
+
+    /// A game's own tactics, put in through `first` and `before_attacks`,
+    /// state their band in brain order beside the chain's: the first band
+    /// stated is the band and the first flight the flight, so one put
+    /// first outranks the chain's running and one before the attacks
+    /// outranks the brawler's one cell.
+    #[test]
+    fn a_standard_brain_wants_the_first_band_its_tactics_state_in_brain_order() {
+        use crate::ai::band::{Band, Wants};
+        use crate::ai::tactics::{FleeWhenHurt, Keep};
+        let chain = Standard { flee: true, melee: true, ..Standard::NONE };
+        let can = Repertoire { flee_at: 50, melee: true, wits: Wits::SAPIENT, ..Repertoire::default() };
+        let plain: Brain<u32> = chain.brain(can).build();
+        assert_eq!(plain.wants(), Wants { band: Some(Band { near: 1, far: 1 }), flees_at: Some(50) }, "the brawler's cell and the chain's flight");
+        let before: Brain<u32> = chain.brain(can).before_attacks(Keep::enemies(3, 2)).build();
+        assert_eq!(before.wants().band, Some(Band { near: 2, far: 3 }), "a keep before the attacks outranks the blow");
+        let first: Brain<u32> = chain.brain(can).first(FleeWhenHurt::at(20)).first(Keep::enemies(8, 4)).before_attacks(Keep::enemies(3, 2)).build();
+        assert_eq!(first.wants(), Wants { band: Some(Band { near: 4, far: 8 }), flees_at: Some(20) }, "and what is put first outranks both");
+    }
+
+    /// A caster with no ability chance set, that weighs what it carries,
+    /// weighs only that: the hundred it is weighed at never starts it
+    /// casting what it knows, which with no chance it never cast.
+    #[test]
+    fn a_caster_with_no_chance_set_weighs_only_what_it_carries() {
+        use crate::ai::brain::{NoFields, NoPredictAt};
+        use crate::ai::snapshot::{ActorView, Snapshot, Vitals};
+        use atglyph_core::{Id, Point};
+        use rand::SeedableRng;
+        let view = |id: u32, x: i32| ActorView::of(id, Point::new(x, 0), Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
+        let mut s = Snapshot::alone(view(1, 0));
+        s.enemies = vec![view(2, 4)];
+        s.usable =
+            vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true }];
+        let chain = Standard { ability_chance: None, uses_carried: true, ..Standard::NONE };
+        let can = Repertoire { abilities: true, wits: Wits::SAPIENT, ..Repertoire::default() };
+        let brain: Brain<u32> = chain.brain(can).build();
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let mut ctx = crate::ai::TacticCtx {
+            snapshot: &s,
+            fields: &mut NoFields,
+            can_step: &|_| true,
+            blocks_shot: &|_| false,
+            blocks_burst: &|_| false,
+            bounds: atglyph_core::GridRect::new(0, 0, 20, 20),
+            predict_at: &NoPredictAt,
+            sees: &|_| true,
+            rng: &mut rng,
+        };
+        assert_eq!(brain.deciding(&mut ctx).map(|(d, _)| d), None, "it carries nothing, and the bolt it knows is not cast");
+        let set: Brain<u32> = Standard { ability_chance: Some(100), ..chain }.brain(can).build();
+        assert!(matches!(set.deciding(&mut ctx).map(|(d, _)| d), Some(crate::ai::Decision::Ability { .. })), "with a chance set, it casts");
     }
 
     #[test]
@@ -455,7 +522,8 @@ mod tests {
         let view = |id: u32, x: i32| ActorView::of(id, Point::new(x, 5), Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
         let mut s = Snapshot::alone(view(1, 0));
         s.enemies = vec![view(2, 4)];
-        s.usable = vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 } }];
+        s.usable =
+            vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true }];
         let outcome = Prospect::on(Impact::Damage(500));
         s.predicted = vec![Prediction { key: crate::ai::UseKey::Ability(Id::from_raw(0)), on: 2, effects: vec![Expected { chance: 100, outcome }] }];
         let caster = Standard { ability_chance: Some(100), ..Standard::NONE };
@@ -470,6 +538,7 @@ mod tests {
                 blocks_burst: &|_| false,
                 bounds: atglyph_core::GridRect::new(0, 0, 20, 20),
                 predict_at: &NoPredictAt,
+                sees: &|_| true,
                 rng: &mut rng,
             };
             brain.deciding(&mut ctx).map(|(d, _)| d)

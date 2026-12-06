@@ -262,6 +262,7 @@ fn rat_turn(walk: &mut Walk, i: usize, brain: &Brain<Who>) {
         blocks_burst: &blocks,
         bounds: GridRect::new(0, 0, view.width(), view.height()),
         predict_at: &NoPredictAt,
+        sees: &|_| true,
         rng: &mut walk.minds,
     });
     match decision {

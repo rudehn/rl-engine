@@ -572,6 +572,10 @@ pub struct Usable {
     pub aim: Aim,
     /// The shape it covers.
     pub mode: TargetMode,
+    /// Whether the cell it is pointed at must be one the user sees, as
+    /// [`AbilityDef::sight`] says, so a tactic never points it where the
+    /// resolver would refuse it.
+    pub sight: bool,
 }
 
 /// Parses one effect's arguments, with the same RON extensions the rest of

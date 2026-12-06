@@ -173,10 +173,19 @@ fn band_edge(band: Band, foe: Point, from: Point) -> Option<Vec<Point>> {
 /// band round the nearest foe, in sight or else last known, answers; the
 /// opened line lets it when that walk is missing and `to`, the far end of
 /// the line, is in the band or has such a walk. False for a mind already
-/// in its band, one running or wanting nothing, and one with no foe to
-/// measure from. No walk over the opened cells is searched for: the far
-/// end is asked as the ground stands.
+/// in its band, one running or wanting nothing, one with no foe to
+/// measure from, and one whose fields do not [`walk`](Fields::walks), for
+/// which a missing walk says nothing. No walk over the opened cells is
+/// searched for: the far end is asked as the ground stands.
+///
+/// Each answer is a flood toward the cells of the band's edge, which the
+/// engine's fields keep in the cache every mind of a movement class
+/// shares, so a tunnel weighed at each cell tried floods at most twice an
+/// aim and a mind weighing the same edge again finds it flooded.
 pub fn opens_way<A: Copy>(snapshot: &Snapshot<A>, fields: &mut dyn Fields, to: Point) -> bool {
+    if !fields.walks() {
+        return false;
+    }
     let Wanted::Within(band) = snapshot.wanted else { return false };
     let Some((_, foe)) = foes(snapshot).next() else { return false };
     let Some(edge) = band_edge(band, foe, snapshot.me.pos) else { return false };
@@ -336,6 +345,10 @@ mod tests {
             let side = |p: Point| p.x < self.0;
             goals.iter().any(|g| side(*g) == side(from)).then_some(100)
         }
+
+        fn walks(&self) -> bool {
+            true
+        }
     }
 
     /// Cells opened are worth a status only when the mind could not walk
@@ -350,6 +363,7 @@ mod tests {
         assert!(!opens_way(&facing(Some(Point::new(1, 0)), Wanted::Within(ONE)), &mut WallAt(3), Point::new(1, 1)), "already in the band");
         assert!(!opens_way(&facing(Some(Point::new(6, 0)), Wanted::Away), &mut WallAt(3), Point::new(4, 0)), "no band to reach");
         assert!(!opens_way(&facing(None, Wanted::Within(ONE)), &mut WallAt(3), Point::new(4, 0)), "nobody to reach");
+        assert!(!opens_way(&s, &mut crate::ai::NoFields, Point::new(5, 0)), "nor by fields that do not walk");
         assert_eq!(StandardValuation.opened(true), STATUS_WORTH);
         assert_eq!(StandardValuation.opened(false), 0);
     }
