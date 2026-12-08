@@ -111,4 +111,7 @@ export CARGO_TARGET_DIR="$root/target"
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+# The template is a browser game too: the same code, built for the web.
+cargo build --target wasm32-unknown-unknown
+cargo clippy --target wasm32-unknown-unknown -- -D warnings
 echo "ok: the starter template generates, builds and passes its tests"
