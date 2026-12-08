@@ -680,30 +680,35 @@ mod tests {
     /// them, still reads and puts each ability back.
     #[test]
     fn a_save_written_before_things_could_be_slotted_still_loads_its_abilities() {
+        /// The ability state as it was written before a slot could hold a thing.
+        #[derive(Serialize)]
+        struct OldAbilityState {
+            pools: Vec<(StatId, i32)>,
+            cooldowns: Vec<(AbilityId, u32)>,
+            hotbar: Vec<Option<AbilityId>>,
+        }
+        let id = |n| AbilityId::from_raw(n);
+        let old = OldAbilityState {
+            pools: vec![(atglyph_core::Id::from_raw(0), 3)],
+            cooldowns: vec![(id(1), 250)],
+            hotbar: vec![Some(id(7)), None, Some(id(2)), None, None, None, None, None, None],
+        };
+        let text = crate::versioned::encode(1, &old).unwrap();
+        let read: AbilityState = crate::versioned::decode(1, &text).expect("an older bar still reads");
+        assert_eq!(
+            read.hotbar,
+            vec![Some(SavedSlot::Ability(id(7))), None, Some(SavedSlot::Ability(id(2))), None, None, None, None, None, None],
+            "each ability is read as the slot it was"
+        );
+        assert_eq!((&read.pools, &read.cooldowns), (&old.pools, &old.cooldowns), "and the rest is as it was");
+
         let (mut app, start) = fresh();
-        let id = |n| atglyph_core::Id::from_raw(n);
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
+        read.restore(app.world_mut(), player, &EntityRemap::new());
         let mut bar = Hotbar::default();
         bar.0[0] = Some(Slotted::Ability(id(7)));
         bar.0[2] = Some(Slotted::Ability(id(2)));
-        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
-        let mut remap = EntityRemap::new();
-        let p_id = remap.save_id(player);
-        app.insert_resource(Seed(RunSeed(5)));
-        let save = EngineSave::capture(app.world_mut(), &mut remap);
-        let text = crate::versioned::encode(1, &save).unwrap();
-        // The old form: each slot the bare ability, as `Option<AbilityId>` wrote it.
-        let old_slots = ron::to_string(&vec![Some(id(7)), None, Some(id(2)), None, None, None, None, None, None]).unwrap();
-        let start_at = text.find("hotbar:").expect("a bar was written");
-        let end_at = start_at + text[start_at..].find(']').expect("a list") + 1;
-        let older = format!("{}hotbar: {}{}", &text[..start_at], old_slots, &text[end_at..]);
-        let back: EngineSave = crate::versioned::decode(1, &older).expect("an older bar still reads");
-
-        let (mut app2, _) = fresh();
-        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
-        let mut remap2 = EntityRemap::new();
-        remap2.bind(p_id, player2);
-        back.restore(app2.world_mut(), &remap2);
-        assert_eq!(app2.world().get::<Hotbar>(player2), Some(&bar), "each ability is back in its slot");
+        assert_eq!(app.world().get::<Hotbar>(player), Some(&bar), "each ability is back in its slot");
     }
 
     /// Two triggers, the first limited to three firings and the second to

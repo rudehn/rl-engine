@@ -97,4 +97,4 @@ A save taken while an aimed use is in the air keeps the charge it spent and lose
 
 A carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept`, takes the first empty slot of the player's hotbar by itself, and the bar's key uses it through `AimUse` as the bag's row does, refusing in the same words.
 The thing stays the thing's own: it is never in `Known`, and the bar shows its name and its charges.
-The pack slots any carried thing on a hotbar key by hand, and a save keeps the slot, as [Abilities](abilities.md) says.
+The pack slots any carried thing with a use on a hotbar key by hand, and a save keeps the slot, as [Abilities](abilities.md) says.
