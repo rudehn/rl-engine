@@ -94,3 +94,7 @@ A save taken while an aimed use is in the air keeps the charge it spent and lose
 `atglyph-bevy` is tier 2: the use and its refusals are the items resolver's, because a use is an item action and one turn spends one of them, the landing is the effects subsystem's, shared with props and abilities, and the aiming is `Bystanders::land`, the ability resolver's, so a thing and an ability are pointed by one rule.
 `consumable.rs` is beside items rather than inside it because a bag that works is not a bag that costs anything, and a game may want the first without the second; what the two share is one message, `Fired`.
 `atglyph-ui` does the asking: the targeting cursor answers `AimUse` for an aimed use and the bag answers it by choosing, each through the rule the resolver refuses by, `may_use` and `may_use_on`, public in `atglyph-bevy` for exactly that, so a screen never offers what the turn would refuse.
+
+A carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept`, takes the first empty slot of the player's hotbar by itself, and the bar's key uses it through `AimUse` as the bag's row does, refusing in the same words.
+The thing stays the thing's own: it is never in `Known`, and the bar shows its name and its charges.
+The pack slots any carried thing on a hotbar key by hand, and a save keeps the slot, as [Abilities](abilities.md) says.

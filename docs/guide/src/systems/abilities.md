@@ -189,8 +189,16 @@ A self-aimed one is weighed once more before that, by `weigh_self_abilities`, wh
 How far a throw flies and the shot a worn launcher makes of it are the engine's to work out, once, for the throw and everything that forecasts it; what each thing's range is, or that it has none, what a thrower's reach is built from, and which tag a launcher is for are the game's content.
 An ability is never rolled to hit: it lands unconditionally, where a blow and a shot are rolled by `HitRules`, as [Combat](combat.md) says.
 Ability trees, schools, levelling, spell failure and casting interrupted by a blow are each a game's rule over this data, and the engine should not guess which of them a game wants.
-Saving is the engine's: `EngineSave` writes each actor's pools, cooldowns and hotbar, so a game that saves keeps a cooling ability cooling and the bar as the player arranged it without writing a line for it.
+Saving is the engine's: `EngineSave` writes each actor's pools and cooldowns, so a game that saves keeps a cooling ability cooling without writing a line for it.
+It writes the hotbar too, since the arrangement is the player's and nothing else can rebuild it.
 A load marks a restored bar `HotbarLoaded`, which keeps it as saved until the first rebuild of its actor's `Known`, since until then `Known` says nothing.
+A slot that held an ability is written as that ability, as it always was, so a save from before things could be slotted still reads.
+A slot that held a thing is written as the thing's save id, and put back as the thing the bag was rebuilt with.
+A thing the save did not hold leaves its slot empty.
+A `Hotbar` is nine slots, and a slot is a `Slotted`: an `Ability` the actor knows, or a `Thing` it carries.
+A slotted thing is used by its own `use` trigger, through the same `AimUse` a bag row answers, and it is never in `Known`, so the abilities screen never lists it.
+The bar is kept filled: a carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept` such as a staff or a wand, takes the first empty slot when it comes into the bag, and any thing leaves its slot when it leaves the bag.
+A game that wants the bar left to the player sets `HotbarRules { fill_with_kept_uses: false }`.
 What an ability was called on for is never asked; a use is an `AbilityEvent`, and a game reads one and counts whatever its run is about.
 
 ## Where it lives

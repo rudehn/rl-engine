@@ -1430,6 +1430,16 @@ mod tests {
     }
 
     fn game_with(saves: Saves, plugin: SavePlugin) -> (App, Point) {
+        game_built(saves, plugin, false)
+    }
+
+    /// A game with the abilities plugin as well, none defined: it keeps the
+    /// bar and rebuilds `Known`.
+    fn game_with_abilities(saves: Saves) -> (App, Point) {
+        game_built(saves, SavePlugin::new("run").version(3), true)
+    }
+
+    fn game_built(saves: Saves, plugin: SavePlugin, abilities: bool) -> (App, Point) {
         let mut app = atglyph_bevy::testing::headless_app();
         app.add_plugins((FovPlugin, CombatPlugin, ItemsPlugin, RemainsPlugin, atglyph_bevy::PropsPlugin));
         atglyph_bevy::EngineApp::add_work(&mut app, "mending");
@@ -1441,6 +1451,17 @@ mod tests {
             registries.statuses =
                 atglyph_rules::Registry::from_defs(vec![StatusDef::new("dazed"), StatusDef::new("turned").sides_with(atglyph_rules::FactionId::from_raw(1))])
                     .unwrap();
+        }
+        if abilities {
+            use atglyph_bevy::EngineApp;
+            app.add_plugins(atglyph_bevy::EffectsPlugin);
+            app.add_engine_effects();
+            let loaded = {
+                let world = app.world();
+                let names = world.resource::<Registries>().names();
+                atglyph_bevy::Abilities::load("[]", world.resource::<atglyph_bevy::EffectKinds>(), &names).expect("no abilities load")
+            };
+            app.add_plugins(atglyph_bevy::AbilitiesPlugin).insert_resource(loaded);
         }
         app.insert_resource(saves).insert_resource(Seed(RunSeed(9))).init_resource::<Stocked>();
         app.add_plugins(plugin).save_kind::<Thing>().save_kind::<Person>().save_kind::<You>().save_state::<Stocked>();
@@ -2245,6 +2266,37 @@ mod tests {
         let w = back.world_mut();
         let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
         (back, me, dazed)
+    }
+
+    /// A thing the player slotted by hand is on the bar after a continue,
+    /// and stays through the first frames: the bag is rebuilt before the bar
+    /// is, and the bar is kept only once `Known` has been rebuilt, so the
+    /// keeping never finds a slot naming a thing the bag does not hold yet.
+    #[test]
+    fn a_slotted_thing_survives_a_continue_and_the_first_frames_after() {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game_with_abilities(Saves(backend.clone()));
+        let staff = app.world_mut().spawn((Item, Thing { def: "staff".into(), notches: 0 })).id();
+        let mut bar = atglyph_bevy::Hotbar::default();
+        bar.0[5] = Some(atglyph_bevy::Slotted::Thing(staff));
+        app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Inventory { items: vec![staff] }, bar));
+        play(&mut app);
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game_with_abilities(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        let w = back.world_mut();
+        let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
+        let staff2 = back.world().get::<Inventory>(me).expect("a bag").items[0];
+        assert_eq!(back.world().get::<atglyph_bevy::Hotbar>(me).and_then(|b| b.at(5)), Some(atglyph_bevy::Slotted::Thing(staff2)), "at once");
+        play(&mut back);
+        for _ in 0..3 {
+            back.world_mut().write_message(Intent::new(me, Wait));
+            back.update();
+        }
+        let bar = back.world().get::<atglyph_bevy::Hotbar>(me).expect("a bar");
+        assert_eq!(bar.at(5), Some(atglyph_bevy::Slotted::Thing(staff2)), "and after the frames that keep the bar");
+        assert!(back.world().get::<atglyph_bevy::HotbarLoaded>(me).is_none(), "which did run, the load marker being gone");
     }
 
     /// A status a worn thing holds comes back held by that thing, not

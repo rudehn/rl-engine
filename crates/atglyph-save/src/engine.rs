@@ -71,27 +71,57 @@ pub struct AbilityState {
     /// no bar and in a save written before bars were saved. The player's own
     /// arrangement, which nothing else can rebuild.
     #[serde(default)]
-    pub hotbar: Vec<Option<AbilityId>>,
+    pub hotbar: Vec<Option<SavedSlot>>,
+}
+
+/// What one hotbar slot held, as a save has it.
+///
+/// A thing is named by its [`SaveId`], so it is put back as the thing the bag
+/// was rebuilt with; one the save did not hold leaves its slot empty. An
+/// ability is written bare, as a slot was when it could hold nothing else, so
+/// a save from before things could be slotted still reads. The form is
+/// untagged, the one an older list and a thing's id tell apart by shape,
+/// since the save's RON cannot read a tagged variant back beside a bare one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedSlot {
+    /// An ability.
+    Ability(AbilityId),
+    /// A carried thing.
+    Thing {
+        /// Its id in the save, the number inside the [`SaveId`]: an untagged
+        /// form cannot read the newtype back.
+        thing: u32,
+    },
 }
 
 impl AbilityState {
     /// What `entity` has, or `None` when it has nothing worth saving: an
     /// actor with empty pools and nothing cooling needs no entry, since the
     /// abilities plugin gives every actor those empty.
-    fn of(world: &World, entity: Entity) -> Option<Self> {
+    fn of(world: &World, entity: Entity, remap: &EntityRemap) -> Option<Self> {
         let pools: Vec<(StatId, i32)> = world.get::<Pools>(entity).map(|p| p.iter().collect()).unwrap_or_default();
         let cooldowns: Vec<(AbilityId, u32)> = world.get::<Cooldowns>(entity).map(|c| c.iter().collect()).unwrap_or_default();
-        // Interim: a slotted thing is not saved yet, so its slot is saved empty.
-        let hotbar: Vec<Option<AbilityId>> = world
+        // A thing the save does not hold has nothing to come back as, so its slot is saved empty.
+        let hotbar: Vec<Option<SavedSlot>> = world
             .get::<Hotbar>(entity)
-            .map(|bar| bar.0.iter().map(|slot| if let Some(Slotted::Ability(ability)) = slot { Some(*ability) } else { None }).collect::<Vec<_>>())
+            .map(|bar| {
+                bar.0
+                    .iter()
+                    .map(|slot| match slot {
+                        Some(Slotted::Ability(ability)) => Some(SavedSlot::Ability(*ability)),
+                        Some(Slotted::Thing(thing)) => remap.saved(*thing).map(|SaveId(thing)| SavedSlot::Thing { thing }),
+                        None => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
             .filter(|slots| slots.iter().any(Option::is_some))
             .unwrap_or_default();
         (!pools.is_empty() || !cooldowns.is_empty() || !hotbar.is_empty()).then_some(Self { pools, cooldowns, hotbar })
     }
 
     /// Puts this back on `entity`.
-    fn restore(&self, world: &mut World, entity: Entity) {
+    fn restore(&self, world: &mut World, entity: Entity, remap: &EntityRemap) {
         let Ok(mut target) = world.get_entity_mut(entity) else { return };
         if !self.pools.is_empty() {
             let mut pools = Pools::new();
@@ -109,8 +139,12 @@ impl AbilityState {
         }
         if !self.hotbar.is_empty() {
             let mut bar = Hotbar::default();
-            for (slot, ability) in bar.0.iter_mut().zip(&self.hotbar) {
-                *slot = ability.map(Slotted::Ability);
+            for (slot, saved) in bar.0.iter_mut().zip(&self.hotbar) {
+                *slot = match saved {
+                    Some(SavedSlot::Ability(ability)) => Some(Slotted::Ability(*ability)),
+                    Some(SavedSlot::Thing { thing }) => remap.entity(SaveId(*thing)).map(Slotted::Thing),
+                    None => None,
+                };
             }
             target.insert((bar, HotbarLoaded));
         }
@@ -183,7 +217,7 @@ impl EngineSave {
         let seed = world.resource::<Seed>().0;
         // The game's own entities, read before the queue hands ids to actors
         // the game never saved and so could never restore.
-        let abilities: Vec<(SaveId, AbilityState)> = remap.bound().filter_map(|(id, e)| AbilityState::of(world, e).map(|s| (id, s))).collect();
+        let abilities: Vec<(SaveId, AbilityState)> = remap.bound().filter_map(|(id, e)| AbilityState::of(world, e, remap).map(|s| (id, s))).collect();
         let effects: Vec<(SaveId, EffectState)> = remap.bound().filter_map(|(id, e)| EffectState::of(world, e).map(|s| (id, s))).collect();
         let (now, entries) = world.resource::<Turns>().export();
         // Whoever holds the turn is out of the queue; it goes back at the
@@ -214,7 +248,7 @@ impl EngineSave {
         world.resource_mut::<Turns>().import(self.now, entries);
         for (id, state) in &self.abilities {
             if let Some(entity) = remap.entity(*id) {
-                state.restore(world, entity);
+                state.restore(world, entity, remap);
             }
         }
         for (id, state) in &self.effects {
@@ -582,8 +616,94 @@ mod tests {
 
         let old = AbilityState { pools: vec![(atglyph_core::Id::from_raw(0), 3)], ..AbilityState::default() };
         let player3 = app2.world_mut().spawn((Actor, Player)).id();
-        old.restore(app2.world_mut(), player3);
+        old.restore(app2.world_mut(), player3, &remap2);
         assert!(app2.world().get::<Hotbar>(player3).is_none(), "no bar saved, none invented");
+    }
+
+    /// A staff on the bar is the player's arrangement too: it comes back in
+    /// the slot it was put in, as the staff the bag was rebuilt with.
+    #[test]
+    fn a_saved_run_keeps_a_thing_on_the_bar_where_the_player_put_it() {
+        let (mut app, start) = fresh();
+        let id = |n| atglyph_core::Id::from_raw(n);
+        let staff = app.world_mut().spawn_empty().id();
+        let mut bar = Hotbar::default();
+        bar.0[0] = Some(Slotted::Ability(id(7)));
+        bar.0[4] = Some(Slotted::Thing(staff));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
+        let mut remap = EntityRemap::new();
+        let (p_id, s_id) = (remap.save_id(player), remap.save_id(staff));
+        app.insert_resource(Seed(RunSeed(5)));
+        let save = EngineSave::capture(app.world_mut(), &mut remap);
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _) = fresh();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
+        let staff2 = app2.world_mut().spawn_empty().id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(p_id, player2);
+        remap2.bind(s_id, staff2);
+        back.restore(app2.world_mut(), &remap2);
+        let bar2 = app2.world().get::<Hotbar>(player2).expect("a bar");
+        assert_eq!(bar2.at(0), Some(Slotted::Ability(id(7))));
+        assert_eq!(bar2.at(4), Some(Slotted::Thing(staff2)), "the slot names the staff the bag came back with");
+    }
+
+    /// A thing the save never held, or one that did not come back, leaves
+    /// its slot empty and no other slot moves.
+    #[test]
+    fn a_slot_whose_thing_was_not_saved_comes_back_empty() {
+        let (mut app, start) = fresh();
+        let id = |n| atglyph_core::Id::from_raw(n);
+        let unsaved = app.world_mut().spawn_empty().id();
+        let mut bar = Hotbar::default();
+        bar.0[1] = Some(Slotted::Thing(unsaved));
+        bar.0[2] = Some(Slotted::Ability(id(3)));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
+        let mut remap = EntityRemap::new();
+        let p_id = remap.save_id(player);
+        app.insert_resource(Seed(RunSeed(5)));
+        let save = EngineSave::capture(app.world_mut(), &mut remap);
+        let back: EngineSave = crate::versioned::decode(1, &crate::versioned::encode(1, &save).unwrap()).unwrap();
+
+        let (mut app2, _) = fresh();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(p_id, player2);
+        back.restore(app2.world_mut(), &remap2);
+        let bar2 = app2.world().get::<Hotbar>(player2).expect("a bar");
+        assert_eq!(bar2.at(1), None, "an unsaved thing leaves its slot empty");
+        assert_eq!(bar2.at(2), Some(Slotted::Ability(id(3))), "and the ability beside it stays");
+    }
+
+    /// A bar written when a slot could only name an ability, a plain list of
+    /// them, still reads and puts each ability back.
+    #[test]
+    fn a_save_written_before_things_could_be_slotted_still_loads_its_abilities() {
+        let (mut app, start) = fresh();
+        let id = |n| atglyph_core::Id::from_raw(n);
+        let mut bar = Hotbar::default();
+        bar.0[0] = Some(Slotted::Ability(id(7)));
+        bar.0[2] = Some(Slotted::Ability(id(2)));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
+        let mut remap = EntityRemap::new();
+        let p_id = remap.save_id(player);
+        app.insert_resource(Seed(RunSeed(5)));
+        let save = EngineSave::capture(app.world_mut(), &mut remap);
+        let text = crate::versioned::encode(1, &save).unwrap();
+        // The old form: each slot the bare ability, as `Option<AbilityId>` wrote it.
+        let old_slots = ron::to_string(&vec![Some(id(7)), None, Some(id(2)), None, None, None, None, None, None]).unwrap();
+        let start_at = text.find("hotbar:").expect("a bar was written");
+        let end_at = start_at + text[start_at..].find(']').expect("a list") + 1;
+        let older = format!("{}hotbar: {}{}", &text[..start_at], old_slots, &text[end_at..]);
+        let back: EngineSave = crate::versioned::decode(1, &older).expect("an older bar still reads");
+
+        let (mut app2, _) = fresh();
+        let player2 = app2.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap)).id();
+        let mut remap2 = EntityRemap::new();
+        remap2.bind(p_id, player2);
+        back.restore(app2.world_mut(), &remap2);
+        assert_eq!(app2.world().get::<Hotbar>(player2), Some(&bar), "each ability is back in its slot");
     }
 
     /// Two triggers, the first limited to three firings and the second to
