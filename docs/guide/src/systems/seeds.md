@@ -82,7 +82,7 @@ fn populate(mut commands: Commands, mut entered: MessageReader<PlaceEntered>, ra
 
 A subsystem's stream is a `Stream` registered with `add_stream`, derived from the run's `Seed` through `RunSeed::derive(domain, index)`, and never anything else.
 A game's own draws come from `RunSeed::rng` and `PlaceSeed::rng`, named and indexed the same way, which is why a spawner added in the tenth week cannot shift what a spawner written in the first one places.
-No engine crate builds a generator from a constant, and none seeds one straight from entropy: every generator comes from a `RunSeed`, and `RunSeed::fresh` is the one function in the engine that turns a clock into a seed, off wasm only, for a run nobody named a seed for.
+No engine crate builds a generator from a constant, and none seeds one straight from entropy: every generator comes from a `RunSeed`, and a run nobody named a seed for is given one from a clock, which only `atglyph-bevy` reads: `RunSeed::fresh` off wasm, and in a browser the page's clock and a random number through `RunSeed::from_entropy`. The tier 0 and 1 crates read neither.
 A function that rolls takes `&mut impl Rng` rather than making one, so the caller decides which stream it came from and a test can hand it a fixed one.
 The engine decides how a domain and an index become a generator and when a stream is rebuilt; the game decides what its domains are called, what they are indexed by, and where its seed came from.
 Choosing a seed and an index is the game's judgement and it matters: drawing from a place's seed gives a floor the same contents whether or not the player dawdled on the one above, and keying by a counter does not.
