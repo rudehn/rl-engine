@@ -61,14 +61,18 @@ fn main() -> AppExit {
     // ANCHOR: front_end
     // The window and glyph terminal, the turn loop, field of view, the map
     // between the status row and the log, and the base every panel needs;
-    // or, with `--tty`, all of it in the text terminal you started the game
-    // in, which plays over SSH too.
+    // or, on a desktop with `--tty`, all of it in the text terminal you
+    // started the game in, which plays over SSH too. A browser always takes
+    // the first.
     let map = GridRect::new(0, 1, COLS, ROWS - 1 - LOG_ROWS);
+    #[cfg(not(target_arch = "wasm32"))]
     if std::env::args().any(|arg| arg == "--tty") {
         app.add_plugins(TtyRoguelikePlugins::new(COLS, ROWS).map(map));
     } else {
         app.add_plugins(RoguelikePlugins::new(TITLE, COLS, ROWS).map(map));
     }
+    #[cfg(target_arch = "wasm32")]
+    app.add_plugins(RoguelikePlugins::new(TITLE, COLS, ROWS).map(map));
     // ANCHOR_END: front_end
     // The game itself, the same plugin the tests add.
     app.add_plugins(Starter)

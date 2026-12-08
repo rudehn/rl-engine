@@ -10,6 +10,8 @@ cargo test
 
 The first build compiles Bevy and takes a few minutes.
 
+The game also builds for `wasm32-unknown-unknown`, but a browser build needs a page and a typeface of its own, and `--tty` is native-only.
+
 ## What is here
 
 All of it is in `src/main.rs`, in the order it happens.

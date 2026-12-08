@@ -9,6 +9,8 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 ### Added
 
 - `Seed::from_args` and `LaunchArgs` work in a browser, reading `?seed=N` from the page's address, and a page with none starts a fresh run.
+- The starter template builds for the browser: `cargo build --target wasm32-unknown-unknown` passes in a game generated from it, and `--tty` is left to the desktop.
+
 
 ## [0.6.0] - 2026-11-15
 
