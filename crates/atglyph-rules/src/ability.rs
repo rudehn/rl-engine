@@ -25,7 +25,7 @@ use serde::Deserialize;
 pub use ron::value::RawValue;
 
 use atglyph_core::{Id, Point};
-use atglyph_grid::TargetMode;
+use atglyph_grid::{Footprint, TargetMode};
 
 use crate::content::{ContentError, Named, Registry};
 use crate::equip::SlotId;
@@ -526,18 +526,38 @@ pub fn blocked(def: &AbilityDef, gates: &Gates<'_>, purse: &Purse<'_>, now: u32,
 /// it may be used *here*.
 ///
 /// `targeting` is how the use is pointed, an ability's own or a thing's
-/// aimed use, `cells` the footprint the aim resolved to and `sees_aim`
-/// whether the user can see the cell it is pointed at, `None` for a user
-/// with no sight to ask, which is a mind trusted with its tactic's choice.
-/// A shape with nowhere to go, such as a bolt pointed at the caster's own
-/// feet, is refused rather than paid for, so the player keeps the turn and
-/// a preview can say so before it is spent. A use aimed at its user needs
-/// no footprint and no sight.
-pub fn aim_blocked(targeting: Targeting, cells: &[Point], sees_aim: Option<bool>) -> Vec<Blocked> {
+/// aimed use, `aim` the cell it is pointed at, `shape` the footprint that
+/// aim resolved to and `sees_aim` whether the user can see `aim`, `None`
+/// for a user with no sight to ask, which is a mind trusted with its
+/// tactic's choice.
+///
+/// One rule for everyone who asks: the resolvers refuse an aim by it, the
+/// targeting cursor previews the refusal by it, and a mind never points a
+/// use where it says no. A tactic that kept a copy of any part of it
+/// pointed uses the resolver then refused, and a refused use costs a mind
+/// the turn it would choose the same aim again on.
+///
+/// A projectile that stopped short of where it was pointed, at its range or
+/// on whatever stood in the way, is out of reach rather than landed where it
+/// stopped, since nobody chose that spot; one that reached a wall it was
+/// aimed at did get there. Out of reach comes first among the reasons: an
+/// aim that stops short has no target under it either, and out of reach is
+/// the one to act on. A shape with nowhere to go, such as a bolt pointed at
+/// the caster's own feet, is refused rather than paid for, so the player
+/// keeps the turn and a preview can say so before it is spent. A use aimed
+/// at its user needs no footprint and no sight.
+pub fn aim_blocked(targeting: Targeting, aim: Point, shape: &Footprint, sees_aim: Option<bool>) -> Vec<Blocked> {
     let pointed = targeting.aim.needs_cursor();
-    let nowhere = pointed && cells.is_empty();
+    let mut refused = Vec::new();
+    if pointed && shape.reached.is_some_and(|got| got != aim) {
+        refused.push(Blocked::OutOfReach);
+    }
+    let nowhere = pointed && shape.cells.is_empty();
     let unseen = pointed && targeting.sight && sees_aim == Some(false);
-    if nowhere || unseen { vec![Blocked::NoTarget] } else { Vec::new() }
+    if nowhere || unseen {
+        refused.push(Blocked::NoTarget);
+    }
+    refused
 }
 
 /// Where a use that nothing in its targeting may refuse is made, pointed at
@@ -1061,13 +1081,40 @@ mod tests {
         .unwrap();
         let get = |name: &str| defs.get(defs.expect(name)).targeting();
         let (bolt, lob, steel) = (get("bolt"), get("lob"), get("steel"));
-        let some = [Point::new(3, 0)];
-        assert_eq!(aim_blocked(bolt, &[], Some(true)), vec![Blocked::NoTarget], "nowhere to fly");
-        assert_eq!(aim_blocked(bolt, &some, Some(false)), vec![Blocked::NoTarget], "out of sight");
-        assert_eq!(aim_blocked(bolt, &[], Some(false)), vec![Blocked::NoTarget], "both, and still said once");
-        assert!(aim_blocked(bolt, &some, None).is_empty(), "a user with no sight to ask is trusted");
-        assert!(aim_blocked(lob, &some, Some(false)).is_empty(), "an ability that needs no sight");
-        assert!(aim_blocked(steel, &[], Some(false)).is_empty(), "and one aimed at its user needs neither");
+        let at = Point::new(3, 0);
+        let shape = |cells: Vec<Point>| Footprint { cells, path: Vec::new(), reached: Some(at), landing: Some(at) };
+        let (some, none) = (shape(vec![at]), shape(Vec::new()));
+        assert_eq!(aim_blocked(bolt, at, &none, Some(true)), vec![Blocked::NoTarget], "nowhere to fly");
+        assert_eq!(aim_blocked(bolt, at, &some, Some(false)), vec![Blocked::NoTarget], "out of sight");
+        assert_eq!(aim_blocked(bolt, at, &none, Some(false)), vec![Blocked::NoTarget], "both, and still said once");
+        assert!(aim_blocked(bolt, at, &some, None).is_empty(), "a user with no sight to ask is trusted");
+        assert!(aim_blocked(lob, at, &some, Some(false)).is_empty(), "an ability that needs no sight");
+        assert!(aim_blocked(steel, at, &none, Some(false)).is_empty(), "and one aimed at its user needs neither");
+    }
+
+    /// A flight that stops short of the cell it was pointed at is out of
+    /// reach, first among the reasons; one that got there is not, and a use
+    /// aimed at its user is never out of reach.
+    #[test]
+    fn an_aim_its_flight_stops_short_of_is_out_of_reach_first() {
+        let world = World::new();
+        let defs = load(
+            r#"[
+                (name: "bolt", mode: Bolt(range: 6), effects: []),
+                (name: "steel", aim: SelfOnly, mode: Bolt(range: 6), effects: []),
+            ]"#,
+            &world.names(),
+        )
+        .unwrap();
+        let get = |name: &str| defs.get(defs.expect(name)).targeting();
+        let (bolt, steel) = (get("bolt"), get("steel"));
+        let (aim, short) = (Point::new(9, 0), Point::new(6, 0));
+        let stopped = Footprint { cells: vec![short], path: vec![short], reached: Some(short), landing: Some(short) };
+        assert_eq!(aim_blocked(bolt, aim, &stopped, Some(true)), vec![Blocked::OutOfReach], "stopped short");
+        let stopped_unseen = Footprint { cells: Vec::new(), ..stopped.clone() };
+        assert_eq!(aim_blocked(bolt, aim, &stopped_unseen, Some(false)), vec![Blocked::OutOfReach, Blocked::NoTarget], "out of reach first");
+        assert!(aim_blocked(bolt, short, &stopped, Some(true)).is_empty(), "got there");
+        assert!(aim_blocked(steel, aim, &stopped, Some(true)).is_empty(), "aimed at its user");
     }
 
     /// A use nothing in its targeting may refuse is made where it was

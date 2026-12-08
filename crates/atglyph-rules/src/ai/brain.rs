@@ -7,7 +7,7 @@ use atglyph_core::{GridRect, Point};
 use atglyph_grid::Footprint;
 use rand::rngs::StdRng;
 
-use crate::ability::AbilityId;
+use crate::ability::{AbilityId, Targeting, aim_blocked};
 use crate::work::Work;
 
 use crate::ai::band::Wants;
@@ -294,6 +294,23 @@ pub struct TacticCtx<'a, A: Copy> {
 }
 
 impl<A: Copy> TacticCtx<'_, A> {
+    /// Where a use pointed as `targeting` at `at` would land, or `None`
+    /// where the resolver would refuse the aim, by [`aim_blocked`]: past its
+    /// reach or stopped short on whoever stands in the way, with nowhere to
+    /// go, or at a cell it wants seen that the actor does not see.
+    ///
+    /// The one question every tactic that points a use asks, answered by
+    /// the rule the resolver refuses by, so no tactic keeps a copy of it to
+    /// drift: a refused use costs a monster the turn it would choose the
+    /// same aim again on. The shape flies past nobody but the actor itself
+    /// and stops on whoever [`blocks_shot`](Self::blocks_shot) says, as the
+    /// resolver's does.
+    pub fn lands(&self, targeting: Targeting, at: Point) -> Option<Footprint> {
+        let me = self.snapshot.me.pos;
+        let shape = atglyph_grid::footprint(targeting.mode, me, at, self.bounds, |p| p != me && (self.blocks_shot)(p), self.blocks_burst);
+        aim_blocked(targeting, at, &shape, Some((self.sees)(at))).is_empty().then_some(shape)
+    }
+
     /// The first cell the actor can step onto that leads toward `goals`,
     /// down the field, or `None` when there is no field or no free step.
     pub fn step_toward(&mut self, goals: &[Point]) -> Option<Point> {

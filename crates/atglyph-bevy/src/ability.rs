@@ -538,17 +538,9 @@ impl Bystanders<'_, '_> {
     /// landing only one of the resolvers actually carries out.
     pub fn land(&self, aimed: Aimed, map: &WorldMap, occupancy: &Occupancy) -> Landed {
         let Aimed { user, source, targeting, origin, aim, sees_aim } = aimed;
-        let Footprint { cells, path, reached, landing } = crate::combat::projectile(map, occupancy, targeting.mode, origin, aim, |who| self.spares(user, who));
-        let mut refused = aim_blocked(targeting, &cells, sees_aim);
-        // A projectile that stopped short of where it was pointed, at its
-        // range or on whatever stood in the way, is refused rather than
-        // landed where it stopped: nobody chose that spot. One that reached
-        // a wall it was aimed at did get there, and lands in front of it.
-        if targeting.aim.needs_cursor() && reached.is_some_and(|got| got != aim) {
-            // First among the reasons: an aim that stops short has no
-            // target under it either, and out of reach is the one to act on.
-            refused.insert(0, Blocked::OutOfReach);
-        }
+        let shape = crate::combat::projectile(map, occupancy, targeting.mode, origin, aim, |who| self.spares(user, who));
+        let refused = aim_blocked(targeting, aim, &shape, sees_aim);
+        let Footprint { cells, path, reached: _, landing } = shape;
         let mut targets = Vec::new();
         if targeting.aim == Aim::SelfOnly {
             // Whatever the shape, the only one it wants is the one using it.

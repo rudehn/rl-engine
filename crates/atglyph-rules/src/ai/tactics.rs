@@ -4,11 +4,11 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use atglyph_core::{Direction, Point, geometry};
-use atglyph_grid::{TargetMode, clear_shot, footprint};
+use atglyph_grid::{TargetMode, clear_shot};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{Aim, Usable};
+use crate::ability::{Aim, Targeting, Usable};
 use crate::ai::band::{Band, Wants, band_gain, opens_way};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
 use crate::ai::snapshot::{ActorView, Carried, ItemView, Snapshot};
@@ -1132,7 +1132,7 @@ impl UseAbility {
     ///
     /// Each thing it carries whose use it may make, for a mind with
     /// [`Wits::USES`], is a candidate beside each ability, aimed by its
-    /// own [`Targeting`](crate::ability::Targeting), scored through the
+    /// own [`Targeting`], scored through the
     /// same foreseen outcomes and the same [`Valuation`].
     /// A use with no targeting is chosen as [`Decision::UseItem`].
     /// A use with any targeting, a self-aimed one included, is chosen as [`Decision::UseItemAt`], at its own cell for a self-aimed one.
@@ -1254,32 +1254,21 @@ fn foreseen_worth<A: Copy + PartialEq>(key: UseKey<A>, aim: Aim, cells: &[Point]
     Some(total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32)
 }
 
-/// The best cell to point a use wanting `aim` in the shape `mode` at, and
-/// what it is worth there; `None` when nowhere is worth it.
+/// The best cell to point a use pointed as `targeting` at, and what it is
+/// worth there; `None` when nowhere is worth it.
 ///
-/// What an ability and a carried thing's pointed use are both aimed by, so
-/// a mind weighs a rod as it weighs an ability. Only the cells
-/// [`Aim::worth_aiming_at`] picks are tried, the user's own first and then
-/// the nearest, and a tie goes to the first tried, so two runs agree. A
-/// cell its flight would stop short of, past its reach or on whoever
-/// stands in the way, is never picked, even when the burst where it
-/// stopped would be worth something: the resolver refuses a use that lands
-/// anywhere but where it was pointed.
-fn best_aim<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>) -> Option<(i32, Point)> {
-    best_aim_by(aim, mode, ctx, |cells| footprint_worth(aim, cells, ctx.snapshot))
-}
-
-/// [`best_aim`], scored by `worth` over the cells an aim covers.
-fn best_aim_by<A: Copy>(aim: Aim, mode: TargetMode, ctx: &TacticCtx<'_, A>, worth: impl Fn(&[Point]) -> i32) -> Option<(i32, Point)> {
-    let me = ctx.snapshot.me.pos;
+/// Only the cells [`Aim::worth_aiming_at`] picks are tried, the user's own
+/// first and then the nearest, and a tie goes to the first tried, so two
+/// runs agree. A cell [`TacticCtx::lands`] says the resolver would refuse
+/// is never picked, even when the burst where the flight stopped would be
+/// worth something.
+fn best_aim<A: Copy>(targeting: Targeting, ctx: &TacticCtx<'_, A>) -> Option<(i32, Point)> {
+    let aim = targeting.aim;
     let worth_pointing_at = everyone(ctx.snapshot).filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), None));
     let mut best: Option<(i32, Point)> = None;
     for at in worth_pointing_at.map(|(actor, _, _)| actor.pos) {
-        let shape = footprint(mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
-        if aim.needs_cursor() && shape.reached.is_some_and(|got| got != at) {
-            continue;
-        }
-        let score = worth(&shape.cells);
+        let Some(shape) = ctx.lands(targeting, at) else { continue };
+        let score = footprint_worth(aim, &shape.cells, ctx.snapshot);
         if score > 0 && best.is_none_or(|(b, _)| score > b) {
             best = Some((score, at));
         }
@@ -1400,9 +1389,8 @@ struct Pointing {
 /// burst nobody foresees by its aim is pointed where it always was. At
 /// each, what it would do to its user by the aim, [`aimed_worth`], is
 /// added to what it does to whoever it lands on, so a blink at an empty
-/// cell is weighed by where it carries its user. A cell the use wants
-/// seen and the mind does not see is never picked, since the resolver
-/// refuses it. A tie goes to the first tried.
+/// cell is weighed by where it carries its user. A cell [`TacticCtx::lands`] says
+/// the resolver would refuse is never picked. A tie goes to the first tried.
 fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Pointing, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
     let Pointing { aim, mode, sight } = pointing;
     let snapshot = ctx.snapshot;
@@ -1431,13 +1419,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Pointing, ct
             continue;
         }
         tried.push(at);
-        if sight && !(ctx.sees)(at) {
-            continue;
-        }
-        let shape = footprint(mode, me, at, ctx.bounds, |p| p != me && (ctx.blocks_shot)(p), ctx.blocks_burst);
-        if shape.reached.is_some_and(|got| got != at) {
-            continue;
-        }
+        let Some(shape) = ctx.lands(Targeting { mode, aim, sight }, at) else { continue };
         let by_aim = ctx.predict_at.at(key, &shape);
         if tried_as == Tried::Ground && by_aim.iter().all(|e| e.outcome.on_user == Impact::Unknown) {
             continue;
@@ -1584,7 +1566,7 @@ impl<A: Copy> Tactic<A> for UseCarried {
         for thing in &s.carried {
             let pointable = |t: &crate::ability::Targeting| t.aim == Aim::Foe || (t.aim == Aim::Ally && thing.mends);
             let Some(targeting) = thing.targeting.filter(pointable) else { continue };
-            if let Some((score, at)) = best_aim(targeting.aim, targeting.mode, ctx)
+            if let Some((score, at)) = best_aim(targeting, ctx)
                 && best.is_none_or(|(b, _, _)| score > b)
             {
                 best = Some((score, thing.item, at));
@@ -4323,6 +4305,11 @@ mod tests {
     /// What `tactic` decides over `s` in an open arena, where nothing stops
     /// a flight but what `blocks_shot` says.
     fn use_carried(tactic: UseCarried, s: &Snapshot<u32>, blocks_shot: &dyn Fn(Point) -> bool) -> Option<Decision<u32>> {
+        use_carried_seeing(tactic, s, blocks_shot, &|_| true)
+    }
+
+    /// [`use_carried`], for a mind that sees only what `sees` says.
+    fn use_carried_seeing(tactic: UseCarried, s: &Snapshot<u32>, blocks_shot: &dyn Fn(Point) -> bool, sees: &dyn Fn(Point) -> bool) -> Option<Decision<u32>> {
         let can_step = |_: Point| true;
         let mut rng = StdRng::seed_from_u64(3);
         tactic.evaluate(&mut TacticCtx {
@@ -4333,9 +4320,29 @@ mod tests {
             blocks_burst: &|_| false,
             bounds: arena(),
             predict_at: &NoPredictAt,
-            sees: &|_| true,
+            sees,
             rng: &mut rng,
         })
+    }
+
+    /// A mind never points what it carries at a foe it does not see when
+    /// the use wants its cell seen, since the resolver refuses that aim;
+    /// one whose use needs no sight it still points there.
+    #[test]
+    fn a_mind_never_points_what_it_carries_at_a_cell_the_resolver_would_refuse_unseen() {
+        let tactic = UseCarried::default();
+        let mut s = Snapshot::alone(view(1, 0, 5, 10));
+        s.enemies = vec![view(2, 4, 5, 10)];
+        let bolt = atglyph_grid::TargetMode::Bolt { range: 6 };
+        s.carried = vec![carried(40, pointed(bolt, Aim::Foe), false)];
+        let blind = |p: Point| p != Point::new(4, 5);
+        assert_eq!(use_carried_seeing(tactic, &s, &nothing_blocks, &blind), None, "not at a foe out of sight");
+        s.carried = vec![carried(40, Some(crate::ability::Targeting { mode: bolt, aim: Aim::Foe, sight: false }), false)];
+        assert_eq!(
+            use_carried_seeing(tactic, &s, &nothing_blocks, &blind),
+            Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }),
+            "unless it needs no sight"
+        );
     }
 
     /// A mind hurt past its share uses what mends on itself, and not a
