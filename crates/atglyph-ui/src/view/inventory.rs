@@ -58,6 +58,9 @@ pub struct ItemRow {
     pub slot: Option<SlotId>,
     /// That slot's registered name, empty when not worn.
     pub slot_name: String,
+    /// The hotbar slot it is in, counting from nought, if it is slotted.
+    /// Not the slot it is worn in, which is `slot`.
+    pub hotbar_slot: Option<usize>,
     /// Where it would go if put on: the registered names of the slots it
     /// may take, empty for something that cannot be worn.
     pub goes_on: Vec<String>,
@@ -491,13 +494,19 @@ fn describe_uses(
     used
 }
 
+/// A holder, what it carries and wears, and the bar it slots things on.
+type Bagged = (Entity, &'static Inventory, Option<&'static Equipped>, Option<&'static Hotbar>);
+
 /// Fills [`InventoryView`] from the player's bag.
-pub(crate) fn collect_inventory(mut view: ResMut<InventoryView>, player: Query<(Entity, &Inventory, Option<&Equipped>), With<Player>>, items: ItemRows) {
+pub(crate) fn collect_inventory(mut view: ResMut<InventoryView>, player: Query<Bagged, With<Player>>, items: ItemRows) {
     view.rows.clear();
     view.entity = None;
-    let Ok((entity, bag, worn)) = player.single() else { return };
+    let Ok((entity, bag, worn, bar)) = player.single() else { return };
     view.entity = Some(entity);
-    view.rows.extend(bag.items.iter().filter_map(|item| items.row(entity, bag, worn, *item)));
+    view.rows.extend(bag.items.iter().filter_map(|item| items.row(entity, bag, worn, *item)).map(|row| {
+        let hotbar_slot = bar.and_then(|bar| bar.0.iter().position(|held| *held == Some(Slotted::Thing(row.entity))));
+        ItemRow { hotbar_slot, ..row }
+    }));
 }
 
 /// Describes a thing as a bag row reads it, for whoever would carry or
@@ -689,6 +698,7 @@ impl ItemRows<'_, '_> {
             count: stack.map_or(1, |s| s.count),
             slot,
             slot_name: slot.map(slot_name).unwrap_or_default(),
+            hotbar_slot: None,
             goes_on: wearable.map(|w| w.0.any_of.iter().map(|s| slot_name(*s)).collect()).unwrap_or_default(),
             also_takes: wearable.map(|w| w.0.also.iter().map(|s| slot_name(*s)).collect()).unwrap_or_default(),
             throw_range: thrown.map(|t| t.range),

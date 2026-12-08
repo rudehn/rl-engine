@@ -73,14 +73,14 @@
 
 use crate::app::UiApp;
 use atglyph_bevy::prelude::*;
-use atglyph_bevy::{EngineSet, PresentSet};
+use atglyph_bevy::{EngineSet, Hotbar, PresentSet, Slotted};
 use atglyph_core::{DiceRoll, Direction, GridRect};
 use atglyph_render::{Cell, Terminal};
 use bevy::prelude::*;
 
 use crate::controls::{Chord, ControlInput, EngineKey, is_letter, key_name, lettered_row, row_letter};
 use crate::modal::{ModalId, Modals};
-use crate::panel::ability::reach;
+use crate::panel::ability::{HotbarKeys, reach};
 use crate::panel::sheet::plain_op;
 use crate::panel::{clear, clip, frame, wrap};
 use crate::tone::{Palette, ToneId, Tones};
@@ -364,7 +364,7 @@ impl Plugin for InventoryPanel {
             .add_message::<AimUse>()
             .add_message::<AimThrow>()
             .add_message::<Intent<Interact>>();
-        app.insert_resource(self.0.clone()).init_resource::<InventoryMenu>().init_resource::<InventoryKeys>();
+        app.insert_resource(self.0.clone()).init_resource::<InventoryMenu>().init_resource::<InventoryKeys>().init_resource::<HotbarKeys>();
         // A game's own use key opens the bag choosing before the bag reads
         // its keys, so the press that asked is not read again inside it.
         crate::panel::ground::add_count_prompt(app);
@@ -393,7 +393,7 @@ pub fn inventory_modal(modals: &Modals) -> ModalId {
 
 /// What the bag can ask for.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct BagIntents<'w> {
+pub struct BagIntents<'w, 's> {
     equips: MessageWriter<'w, Intent<Equip>>,
     unequips: MessageWriter<'w, Intent<Unequip>>,
     drops: MessageWriter<'w, Intent<DropItem>>,
@@ -406,6 +406,9 @@ pub struct BagIntents<'w> {
     /// prompt to sit over it.
     counting: ResMut<'w, crate::panel::ground::Counting>,
     layout: Res<'w, InventoryLayout>,
+    /// The hotbar's keys and the bar a thing is slotted on.
+    hotbar: Res<'w, HotbarKeys>,
+    bars: Query<'w, 's, &'static mut Hotbar>,
 }
 
 /// Opens the bag choosing for a thing a game's own use key asked to use,
@@ -556,6 +559,18 @@ pub(crate) fn inventory_keys(
     };
     let Some(user) = view.entity.filter(|user| holding.contains(*user)) else { return };
     let item = row.entity;
+    // A hotbar key puts the thing picked out in its slot and spends nothing:
+    // only on an opened row, and never under the count prompt, which holds
+    // the digits and is the screen on top then. Only a thing with a use,
+    // which is what a slot's key would ask of it.
+    if let Some(slot) = intents.hotbar.pressed(input) {
+        if row.uses_something
+            && let Ok(mut bar) = intents.bars.get_mut(user)
+        {
+            bar.slot(Slotted::Thing(item), slot);
+        }
+        return;
+    }
     let confirmed = confirmed || binds.use_it.just_pressed(input);
     // A worn thing that will not come off is offered no key that would take
     // it off, and the keys the footer leaves out do nothing to it.
@@ -1170,6 +1185,8 @@ pub(crate) struct BagScreen<'w> {
     layout: Res<'w, InventoryLayout>,
     view: Res<'w, InventoryView>,
     binds: Res<'w, InventoryKeys>,
+    /// The keys of the hotbar, for the slot a thing sits in.
+    hotbar: Res<'w, HotbarKeys>,
     keys: ControlInput<'w>,
     modals: Res<'w, Modals>,
     palette: Res<'w, Palette>,
@@ -1188,7 +1205,7 @@ pub(crate) struct BagScreen<'w> {
 /// counted on its frame, above and below, since a bag cut short without a
 /// word reads as a short bag.
 pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<InventoryMenu>, screen: BagScreen, mut top: Local<usize>) {
-    let BagScreen { layout, view, binds, keys, modals, palette, words, map } = &screen;
+    let BagScreen { layout, view, binds, hotbar, keys, modals, palette, words, map } = &screen;
     let words = words.as_deref().copied().unwrap_or_default();
     if !modals.is_open(inventory_modal(modals)) {
         return;
@@ -1264,7 +1281,13 @@ pub(crate) fn draw_inventory(mut terminal: ResMut<Terminal>, mut menu: ResMut<In
             x += 2;
         }
         let label = atglyph_core::noun::listed(&row.label, row.count);
-        let tag = if row.worn() { row.slot_name.clone() } else { String::new() };
+        // Where it is worn, then the key of the hotbar slot it is in.
+        let worn_in = if row.worn() { row.slot_name.clone() } else { String::new() };
+        let tag = match row.hotbar_slot {
+            Some(slot) if worn_in.is_empty() => hotbar.glyph(slot).to_string(),
+            Some(slot) => format!("{worn_in} {}", hotbar.glyph(slot)),
+            None => worn_in,
+        };
         let room = (inner.right() - x).max(0) as usize;
         terminal.print_on(x, y, &clip(&label, room.saturating_sub(tag.chars().count() + 1)), fg, bg);
         if !tag.is_empty() {
@@ -3369,5 +3392,29 @@ mod tests {
         assert_eq!(buttons_row(&stage), "[e] unequip [d] drop", "the worn blade");
         stage.press(KeyCode::ArrowDown);
         assert_eq!(buttons_row(&stage), "[e] equip [d] drop", "the hat");
+    }
+
+    /// A hotbar key on an opened row slots the thing picked out, spends
+    /// nothing, and the row says which slot it is in.
+    #[test]
+    fn a_hotbar_key_in_the_pack_slots_the_picked_out_thing_and_its_row_says_so() {
+        let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "5"))])]"#);
+        let player = stage.player;
+        let tonic = stage.app.world_mut().spawn((Item, Name::new("tonic"), triggers, Consumable::new(1, WhenEmpty::Destroyed))).id();
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![tonic] });
+        stage.app.world_mut().entity_mut(player).insert(atglyph_bevy::Hotbar::default());
+        stage.tick();
+
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::Digit3);
+        assert_eq!(stage.app.world().get::<atglyph_bevy::Hotbar>(player).unwrap().at(2), None, "a row not picked out is not slotted");
+        stage.press(KeyCode::KeyA);
+        stage.press(KeyCode::Digit3);
+        assert_eq!(stage.app.world().get::<atglyph_bevy::Hotbar>(player).unwrap().at(2), Some(atglyph_bevy::Slotted::Thing(tonic)));
+        assert_eq!(stage.app.world().resource::<InventoryView>().rows[0].hotbar_slot, Some(2));
+        assert!(up(&stage), "the pack stays up");
+        assert_eq!(intents_written(&mut stage), 0, "and no turn is spent");
+        stage.press(KeyCode::Escape);
+        assert!(inside(&stage, 1).ends_with('3'), "the row says its slot: {:?}", inside(&stage, 1));
     }
 }

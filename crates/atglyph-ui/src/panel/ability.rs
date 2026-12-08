@@ -29,7 +29,7 @@ use crate::panel::{clear, clip, frame, wrap};
 use crate::tone::{Palette, Tones};
 use crate::view::HotbarViewPlugin;
 use crate::view::ability::{AbilityRow, AbilityView, AbilityViewPlugin, turns};
-use crate::view::target::AimAt;
+use crate::view::target::{AimAt, AimUse};
 
 /// The name the ability menu's modal is declared under.
 pub(crate) const ABILITY_MODAL: &str = "abilities";
@@ -50,8 +50,10 @@ impl Default for AbilityKeys {
 
 /// The keys that use what is on the hotbar, one to a slot.
 ///
-/// Each uses the ability in its slot while no screen is up, and in the
-/// ability menu slots the row picked out there instead. The digits, since
+/// Each uses what is in its slot while no screen is up: an ability through
+/// [`AimAt`], a carried thing through [`AimUse`], so a thing is used as the
+/// pack uses it. In the ability menu a key slots the row picked out there
+/// instead, and in the pack the thing picked out. The digits, since
 /// nothing else in play takes them.
 #[derive(Resource, Debug, Clone, PartialEq, Eq)]
 pub struct HotbarKeys(pub [Chord; 9]);
@@ -155,7 +157,7 @@ impl Plugin for AbilityPanel {
             app.add_plugins(HotbarViewPlugin);
         }
         app.add_modal(ABILITY_MODAL);
-        app.add_message::<AimAt>();
+        app.add_message::<AimAt>().add_message::<AimUse>();
         app.insert_resource(self.0.clone()).init_resource::<AbilityMenu>().init_resource::<AbilityKeys>().init_resource::<HotbarKeys>();
         app.add_systems(Update, (ability_keys, menu_slot_keys, hotbar_keys).chain().in_set(EngineSet::Input).in_set(crate::view::target::AimAsk))
             .add_systems(Update, draw_abilities.in_set(PresentSet::Overlay));
@@ -237,17 +239,21 @@ pub(crate) fn menu_slot_keys(
     }
 }
 
-/// Uses the ability in the slot whose key went down, while no screen is up.
+/// Uses what is in the slot whose key went down, while no screen is up.
 ///
-/// Aimed whether or not it can be used, like a confirmed menu row: the
-/// ability path refuses it in its own words. A slot with nothing in it says
-/// so and spends no turn.
+/// An ability is aimed whether or not it can be used, like a confirmed menu
+/// row: the ability path refuses it in its own words. A thing is asked of
+/// the cursor as the pack asks it, [`AimUse`]: one used on its user is used
+/// at once, one used at somewhere opens the cursor, and one that cannot be
+/// used now is refused. A slot with nothing in it says so and spends no
+/// turn.
 pub(crate) fn hotbar_keys(
     keys: ControlInput,
     binds: Res<HotbarKeys>,
     modals: Res<Modals>,
     player: Query<(Entity, &Hotbar), PlayerTurn>,
     mut aims: MessageWriter<AimAt>,
+    mut uses: MessageWriter<AimUse>,
     mut log: Log,
 ) {
     if modals.any_open() {
@@ -258,8 +264,9 @@ pub(crate) fn hotbar_keys(
         Some(Slotted::Ability(ability)) => {
             aims.write(AimAt { user, ability });
         }
-        // A slotted thing is used by its own `use` trigger, which the bar does not start yet.
-        Some(Slotted::Thing(_)) => {}
+        Some(Slotted::Thing(item)) => {
+            uses.write(AimUse { user, item });
+        }
         None => log.muted(format!("Nothing on {}.", binds.label(slot))),
     }
 }
@@ -562,5 +569,76 @@ mod tests {
         assert_eq!(reach(Aim::SelfOnly, TargetMode::Own), "on yourself");
         assert_eq!(reach(Aim::Ground, TargetMode::Bolt { range: 7 }), "at the ground, a bolt up to 7 away");
         assert_eq!(reach(Aim::Foe, TargetMode::Adjacent), "at a foe, beside you");
+    }
+
+    /// A thing in the player's bag with a kept use, built the way a game's
+    /// loader builds it; the bar fills a slot with it by itself.
+    fn wand(stage: &mut Stage, triggers: &str, left: u16) -> Entity {
+        let specs: Vec<atglyph_rules::TriggerSpec> = atglyph_rules::Names::new().load_list(triggers).expect("the triggers parse");
+        let built = {
+            let world = stage.app.world();
+            let names = world.resource::<atglyph_bevy::prelude::Registries>().names();
+            atglyph_bevy::Triggers::build(&specs, &[], world.resource::<atglyph_bevy::TriggerKinds>(), world.resource::<atglyph_bevy::EffectKinds>(), &names)
+                .expect("the triggers build")
+        };
+        let consumable = atglyph_bevy::Consumable { left, ..atglyph_bevy::Consumable::new(3, atglyph_bevy::WhenEmpty::Kept) };
+        let thing = stage.app.world_mut().spawn((atglyph_bevy::Item, Name::new("wand"), built, consumable)).id();
+        let player = stage.player;
+        stage.app.world_mut().get_mut::<atglyph_bevy::Inventory>(player).expect("a bag").items.push(thing);
+        stage.tick();
+        stage.tick();
+        assert_eq!(stage.app.world().get::<Hotbar>(player).unwrap().at(4), Some(Slotted::Thing(thing)), "the wand took the first empty slot");
+        thing
+    }
+
+    const AIMED: &str = r#"[(on: "use", targeting: (mode: Ball(range: 6, radius: 1), aim: Ground), effects: [(kind: "Mend", args: (roll: "1"))])]"#;
+    const SELF: &str = r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "1"))])]"#;
+
+    fn charges(stage: &Stage, thing: Entity) -> u16 {
+        stage.app.world().get::<atglyph_bevy::Consumable>(thing).unwrap().left
+    }
+
+    #[test]
+    fn a_slot_key_on_an_aimed_thing_opens_the_cursor() {
+        let mut stage = staged();
+        let rod = wand(&mut stage, AIMED, 3);
+        stage.actor("them", 't', 2, 0);
+        stage.tick();
+        stage.press(KeyCode::Digit5);
+        let modals = stage.app.world().resource::<Modals>();
+        assert!(modals.is_open(crate::target_modal(modals)), "the cursor opened");
+        assert_eq!(stage.app.world().resource::<crate::TargetView>().using, Some(rod), "on the wand's use");
+        assert_eq!(charges(&stage, rod), 3, "nothing spent until it is confirmed");
+    }
+
+    #[test]
+    fn a_slot_key_on_a_self_use_thing_uses_it_at_once() {
+        let mut stage = staged();
+        let rod = wand(&mut stage, SELF, 3);
+        stage.press(KeyCode::Digit5);
+        assert_eq!(charges(&stage, rod), 2, "a charge spent");
+        assert!(!stage.app.world().resource::<Modals>().any_open(), "and no screen opened");
+    }
+
+    #[test]
+    fn a_slot_key_on_a_spent_thing_is_refused_and_spends_no_turn() {
+        let mut stage = staged();
+        let rod = wand(&mut stage, SELF, 0);
+        let now = stage.app.world().resource::<atglyph_bevy::Turns>().now();
+        stage.press(KeyCode::Digit5);
+        assert_eq!(charges(&stage, rod), 0);
+        assert!(!stage.app.world().resource::<Modals>().any_open());
+        assert_eq!(stage.app.world().resource::<atglyph_bevy::Turns>().now(), now, "no time passed");
+        assert!(stage.app.world().get::<atglyph_bevy::MyTurn>(stage.player).is_some(), "and it is still the player's turn");
+    }
+
+    #[test]
+    fn the_abilities_screen_never_lists_a_slotted_thing() {
+        let mut stage = staged();
+        wand(&mut stage, SELF, 3);
+        stage.press(KeyCode::KeyA);
+        let rows = stage.app.world().resource::<AbilityView>().rows.iter().map(|r| r.label.clone()).collect::<Vec<_>>();
+        assert_eq!(rows, vec!["bolt", "burst", "steel", "dear"], "only abilities");
+        assert!(!(0..16).any(|y| stage.row(y).contains("wand")), "and nothing on screen");
     }
 }
