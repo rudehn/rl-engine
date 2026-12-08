@@ -3182,14 +3182,14 @@ mod tests {
 
     /// A tactic that only listens, keeping what its mind was told it
     /// carries.
-    struct Listens(Arc<std::sync::Mutex<Vec<atglyph_rules::Carried<Entity>>>>);
+    struct Listens(Arc<std::sync::Mutex<Vec<atglyph_rules::UseView<Entity>>>>);
 
     impl atglyph_rules::ai::Tactic<Entity> for Listens {
         fn name(&self) -> &'static str {
             "listens"
         }
         fn evaluate(&self, ctx: &mut atglyph_rules::ai::TacticCtx<'_, Entity>) -> Option<Decision<Entity>> {
-            *self.0.lock().expect("one listener") = ctx.snapshot.carried.clone();
+            *self.0.lock().expect("one listener") = ctx.snapshot.uses.clone();
             None
         }
     }
@@ -3218,10 +3218,7 @@ mod tests {
         };
         let (carried, draught, rod) = told(Wits::SAPIENT);
         let bolt = atglyph_rules::Targeting { mode: atglyph_grid::TargetMode::Bolt { range: 6 }, aim: atglyph_rules::Aim::Foe, sight: true };
-        let expected = vec![
-            atglyph_rules::Carried { item: draught, targeting: None, mends: true },
-            atglyph_rules::Carried { item: rod, targeting: Some(bolt), mends: false },
-        ];
+        let expected = vec![atglyph_rules::UseView::thing(draught, None, true), atglyph_rules::UseView::thing(rod, Some(bolt), false)];
         assert_eq!(carried, expected, "the draught and the rod, and nothing else");
         assert!(told(Wits::SAPIENT.without(Wits::USES)).0.is_empty(), "and nothing without the wits to use things");
     }

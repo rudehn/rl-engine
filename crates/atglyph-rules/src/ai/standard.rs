@@ -411,8 +411,11 @@ mod tests {
         let view = |id: u32, x: i32| ActorView::of(id, Point::new(x, 0), Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
         let mut s = Snapshot::alone(view(1, 0));
         s.enemies = vec![view(2, 4)];
-        s.usable =
-            vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true }];
+        s.uses = vec![crate::ai::UseView::ability(
+            Id::from_raw(0),
+            crate::ability::Targeting { aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true },
+            false,
+        )];
         let chain = Standard { ability_chance: None, uses_carried: true, ..Standard::NONE };
         let can = Repertoire { abilities: true, wits: Wits::SAPIENT, ..Repertoire::default() };
         let brain: Brain<u32> = chain.brain(can).build();
@@ -522,8 +525,11 @@ mod tests {
         let view = |id: u32, x: i32| ActorView::of(id, Point::new(x, 5), Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
         let mut s = Snapshot::alone(view(1, 0));
         s.enemies = vec![view(2, 4)];
-        s.usable =
-            vec![crate::ability::Usable { ability: Id::from_raw(0), aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true }];
+        s.uses = vec![crate::ai::UseView::ability(
+            Id::from_raw(0),
+            crate::ability::Targeting { aim: crate::Aim::Foe, mode: atglyph_grid::TargetMode::Bolt { range: 8 }, sight: true },
+            false,
+        )];
         let outcome = Prospect::on(Impact::Damage(500));
         s.predicted = vec![Prediction { key: crate::ai::UseKey::Ability(Id::from_raw(0)), on: 2, effects: vec![Expected { chance: 100, outcome }] }];
         let caster = Standard { ability_chance: Some(100), ..Standard::NONE };

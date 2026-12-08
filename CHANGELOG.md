@@ -125,6 +125,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - The look lists three or more things someone wields or wears as a sentence lists them, `wearing a cap, a jerkin and leggings`, where it joined every one with `and`.
 - `PlaceSeed`'s serialized shape is its own seed and the run's shared seed, where it was a single derived seed; nothing in the engine serializes one, and a game that stored one stores the new shape.
 - **Breaking:** `aim_blocked(targeting, aim, shape, sees_aim)` takes the aimed cell and the whole `Footprint` and answers out of reach too, first among the reasons, so the resolver, the cursor and a mind refuse an aim by one rule; `TacticCtx::lands(targeting, at)` is that rule as a tactic asks it, the footprint where the aim would land or `None` where it would be refused. A game that calls `aim_blocked` passes the aim and the footprint instead of its cells.
+- **Breaking:** A mind reads one list of uses, `Snapshot::uses: Vec<UseView>`, the abilities it may use first and then what it carries, in place of `Snapshot::usable: Vec<Usable>` and `Snapshot::carried: Vec<Carried>`: a `UseView { key: UseKey, targeting: Option<Targeting>, mends }`, made by `UseView::ability` or `UseView::thing`, whose `pointing()` and `decision(at)` answer how it is pointed and what making it is, so a tactic never asks which kind it holds. `Usable` and `Carried` are gone; a game whose tactic read `usable` or `carried` reads `uses`, filtering by `UseView::item()` where it wants one kind.
 
 ### Fixed
 

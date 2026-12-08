@@ -578,26 +578,6 @@ pub fn made_at(targeting: Targeting, origin: Point, aim: Point, sees: impl Fn(Po
     atglyph_core::geometry::line(origin, aim).skip(1).filter(|p| sees(*p)).last().unwrap_or(origin)
 }
 
-/// An ability an actor could use this turn, as a mind reads it.
-///
-/// Everything a tactic needs to pick a target and score it, and nothing
-/// about what the ability does. The layer that owns the world narrows the
-/// list to what is affordable, permitted and off cooldown before the brain
-/// runs, so a tactic never has to know how to pay for anything.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usable {
-    /// Which ability.
-    pub ability: AbilityId,
-    /// What it wants under it.
-    pub aim: Aim,
-    /// The shape it covers.
-    pub mode: TargetMode,
-    /// Whether the cell it is pointed at must be one the user sees, as
-    /// [`AbilityDef::sight`] says, so a tactic never points it where the
-    /// resolver would refuse it.
-    pub sight: bool,
-}
-
 /// Parses one effect's arguments, with the same RON extensions the rest of
 /// a content file is written with.
 ///

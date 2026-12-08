@@ -1403,7 +1403,7 @@ impl Belongings<'_, '_> {
     /// choose that thing for a mind, so neither is told of. A
     /// [`Trader`](crate::trade::Trader) is told only of what it wears,
     /// since the rest is its stock, for sale and not its own to use.
-    fn carried(&self, thinker: Entity) -> Vec<atglyph_rules::Carried<Entity>> {
+    fn carried(&self, thinker: Entity) -> Vec<atglyph_rules::UseView<Entity>> {
         let Ok((Some(bag), worn)) = self.bags.get(thinker) else { return Vec::new() };
         let trades = self.traders.contains(thinker);
         let own = |item: &&Entity| !trades || worn.is_some_and(|w| w.contains(**item));
@@ -1411,11 +1411,7 @@ impl Belongings<'_, '_> {
         let told = |item: Entity| {
             let does = self.uses.get(item).ok()?;
             let uses = || does.on(crate::effects::TriggerKinds::USE);
-            (Self::choosable(does) && usable(item)).then(|| atglyph_rules::Carried {
-                item,
-                targeting: does.targeting(),
-                mends: uses().any(|t| t.effects.mends()),
-            })
+            (Self::choosable(does) && usable(item)).then(|| atglyph_rules::UseView::thing(item, does.targeting(), uses().any(|t| t.effects.mends())))
         };
         bag.items.iter().filter(own).filter_map(|item| told(*item)).collect()
     }
@@ -1499,7 +1495,9 @@ pub(crate) fn perceive_belongings(mut thinking: ResMut<Thinking>, sight: Sight, 
     }
     if let Some(snapshot) = thinking.snapshot_mut() {
         snapshot.missiles = missiles;
-        snapshot.carried = carried;
+        // After any abilities, whichever annotator runs first.
+        snapshot.uses.retain(|u| u.item().is_none());
+        snapshot.uses.extend(carried);
         snapshot.items.extend(items);
     }
 }

@@ -14,7 +14,7 @@
 //! - [`recent`]: [`Recent`](recent::Recent), a bounded cache that forgets what was asked for longest ago.
 //! - [`roster`]: [`sort_roster`], who a mind sees by how it regards them, and the [`Trail`] it follows.
 //! - [`step`]: [`StepAs`] and [`step_as`], what a decision to step becomes.
-//! - [`snapshot`]: [`Snapshot`], [`ActorView`], what it carries and sees lying about, [`Missile`], [`Carried`], [`ItemView`] and [`PropView`], and a game's own [`Sense`].
+//! - [`snapshot`]: [`Snapshot`], [`ActorView`], what it carries and sees lying about, [`Missile`], [`UseView`], [`ItemView`] and [`PropView`], and a game's own [`Sense`].
 //! - [`tactics`]: the tactics every roguelike needs.
 //! - [`standard`]: [`Standard`], the chain every game with monsters wrote
 //!   by hand, as a game's choices of which steps it holds and every number
@@ -48,7 +48,7 @@ pub use brain::{Brain, Choice, Decision, Fields, NoFields, NoPredictAt, PredictA
 pub use hearing::{HearingStats, Muffle};
 pub use profile::MovementProfile;
 pub use roster::{Trail, sort_roster};
-pub use snapshot::{ActorView, Carried, ItemView, Missile, PropView, Sense, Snapshot, Vitals};
+pub use snapshot::{ActorView, ItemView, Missile, PropView, Sense, Snapshot, UseView, Vitals};
 pub use standard::{Repertoire, Standard, StandardBrain};
 pub use step::{StepAs, step_as};
 pub use valuation::{

@@ -3,12 +3,14 @@
 use std::any::Any;
 use std::fmt::Debug;
 
-use crate::ability::{Targeting, Usable};
-use crate::ai::valuation::{CastWeights, Prediction};
+use crate::ability::{AbilityId, Aim, Targeting};
+use crate::ai::brain::Decision;
+use crate::ai::valuation::{CastWeights, Prediction, UseKey};
 use crate::ai::{Wanted, Wits};
 use crate::damage::Resistances;
 use crate::{FactionId, StatusId};
 use atglyph_core::{Point, geometry};
+use atglyph_grid::TargetMode;
 
 /// Health as a mind reads it: what is left, and the most there can be.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,24 +109,68 @@ pub struct Missile<A: Copy> {
     pub launched: bool,
 }
 
-/// Something the actor carries that it could use this turn, as a mind
-/// reads it: how its use is pointed and whether it mends.
+/// A use the actor could make this turn, as a mind reads it: an ability it
+/// knows or a thing it carries, how it is pointed, and whether it mends.
 ///
-/// The sibling of [`Usable`] for a thing's own `use` trigger, and like it
-/// says nothing of what the use does beyond the one thing a mind must
-/// know to use it on itself: a use pointed somewhere is scored by who its
+/// One shape for both, so a tactic weighs a rod as it weighs an ability,
+/// by one rule, and only the [`Decision`] it ends in says which it was.
+/// Like the rest of the snapshot it says nothing of what the use does
+/// beyond the one thing a mind must know to use it on itself: a use
+/// pointed somewhere is scored by what it foresees, or else by who its
 /// footprint would land on, but one that lands on its user is worth making
 /// only when its user is hurt and it mends.
+///
+/// A thing's use stays the thing's: a `UseView` is how a mind sees a use,
+/// never a way for a thing to lend an ability, so the key says which it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Carried<A: Copy> {
-    /// The thing.
-    pub item: A,
-    /// How its use is pointed, read off its own `use` trigger: its shape,
-    /// its reach and what it wants under it. `None` for a use that lands
-    /// on its user where they stand.
+pub struct UseView<A: Copy> {
+    /// Which use: an ability, or a carried thing's.
+    pub key: UseKey<A>,
+    /// How it is pointed: its shape, its reach and what it wants under it.
+    /// `None` only for a carried thing's use with no targeting of its own,
+    /// which lands on its user where they stand.
     pub targeting: Option<Targeting>,
-    /// Whether its use mends whoever it lands on.
+    /// Whether it mends whoever it lands on.
     pub mends: bool,
+}
+
+impl<A: Copy> UseView<A> {
+    /// The ability `ability`, pointed as `targeting`, mending as `mends`.
+    pub fn ability(ability: AbilityId, targeting: Targeting, mends: bool) -> Self {
+        Self { key: UseKey::Ability(ability), targeting: Some(targeting), mends }
+    }
+
+    /// The use of `item`, pointed as `targeting`, or on its user where they
+    /// stand for `None`, mending as `mends`.
+    pub fn thing(item: A, targeting: Option<Targeting>, mends: bool) -> Self {
+        Self { key: UseKey::Item(item), targeting, mends }
+    }
+
+    /// The thing whose use this is, `None` for an ability.
+    pub fn item(&self) -> Option<A> {
+        match self.key {
+            UseKey::Item(item) => Some(item),
+            UseKey::Ability(_) => None,
+        }
+    }
+
+    /// How it is pointed, a use with no targeting of its own as one aimed
+    /// at its user alone where they stand, which is where it lands.
+    pub fn pointing(&self) -> Targeting {
+        self.targeting.unwrap_or(Targeting { mode: TargetMode::Own, aim: Aim::SelfOnly, sight: false })
+    }
+
+    /// What a mind decides in making it at `at`: an ability aimed there, a
+    /// thing used where its user stands when it has no targeting, and a
+    /// thing used at `at` when it has any, a self-aimed one included, which
+    /// the items resolver takes at its user's own cell.
+    pub fn decision(&self, at: Point) -> Decision<A> {
+        match (self.key, self.targeting) {
+            (UseKey::Ability(ability), _) => Decision::Ability { ability, aim: at },
+            (UseKey::Item(item), None) => Decision::UseItem(item),
+            (UseKey::Item(item), Some(_)) => Decision::UseItemAt { item, at },
+        }
+    }
 }
 
 /// Something lying where the actor can see it, as far as a mind can tell
@@ -206,11 +252,16 @@ pub struct Snapshot<A: Copy> {
     /// The cell it stepped from on its last turn, if it stepped, so a
     /// wanderer does not step straight back.
     pub came_from: Option<Point>,
-    /// The abilities it could use this turn, already narrowed to what it
-    /// can afford. Empty for an actor with none, which is most of them.
-    pub usable: Vec<Usable>,
-    /// What each usable ability would do to each actor in sight and to the
-    /// actor itself, as its effects foresee it: what
+    /// What it could use this turn: the abilities it knows, in the order it
+    /// learnt them, already narrowed to what it can afford, and then what it
+    /// carries, in the order it was picked up, already narrowed to what the
+    /// items resolver would let it use: carried, worn when it must be, and
+    /// with a charge to spend. Never a thing whose use is made on another
+    /// of its things, since nothing chooses which for a mind, and no thing
+    /// at all for a mind without [`Wits::USES`]. Empty for most actors.
+    pub uses: Vec<UseView<A>>,
+    /// What each use would do to each actor in sight and to the actor
+    /// itself, as its effects foresee it: what
     /// [`UseAbility`](crate::ai::tactics::UseAbility) weighs by a
     /// [`Valuation`](crate::ai::valuation::Valuation). An ability and an
     /// actor with none here is one whose effects say nothing of
@@ -233,13 +284,6 @@ pub struct Snapshot<A: Copy> {
     /// fights with rather than throws. Empty for an actor with no bag,
     /// which is most of them.
     pub missiles: Vec<Missile<A>>,
-    /// What it carries that it could use this turn, in the order it was
-    /// picked up, already narrowed to what the items resolver would let it
-    /// use: carried, worn when it must be, and with a charge to spend.
-    /// Never one whose use is made on another of its things, since nothing
-    /// chooses which for a mind. Empty for a mind without [`Wits::USES`]
-    /// and for one with no bag, which is most of them.
-    pub carried: Vec<Carried<A>>,
     /// How far the actor's own shot carries, if it has one. Read from
     /// whatever it wields, or failing that its own, so a mind that picks up
     /// a rifle can shoot without its brain changing.
@@ -279,13 +323,12 @@ impl<A: Copy> Snapshot<A> {
             allies: Vec::new(),
             others: Vec::new(),
             came_from: None,
-            usable: Vec::new(),
+            uses: Vec::new(),
             predicted: Vec::new(),
             last_known: None,
             wits: Wits::default(),
             wanted: Wanted::Anywhere,
             missiles: Vec::new(),
-            carried: Vec::new(),
             reach: None,
             items: Vec::new(),
             props: Vec::new(),

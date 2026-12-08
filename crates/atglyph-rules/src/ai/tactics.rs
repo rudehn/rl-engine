@@ -8,10 +8,10 @@ use atglyph_grid::{TargetMode, clear_shot};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::ability::{Aim, Targeting, Usable};
+use crate::ability::{Aim, Targeting};
 use crate::ai::band::{Band, Wants, band_gain, opens_way};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
-use crate::ai::snapshot::{ActorView, Carried, ItemView, Snapshot};
+use crate::ai::snapshot::{ActorView, ItemView, Snapshot, UseView};
 use crate::ai::valuation::{Expected, Impact, Party, Recipient, StandardValuation, UseKey, Valuation, Weighted, helps};
 use crate::ai::wits::Wits;
 use crate::faction::Relation;
@@ -1368,15 +1368,6 @@ fn aimed_worth<A: Copy + PartialEq>(expected: &[Expected], ctx: &mut TacticCtx<'
     total.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
 }
 
-/// How a use is pointed, as a tactic weighs it: what it wants under it,
-/// its shape, and whether the cell it is pointed at must be seen.
-#[derive(Debug, Clone, Copy)]
-struct Pointing {
-    aim: Aim,
-    mode: TargetMode,
-    sight: bool,
-}
-
 /// The best cell to point the use `key`, pointed as `pointing`, at and
 /// what it is worth there, scored by what it foresees wherever it can, and
 /// by its footprint wherever it cannot.
@@ -1391,8 +1382,8 @@ struct Pointing {
 /// added to what it does to whoever it lands on, so a blink at an empty
 /// cell is weighed by where it carries its user. A cell [`TacticCtx::lands`] says
 /// the resolver would refuse is never picked. A tie goes to the first tried.
-fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Pointing, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
-    let Pointing { aim, mode, sight } = pointing;
+fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Targeting, ctx: &mut TacticCtx<'_, A>, values: &dyn Valuation) -> Option<(i32, Point)> {
+    let Targeting { aim, mode, sight } = pointing;
     let snapshot = ctx.snapshot;
     let me = snapshot.me.pos;
     if aim == Aim::SelfOnly {
@@ -1419,7 +1410,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(key: UseKey<A>, pointing: Pointing, ct
             continue;
         }
         tried.push(at);
-        let Some(shape) = ctx.lands(Targeting { mode, aim, sight }, at) else { continue };
+        let Some(shape) = ctx.lands(pointing, at) else { continue };
         let by_aim = ctx.predict_at.at(key, &shape);
         if tried_as == Tried::Ground && by_aim.iter().all(|e| e.outcome.on_user == Impact::Unknown) {
             continue;
@@ -1460,42 +1451,30 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
     }
 
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
-        let carried: &[Carried<A>] = if self.carried && ctx.snapshot.wits.has(Wits::USES) { &ctx.snapshot.carried } else { &[] };
-        let usable: &[Usable] = if self.abilities { &ctx.snapshot.usable } else { &[] };
-        if usable.is_empty() && carried.is_empty() {
+        let things = self.carried && ctx.snapshot.wits.has(Wits::USES);
+        let weighed = |u: &&UseView<A>| if u.item().is_some() { things } else { self.abilities };
+        if !ctx.snapshot.uses.iter().any(|u| weighed(&u)) {
             return None;
         }
         if self.chance_pct < 100 && !ctx.rng.random_ratio(self.chance_pct.min(100), 100) {
             return None;
         }
         // Ties go to the ability declared first, then to the thing picked
-        // up first, and to the nearest aim, so two runs of one seed agree.
+        // up first, the order the snapshot holds them in, and to the
+        // nearest aim, so two runs of one seed agree.
         let snapshot = ctx.snapshot;
         let own: &dyn Valuation = self.values.as_deref().unwrap_or(&StandardValuation);
         let weighted = Weighted::new(own, snapshot.me.cast_weights);
         let values: &dyn Valuation = if snapshot.me.cast_weights.is_even() { own } else { &weighted };
-        let mut best: Option<(i32, UseKey<A>, Point)> = None;
-        let abilities = usable.iter().map(|u| (UseKey::Ability(u.ability), Pointing { aim: u.aim, mode: u.mode, sight: u.sight }));
-        let things = carried.iter().map(|c| {
-            let pointing = c.targeting.map_or(Pointing { aim: Aim::SelfOnly, mode: TargetMode::Own, sight: false }, |t| Pointing {
-                aim: t.aim,
-                mode: t.mode,
-                sight: t.sight,
-            });
-            (UseKey::Item(c.item), pointing)
-        });
-        for (key, pointing) in abilities.chain(things) {
-            if let Some((score, at)) = best_foreseen_aim(key, pointing, ctx, values)
+        let mut best: Option<(i32, &UseView<A>, Point)> = None;
+        for one in snapshot.uses.iter().filter(weighed) {
+            if let Some((score, at)) = best_foreseen_aim(one.key, one.pointing(), ctx, values)
                 && best.is_none_or(|(b, _, _)| score > b)
             {
-                best = Some((score, key, at));
+                best = Some((score, one, at));
             }
         }
-        best.map(|(_, key, at)| match key {
-            UseKey::Ability(ability) => Decision::Ability { ability, aim: at },
-            UseKey::Item(item) if at == snapshot.me.pos && carried.iter().any(|c| c.item == item && c.targeting.is_none()) => Decision::UseItem(item),
-            UseKey::Item(item) => Decision::UseItemAt { item, at },
-        })
+        best.map(|(_, one, at)| one.decision(at))
     }
 }
 
@@ -1553,23 +1532,24 @@ impl<A: Copy> Tactic<A> for UseCarried {
 
     fn evaluate(&self, ctx: &mut TacticCtx<'_, A>) -> Option<Decision<A>> {
         let s = ctx.snapshot;
-        if !s.wits.has(Wits::USES) || s.carried.is_empty() {
+        let carried = || s.uses.iter().filter_map(|u| u.item().map(|item| (item, u)));
+        if !s.wits.has(Wits::USES) || carried().next().is_none() {
             return None;
         }
         let hurt = s.me.is_hurt() && s.me.hp_pct().is_some_and(|p| p <= self.mend_at_pct);
-        if hurt && let Some(mending) = s.carried.iter().find(|c| c.mends && c.targeting.is_none()) {
-            return Some(Decision::UseItem(mending.item));
+        if hurt && let Some((item, _)) = carried().find(|(_, u)| u.mends && u.targeting.is_none()) {
+            return Some(Decision::UseItem(item));
         }
         // Ties go to the thing picked up first, and to the nearest aim, so
         // two runs of one seed agree.
         let mut best: Option<(i32, A, Point)> = None;
-        for thing in &s.carried {
-            let pointable = |t: &crate::ability::Targeting| t.aim == Aim::Foe || (t.aim == Aim::Ally && thing.mends);
+        for (item, thing) in carried() {
+            let pointable = |t: &Targeting| t.aim == Aim::Foe || (t.aim == Aim::Ally && thing.mends);
             let Some(targeting) = thing.targeting.filter(pointable) else { continue };
             if let Some((score, at)) = best_aim(targeting, ctx)
                 && best.is_none_or(|(b, _, _)| score > b)
             {
-                best = Some((score, thing.item, at));
+                best = Some((score, item, at));
             }
         }
         let (_, item, at) = best?;
@@ -1814,10 +1794,9 @@ fn first_step(from: Point, to: Point, limit: i32, can_step: &dyn Fn(Point) -> bo
 mod tests {
     use super::*;
     use crate::StatusId;
-    use crate::ability::Usable;
     use crate::ai::band::Wanted;
     use crate::ai::brain::{Brain, Fields, NoFields, NoPredictAt, PredictAt};
-    use crate::ai::snapshot::{ActorView, Carried, Missile, Snapshot, Vitals};
+    use crate::ai::snapshot::{ActorView, Missile, Snapshot, UseView, Vitals};
     use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, STATUS_WORTH, STEP_WORTH, Valuation};
     use atglyph_core::Id;
     use atglyph_grid::{DijkstraMap, PathRules, Terrain, TileRegistry};
@@ -2801,8 +2780,8 @@ mod tests {
         assert!(!ActorView::at(9u32, Point::ZERO).is_hurt(), "and never hurt, so nothing mends it");
     }
 
-    fn usable(raw: u32, aim: Aim, mode: atglyph_grid::TargetMode) -> Usable {
-        Usable { ability: Id::from_raw(raw), aim, mode, sight: true }
+    fn usable(raw: u32, aim: Aim, mode: atglyph_grid::TargetMode) -> UseView<u32> {
+        UseView::ability(Id::from_raw(raw), Targeting { mode, aim, sight: true }, false)
     }
 
     /// A mind picks the aim that covers the most of what the ability
@@ -2817,7 +2796,7 @@ mod tests {
         // huddle is worth more, and the tactic has no idea what a ball is.
         let mut many = Snapshot::alone(view(1, 0, 5, 10));
         many.enemies = vec![view(2, 3, 8, 10), view(3, 6, 5, 10), view(4, 6, 6, 10)];
-        many.usable = vec![burst];
+        many.uses = vec![burst];
         many.sort();
         let mut ctx = TacticCtx {
             snapshot: &many,
@@ -2839,7 +2818,7 @@ mod tests {
         // and the loner becomes the better shot. A foe-aimed burst passes
         // the ally by, which the next test pins.
         let mut mixed = Snapshot::alone(view(1, 0, 5, 10));
-        mixed.usable = vec![usable(0, Aim::Ground, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
+        mixed.uses = vec![usable(0, Aim::Ground, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
         mixed.allies = vec![view(9, 6, 6, 10)];
         mixed.enemies = vec![view(2, 3, 8, 10), view(3, 6, 5, 10)];
         let mut ctx = TacticCtx {
@@ -2871,7 +2850,7 @@ mod tests {
             if friend {
                 s.allies = vec![view(9, 2, 5, 10)];
             }
-            s.usable = vec![usable(0, Aim::Anyone, atglyph_grid::TargetMode::Ray { range: 8 })];
+            s.uses = vec![usable(0, Aim::Anyone, atglyph_grid::TargetMode::Ray { range: 8 })];
             s.sort();
             let mut ctx = TacticCtx {
                 snapshot: &s,
@@ -2906,7 +2885,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 3, 8, 10), view(3, 6, 5, 10), view(4, 7, 5, 10)];
         s.allies = vec![view(8, 6, 6, 10), view(9, 7, 6, 10)];
-        s.usable = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
+        s.uses = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
         s.sort();
         let mut ctx = TacticCtx {
             snapshot: &s,
@@ -2924,7 +2903,7 @@ mod tests {
 
         // The same room with the burst on the ground: now the ally burns,
         // and the loner is the better shot.
-        s.usable = vec![usable(0, Aim::Ground, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
+        s.uses = vec![usable(0, Aim::Ground, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 })];
         let mut ctx = TacticCtx {
             snapshot: &s,
             fields: &mut NoFields,
@@ -2942,7 +2921,7 @@ mod tests {
         // Hurt and alone, with a spray aimed at allies: the one ally in
         // reach is itself.
         let mut hurt = Snapshot::alone(view(1, 0, 5, 4));
-        hurt.usable = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
+        hurt.uses = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
         let mut ctx = TacticCtx {
             snapshot: &hurt,
             fields: &mut NoFields,
@@ -2958,7 +2937,7 @@ mod tests {
 
         // Whole again, there is nothing to mend.
         let mut whole = Snapshot::alone(view(1, 0, 5, 10));
-        whole.usable = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
+        whole.uses = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
         let mut ctx = TacticCtx {
             snapshot: &whole,
             fields: &mut NoFields,
@@ -2980,7 +2959,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(4);
         let can_step = |_: Point| true;
         let mut alone = Snapshot::alone(view(1, 0, 5, 10));
-        alone.usable = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Bolt { range: 6 })];
+        alone.uses = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Bolt { range: 6 })];
         let mut ctx = TacticCtx {
             snapshot: &alone,
             fields: &mut NoFields,
@@ -2997,7 +2976,7 @@ mod tests {
         // A wall between: the bolt stops short, so it covers nothing.
         let mut walled = Snapshot::alone(view(1, 0, 5, 10));
         walled.enemies = vec![view(2, 5, 5, 10)];
-        walled.usable = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Bolt { range: 6 })];
+        walled.uses = vec![usable(0, Aim::Foe, atglyph_grid::TargetMode::Bolt { range: 6 })];
         let wall = |p: Point| p == Point::new(2, 5);
         let mut ctx = TacticCtx {
             snapshot: &walled,
@@ -3039,7 +3018,7 @@ mod tests {
         })
     }
 
-    fn bolt(raw: u32, aim: Aim) -> Usable {
+    fn bolt(raw: u32, aim: Aim) -> UseView<u32> {
         usable(raw, aim, atglyph_grid::TargetMode::Bolt { range: 8 })
     }
 
@@ -3050,7 +3029,7 @@ mod tests {
     fn a_use_that_would_heal_a_foe_is_never_made_at_it() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 6)];
-        s.usable = vec![bolt(0, Aim::Foe)];
+        s.uses = vec![bolt(0, Aim::Foe)];
         s.predicted = vec![foresee(0, 2, Impact::Heal(500), Impact::Nothing)];
         assert_eq!(choose(&UseAbility::default(), &s), None, "it would mend the foe");
         s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing)];
@@ -3065,7 +3044,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
         s.allies = vec![view(3, 0, 8, 3)];
-        s.usable = vec![bolt(0, Aim::Anyone)];
+        s.uses = vec![bolt(0, Aim::Anyone)];
         // A drain: what it takes from a target that is hurt by it the user
         // gains, and what it gives a target that absorbs it the user pays.
         let (hurt, absorbing) = ((Impact::Damage(700), Impact::Heal(700)), (Impact::Heal(700), Impact::Damage(700)));
@@ -3087,7 +3066,7 @@ mod tests {
     fn a_hurt_caster_values_healing_itself_more() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.usable = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
+        s.uses = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
         s.predicted = vec![foresee(0, 2, Impact::Damage(500), Impact::Nothing), foresee(1, 2, Impact::Damage(400), Impact::Heal(400))];
         let which = |s: &Snapshot<u32>| match choose(&UseAbility::default(), s) {
             Some(Decision::Ability { ability, .. }) => Some(ability.index()),
@@ -3105,7 +3084,7 @@ mod tests {
         let burst = usable(0, Aim::Foe, atglyph_grid::TargetMode::Ball { range: 8, radius: 1 });
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 3, 8, 10), view(3, 6, 5, 10), view(4, 6, 6, 10)];
-        s.usable = vec![burst];
+        s.uses = vec![burst];
         s.sort();
         let before = choose(&UseAbility::default(), &s);
         assert!(matches!(before, Some(Decision::Ability { aim, .. }) if aim == Point::new(6, 5) || aim == Point::new(6, 6)), "{before:?}");
@@ -3119,7 +3098,7 @@ mod tests {
     fn equal_scores_break_by_ability_then_aim() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(3, 0, 9, 10), view(2, 3, 5, 10)];
-        s.usable = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
+        s.uses = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
         s.predicted = [(0, 2), (0, 3), (1, 2), (1, 3)].map(|(a, on)| foresee(a, on, Impact::Damage(500), Impact::Nothing)).to_vec();
         s.sort();
         let first = choose(&UseAbility::default(), &s);
@@ -3137,7 +3116,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 9, 5, 10)];
         s.allies = vec![view(3, 4, 5, 10)];
-        s.usable = vec![bolt(0, Aim::Ally)];
+        s.uses = vec![bolt(0, Aim::Ally)];
         s.predicted = vec![foresee(0, 3, Impact::Status { id: StatusId::from_raw(0), boon: true }, Impact::Nothing)];
         assert_eq!(choose(&UseAbility::default(), &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(4, 5) }));
     }
@@ -3149,7 +3128,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 9, 5, 10)];
         s.allies = vec![view(3, 4, 5, 10)];
-        s.usable = vec![bolt(0, Aim::Ally)];
+        s.uses = vec![bolt(0, Aim::Ally)];
         s.predicted = vec![foresee(0, 3, Impact::Nothing, Impact::Nothing)];
         assert_eq!(choose(&UseAbility::default(), &s), None, "holds it, or is immune");
     }
@@ -3160,7 +3139,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 9, 5, 10)];
         s.allies = vec![view(3, 4, 5, 10), view(4, 0, 8, 3)];
-        s.usable = vec![bolt(0, Aim::Ally)];
+        s.uses = vec![bolt(0, Aim::Ally)];
         s.predicted = vec![foresee(0, 3, Impact::Nothing, Impact::Nothing), foresee(0, 4, Impact::Heal(500), Impact::Nothing)];
         assert_eq!(choose(&UseAbility::default(), &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(0, 8) }));
         s.allies.pop();
@@ -3174,7 +3153,7 @@ mod tests {
     #[test]
     fn a_self_aimed_ability_waits_for_a_foe_in_sight_even_when_foreseen() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
-        s.usable = vec![usable(0, Aim::SelfOnly, atglyph_grid::TargetMode::Own)];
+        s.uses = vec![usable(0, Aim::SelfOnly, atglyph_grid::TargetMode::Own)];
         s.predicted = vec![foresee(0, 1, Impact::Status { id: StatusId::from_raw(0), boon: true }, Impact::Nothing)];
         assert_eq!(choose(&UseAbility::default(), &s), None, "nobody about");
         s.enemies = vec![view(2, 4, 5, 10)];
@@ -3203,7 +3182,7 @@ mod tests {
         }
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.usable = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
+        s.uses = vec![bolt(0, Aim::Foe), bolt(1, Aim::Foe)];
         let bane = Impact::Status { id: StatusId::from_raw(0), boon: false };
         s.predicted = vec![foresee(0, 2, Impact::Damage(900), Impact::Nothing), foresee(1, 2, bane, Impact::Nothing)];
         let which = |t: &UseAbility| match choose(t, &s) {
@@ -3231,7 +3210,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
         s.allies = vec![view(3, 0, 8, 10)];
-        s.usable = vec![bolt(0, Aim::Ally), bolt(1, Aim::Foe)];
+        s.uses = vec![bolt(0, Aim::Ally), bolt(1, Aim::Foe)];
         let boon = Impact::Status { id: StatusId::from_raw(0), boon: true };
         s.predicted = vec![foresee(0, 3, boon, Impact::Nothing), foresee(1, 2, Impact::Damage(400), Impact::Nothing)];
         s
@@ -4293,8 +4272,8 @@ mod tests {
         assert_eq!(decide(&Snapshot::alone(view(1, 5, 5, 10))), None, "nothing to watch");
     }
 
-    fn carried(item: u32, targeting: Option<crate::ability::Targeting>, mends: bool) -> Carried<u32> {
-        Carried { item, targeting, mends }
+    fn carried(item: u32, targeting: Option<Targeting>, mends: bool) -> UseView<u32> {
+        UseView::thing(item, targeting, mends)
     }
 
     /// A use pointed as `mode` at what `aim` wants, at a cell in sight.
@@ -4334,10 +4313,10 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
         let bolt = atglyph_grid::TargetMode::Bolt { range: 6 };
-        s.carried = vec![carried(40, pointed(bolt, Aim::Foe), false)];
+        s.uses = vec![carried(40, pointed(bolt, Aim::Foe), false)];
         let blind = |p: Point| p != Point::new(4, 5);
         assert_eq!(use_carried_seeing(tactic, &s, &nothing_blocks, &blind), None, "not at a foe out of sight");
-        s.carried = vec![carried(40, Some(crate::ability::Targeting { mode: bolt, aim: Aim::Foe, sight: false }), false)];
+        s.uses = vec![carried(40, Some(crate::ability::Targeting { mode: bolt, aim: Aim::Foe, sight: false }), false)];
         assert_eq!(
             use_carried_seeing(tactic, &s, &nothing_blocks, &blind),
             Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }),
@@ -4351,15 +4330,15 @@ mod tests {
     fn a_hurt_mind_uses_what_mends_once_hurt_past_its_share_and_not_before() {
         let tactic = UseCarried { mend_at_pct: 50, chance_pct: 100 };
         let mut s = Snapshot::alone(view(1, 0, 5, 6));
-        s.carried = vec![carried(30, None, false), carried(31, None, true)];
+        s.uses = vec![carried(30, None, false), carried(31, None, true)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "at six in ten it is not hurt enough");
         s.me = view(1, 0, 5, 5);
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), Some(Decision::UseItem(31)), "at half it mends, with what mends");
         assert_eq!(use_carried(UseCarried { chance_pct: 0, ..tactic }, &s, &nothing_blocks), Some(Decision::UseItem(31)), "whatever its chance of pointing");
-        s.carried = vec![carried(30, None, false)];
+        s.uses = vec![carried(30, None, false)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "and nothing else will do");
         s.me = ActorView::at(1, Point::new(0, 5));
-        s.carried = vec![carried(31, None, true)];
+        s.uses = vec![carried(31, None, true)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "nor is anything mended that has no health to see the wounds of");
     }
 
@@ -4371,7 +4350,7 @@ mod tests {
     fn a_mind_points_what_it_carries_where_an_ability_of_the_same_aim_would_be_pointed() {
         let tactic = UseCarried::default();
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "nobody to point it at");
         s.enemies = vec![view(2, 4, 5, 10)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }));
@@ -4383,7 +4362,7 @@ mod tests {
         s.enemies.clear();
         s.allies = vec![view(3, 4, 5, 4)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "never at its own side");
-        s.carried = vec![carried(41, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ally), true)];
+        s.uses = vec![carried(41, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ally), true)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), Some(Decision::UseItemAt { item: 41, at: Point::new(4, 5) }), "but at a hurt ally");
         s.allies = vec![view(3, 4, 5, 10)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "and not at a whole one");
@@ -4402,10 +4381,10 @@ mod tests {
         s.enemies = vec![view(2, 4, 5, 10)];
         s.allies = vec![view(3, 0, 7, 4)];
         for (aim, mends) in [(Aim::Anyone, false), (Aim::Anyone, true), (Aim::Ground, false), (Aim::Ground, true), (Aim::Ally, false)] {
-            s.carried = vec![carried(42, pointed(bolt, aim), mends)];
+            s.uses = vec![carried(42, pointed(bolt, aim), mends)];
             assert_eq!(use_carried(UseCarried::default(), &s, &nothing_blocks), None, "{aim:?}, mends {mends}");
         }
-        s.carried.push(carried(40, pointed(bolt, Aim::Foe), false));
+        s.uses.push(carried(40, pointed(bolt, Aim::Foe), false));
         assert_eq!(
             use_carried(UseCarried::default(), &s, &nothing_blocks),
             Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }),
@@ -4421,8 +4400,7 @@ mod tests {
     fn neither_an_ability_nor_a_carried_thing_is_pointed_where_its_flight_would_stop_short() {
         let ball = atglyph_grid::TargetMode::Ball { range: 3, radius: 2 };
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
-        s.usable = vec![usable(0, Aim::Foe, ball)];
-        s.carried = vec![carried(40, pointed(ball, Aim::Foe), false)];
+        s.uses = vec![usable(0, Aim::Foe, ball), carried(40, pointed(ball, Aim::Foe), false)];
         let ability = |s: &Snapshot<u32>| {
             let can_step = |_: Point| true;
             let mut rng = StdRng::seed_from_u64(4);
@@ -4457,7 +4435,7 @@ mod tests {
     fn a_mind_using_what_it_carries_points_its_rod_at_a_foe() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
         s.predicted = vec![foresee_item(40, 2, Impact::Damage(500))];
         assert_eq!(choose(&UseAbility::default().with_carried(), &s), Some(Decision::UseItemAt { item: 40, at: Point::new(4, 5) }));
     }
@@ -4468,7 +4446,7 @@ mod tests {
     fn a_mind_using_what_it_carries_mends_itself_with_a_self_use() {
         let mut s = Snapshot::alone(view(1, 0, 5, 4));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.carried = vec![carried(31, None, true)];
+        s.uses = vec![carried(31, None, true)];
         s.predicted = vec![foresee_item(31, 1, Impact::Heal(500))];
         assert_eq!(choose(&UseAbility::default().with_carried(), &s), Some(Decision::UseItem(31)));
     }
@@ -4480,8 +4458,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
         let bolt_mode = atglyph_grid::TargetMode::Bolt { range: 6 };
-        s.usable = vec![usable(0, Aim::Foe, bolt_mode)];
-        s.carried = vec![carried(40, pointed(bolt_mode, Aim::Foe), false)];
+        s.uses = vec![usable(0, Aim::Foe, bolt_mode), carried(40, pointed(bolt_mode, Aim::Foe), false)];
         let tactic = UseAbility::default().with_carried();
         s.predicted = vec![foresee(0, 2, Impact::Damage(800), Impact::Nothing), foresee_item(40, 2, Impact::Damage(300))];
         assert_eq!(choose(&tactic, &s), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(4, 5) }), "the spell is worth more");
@@ -4582,10 +4559,10 @@ mod tests {
     fn a_self_aimed_carried_use_with_a_targeting_is_used_at_its_own_cell() {
         let mut s = Snapshot::alone(view(1, 10, 10, 10));
         s.enemies = vec![view(2, 14, 10, 10)];
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Own, Aim::SelfOnly), false)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Own, Aim::SelfOnly), false)];
         let tactic = UseAbility::default().with_carried();
         assert_eq!(choose(&tactic, &s), Some(Decision::UseItemAt { item: 40, at: Point::new(10, 10) }));
-        s.carried = vec![carried(40, None, false)];
+        s.uses = vec![carried(40, None, false)];
         assert_eq!(choose(&tactic, &s), Some(Decision::UseItem(40)));
     }
 
@@ -4611,7 +4588,7 @@ mod tests {
         s.enemies = vec![view(2, 14, 10, 10)];
         s.allies = vec![view(3, 15, 10, 10)];
         let ball = atglyph_grid::TargetMode::Ball { range: 6, radius: 1 };
-        s.usable = vec![usable(0, Aim::Ground, ball)];
+        s.uses = vec![usable(0, Aim::Ground, ball)];
         s.predicted = vec![foresee(0, 2, Impact::Damage(900), Impact::Nothing), foresee(0, 3, Impact::Damage(100), Impact::Nothing)];
         let decide = |predict_at: &dyn PredictAt<u32>| {
             let mut rng = StdRng::seed_from_u64(7);
@@ -4649,7 +4626,7 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 10, 10, 10));
         s.enemies = vec![view(2, 18, 10, 10)];
         s.wanted = Wanted::Within(Band { near: 1, far: 1 });
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ground), false)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ground), false)];
         let decide = |predict_at: &dyn PredictAt<u32>, can_step: &dyn Fn(Point) -> bool| {
             let mut rng = StdRng::seed_from_u64(7);
             UseAbility::default().with_carried().evaluate(&mut TacticCtx {
@@ -4675,7 +4652,7 @@ mod tests {
     fn without_with_carried_a_mind_ignores_what_it_carries() {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false)];
         s.predicted = vec![foresee_item(40, 2, Impact::Damage(500))];
         assert_eq!(choose(&UseAbility::default(), &s), None, "as it always played");
         assert!(choose(&UseAbility::default().with_carried(), &s).is_some());
@@ -4691,7 +4668,7 @@ mod tests {
         let tactic = UseCarried { mend_at_pct: 50, chance_pct: 100 };
         let mut s = Snapshot::alone(view(1, 0, 5, 2));
         s.enemies = vec![view(2, 4, 5, 10)];
-        s.carried = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false), carried(31, None, true)];
+        s.uses = vec![carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Foe), false), carried(31, None, true)];
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), Some(Decision::UseItem(31)), "with them it mends first");
         s.wits = Wits::SAPIENT.without(Wits::USES);
         assert_eq!(use_carried(tactic, &s, &nothing_blocks), None, "without them, nothing");
