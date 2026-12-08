@@ -59,6 +59,11 @@ pub enum Slotted {
 /// A resource a game sets; on, which is the default, a carried thing with a
 /// `use` trigger and a [`Consumable`] that is [`WhenEmpty::Kept`] takes the
 /// first empty slot when it comes into the bag.
+///
+/// A thing not yet known ([`Unknown`](crate::items::Unknown)) with a kept use
+/// fills the bar like any other, so a game whose reusable things and
+/// single-use things share one look leaks the difference through which of
+/// them took a slot.
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HotbarRules {
     /// Whether a carried thing whose use keeps it takes the first empty slot.
@@ -149,6 +154,25 @@ impl Hotbar {
     }
 }
 
+/// Marks that the bar-keeping system is already registered.
+#[derive(Resource)]
+struct HotbarKept;
+
+/// Registers [`HotbarRules`] and the system that keeps every [`Hotbar`] to
+/// what its actor knows and carries, once however many plugins ask.
+///
+/// [`AbilitiesPlugin`](crate::ability::AbilitiesPlugin) calls it, and so does
+/// anything else that draws or reads a bar, so a game with things on a bar
+/// and no abilities still has a dropped thing leave its slot.
+pub fn keep_hotbars(app: &mut App) {
+    app.init_resource::<HotbarRules>();
+    if app.world().contains_resource::<HotbarKept>() {
+        return;
+    }
+    app.insert_resource(HotbarKept);
+    app.add_systems(Update, keep_hotbars_filled.before(crate::plugin::EngineSet::Input).after(crate::props::PropSet::Fill));
+}
+
 /// A bar whose abilities, whose bag or whose slots changed, and which a load
 /// is not still waiting to have `Known` rebuilt under.
 type Stale = (Or<(Changed<Known>, Changed<Hotbar>, Changed<Inventory>)>, Without<HotbarLoaded>);
@@ -157,18 +181,20 @@ type Stale = (Or<(Changed<Known>, Changed<Hotbar>, Changed<Inventory>)>, Without
 ///
 /// Only when one of the three changed, and only writing when the bar would
 /// differ, so it does not wake itself, and not for a bar marked
-/// [`HotbarLoaded`].
+/// [`HotbarLoaded`]. An actor with no [`Known`] knows no ability, so its
+/// ability slots are emptied, and one with no [`Inventory`] carries nothing,
+/// so its thing slots are emptied.
 pub(crate) fn keep_hotbars_filled(
     rules: Res<HotbarRules>,
     things: Query<(Option<&Triggers>, Option<&Consumable>)>,
-    mut actors: Query<(&Known, Option<&Inventory>, &mut Hotbar), Stale>,
+    mut actors: Query<(Option<&Known>, Option<&Inventory>, &mut Hotbar), Stale>,
 ) {
     let keeps_use = |thing: Entity| {
         let Ok((triggers, consumable)) = things.get(thing) else { return false };
         triggers.is_some_and(|t| t.on(TriggerKinds::USE).next().is_some()) && consumable.is_some_and(|c| c.when_empty == WhenEmpty::Kept)
     };
     for (known, bag, mut hotbar) in &mut actors {
-        let known: Vec<AbilityId> = known.iter().collect();
+        let known: Vec<AbilityId> = known.map_or_else(Vec::new, |known| known.iter().collect());
         let carried: &[Entity] = bag.map_or(&[], |bag| &bag.items);
         let mut kept = *hotbar;
         kept.fill(&known);

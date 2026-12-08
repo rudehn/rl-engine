@@ -23,8 +23,9 @@ pub struct HotbarRow {
     /// for a thing, which has charges instead.
     pub cooling: u32,
     /// Charges left and the most it holds, for a slotted thing with a
-    /// [`Consumable`]. `None` for an ability, and for a thing not yet
-    /// known, whose charges are as hidden as what it does.
+    /// [`Consumable`] that holds more than one, as the pack counts them.
+    /// `None` for an ability, for a thing of a single charge, and for a thing
+    /// not yet known, whose charges are as hidden as what it does.
     pub charges: Option<(u16, u16)>,
 }
 
@@ -44,6 +45,7 @@ pub struct HotbarViewPlugin;
 
 impl Plugin for HotbarViewPlugin {
     fn build(&self, app: &mut App) {
+        atglyph_bevy::hotbar::keep_hotbars(app);
         app.init_resource::<HotbarView>().init_resource::<HotbarKeys>().add_systems(Update, collect_hotbar.in_set(crate::ViewSet::Collect));
     }
 
@@ -79,7 +81,7 @@ pub(crate) fn collect_hotbar(
                 // A thing gone from the world has no row; the bar drops it
                 // on its own pass.
                 let Ok((name, consumable, unknown)) = things.get(thing) else { continue };
-                let charges = consumable.filter(|_| !unknown).map(|c| (c.left, c.max));
+                let charges = consumable.filter(|c| !unknown && c.max > 1).map(|c| (c.left, c.max));
                 view.rows.push(HotbarRow { key, name: name.map(|n| n.as_str().to_string()).unwrap_or_default(), cooling: 0, charges });
             }
             None => {}
@@ -209,5 +211,60 @@ mod tests {
         stage.app.world_mut().entity_mut(player).insert(Hotbar::default());
         slotted_thing(&mut stage, (Name::new("wand"), Consumable::new(3, WhenEmpty::Kept)), 0);
         assert_eq!(row_named(&stage, "wand").map(|r| r.charges), Some(Some((3, 3))));
+    }
+
+    #[test]
+    fn a_single_charge_thing_on_the_bar_shows_no_charges_as_in_the_pack() {
+        let mut stage = thing_stage();
+        slotted_thing(&mut stage, (Name::new("potion"), Consumable::new(1, WhenEmpty::Destroyed)), 5);
+        assert_eq!(row_named(&stage, "potion").map(|r| r.charges), Some(None), "one charge is the thing itself, and is not counted");
+    }
+
+    #[test]
+    fn a_dropped_staff_leaves_the_bar_in_a_game_with_no_abilities() {
+        let mut stage = Stage::new(HotbarViewPlugin);
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(Hotbar::default());
+        let wand = slotted_thing(&mut stage, (Name::new("wand"), keeps_a_use(), Consumable::new(3, WhenEmpty::Kept)), 3);
+        stage.tick();
+        assert_eq!(row_named(&stage, "wand").map(|r| r.key), Some('4'), "slotted where it was put");
+        stage.app.world_mut().get_mut::<Inventory>(player).unwrap().remove(wand);
+        stage.tick();
+        assert_eq!(row_named(&stage, "wand"), None, "dropped, it leaves its slot with no abilities plugin");
+        assert_eq!(*stage.app.world().get::<Hotbar>(player).unwrap(), Hotbar::default());
+    }
+
+    /// A `use` trigger doing nothing, for a thing the bar may keep.
+    fn keeps_a_use() -> atglyph_bevy::Triggers {
+        atglyph_bevy::Triggers(vec![atglyph_bevy::Trigger {
+            on: atglyph_bevy::TriggerKinds::USE,
+            area: atglyph_rules::EffectArea::Here,
+            fires: None,
+            effects: std::sync::Arc::new(Default::default()),
+            look: None,
+            every: None,
+            targeting: None,
+            asks: None,
+            struck: false,
+        }])
+    }
+
+    #[test]
+    fn a_staff_dropped_through_the_real_intent_leaves_its_slot() {
+        let mut stage = Stage::new_with((AbilitiesPlugin, HotbarViewPlugin), |app| {
+            app.add_engine_effects();
+            abilities(app);
+        });
+        arm(&mut stage);
+        let (player, staff) = (stage.player, stage.app.world_mut().spawn((Item, Name::new("staff"), keeps_a_use(), Consumable::new(3, WhenEmpty::Kept))).id());
+        stage.app.world_mut().get_mut::<Inventory>(player).expect("a bag").items.push(staff);
+        stage.tick();
+        stage.tick();
+        assert!(stage.app.world().get::<Hotbar>(player).unwrap().0.contains(&Some(Slotted::Thing(staff))), "the staff took a slot by itself");
+        stage.app.world_mut().write_message(atglyph_bevy::Intent::new(player, atglyph_bevy::DropItem::all(staff)));
+        stage.tick();
+        stage.tick();
+        assert!(!stage.app.world().get::<Inventory>(player).unwrap().contains(staff), "the staff was dropped");
+        assert!(!stage.app.world().get::<Hotbar>(player).unwrap().0.contains(&Some(Slotted::Thing(staff))), "and its slot is empty");
     }
 }
