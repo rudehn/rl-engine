@@ -160,7 +160,7 @@ fn foresee_aims(world: &mut World, mut seen: Local<bevy::ecs::message::MessageCu
 /// game has the bag, so a game binds every use the same way and never asks
 /// which kind it is; one that cannot be used now, by
 /// [`may_use`](atglyph_bevy::may_use), an empty one its user knows or one worn to
-/// be used and not worn, opens nothing. Put away, it spends nothing and
+/// be used and not worn, opens nothing and says why in the log. Put away, it spends nothing and
 /// passes no turn.
 #[derive(Message, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AimUse {
@@ -447,6 +447,8 @@ pub struct Aiming<'w, 's> {
     /// spends and is worn in, for whether it may be used at all.
     bags: Query<'w, 's, (&'static Inventory, Option<&'static Equipped>)>,
     things: Query<'w, 's, (Option<&'static Consumable>, Has<Wearable>, Has<Unknown>)>,
+    /// What a thing is called, for saying why it cannot be used.
+    names: Query<'w, 's, &'static Name>,
     /// Whom the player sees, the only ones a shot is confirmed at.
     shown: AimSight<'w, 's>,
 }
@@ -462,6 +464,14 @@ impl Aiming<'_, '_> {
     fn may_use(&self, user: Entity, item: Entity) -> bool {
         let (Ok((bag, worn)), Ok((consumable, wearable, unknown))) = (self.bags.get(user), self.things.get(item)) else { return false };
         atglyph_bevy::may_use(item, bag, worn, consumable, wearable, unknown)
+    }
+
+    /// Why `item` cannot be used now, in a line for the log: it is empty, or
+    /// it is not something its user may use from where it is.
+    fn refusal(&self, item: Entity) -> String {
+        let name = self.names.get(item).map_or("thing", |n| n.as_str());
+        let empty = self.things.get(item).is_ok_and(|(consumable, _, unknown)| !unknown && consumable.is_some_and(|c| c.is_empty()));
+        if empty { format!("The {name} is empty.") } else { format!("You cannot use the {name} now.") }
     }
 
     /// The aim a pointing is judged by. A throw and a shot are for foes,
@@ -558,7 +568,14 @@ pub struct AimIntents<'w> {
 }
 
 /// Opens, steps, cycles, confirms and cancels the cursor.
-pub(crate) fn aim_cursor(mut view: ResMut<TargetView>, mut modals: ResMut<Modals>, mut requests: AimRequests, mut intents: AimIntents, mut aiming: Aiming) {
+pub(crate) fn aim_cursor(
+    mut view: ResMut<TargetView>,
+    mut modals: ResMut<Modals>,
+    mut requests: AimRequests,
+    mut intents: AimIntents,
+    mut aiming: Aiming,
+    mut log: crate::log::Log,
+) {
     let modal = target_modal(&modals);
 
     // The last request of a frame is the one aimed, and the cursor opens
@@ -580,19 +597,22 @@ pub(crate) fn aim_cursor(mut view: ResMut<TargetView>, mut modals: ResMut<Modals
         if aiming.triggers.get(request.item).is_ok_and(|t| t.asks().is_some()) {
             continue;
         }
+        // One that cannot be used now, wherever it is pointed, opens no aim
+        // and spends no turn, as a thing that cannot be thrown opens none
+        // for a throw: a cursor that showed it as legal would be refused on
+        // confirm. The log says why, so a key that did nothing is not
+        // mistaken for one that did not register.
+        if !aiming.may_use(request.user, request.item) {
+            log.muted(aiming.refusal(request.item));
+            continue;
+        }
         // A thing whose use lands on its user is used where it stands, as
-        // an ability that wants no cursor is, and refused there when it
-        // cannot be.
+        // an ability that wants no cursor is.
         if aiming.use_targeting(request.item).is_none() {
             intents.item_uses.write(Intent::new(request.user, UseItem(request.item)));
             continue;
         }
-        // One that cannot be used now, wherever it is pointed, opens no
-        // aim, as a thing that cannot be thrown opens none for a throw: a
-        // cursor that showed it as legal would be refused on confirm.
-        if aiming.may_use(request.user, request.item) {
-            asked = Some((request.user, Pointing::Use(request.item)));
-        }
+        asked = Some((request.user, Pointing::Use(request.item)));
     }
     for request in requests.throws.read() {
         if aiming.throws.of(request.user, request.item).is_some() {

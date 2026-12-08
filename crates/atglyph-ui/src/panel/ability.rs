@@ -622,14 +622,17 @@ mod tests {
 
     #[test]
     fn a_slot_key_on_a_spent_thing_is_refused_and_spends_no_turn() {
-        let mut stage = staged();
-        let rod = wand(&mut stage, SELF, 0);
-        let now = stage.app.world().resource::<atglyph_bevy::Turns>().now();
-        stage.press(KeyCode::Digit5);
-        assert_eq!(charges(&stage, rod), 0);
-        assert!(!stage.app.world().resource::<Modals>().any_open());
-        assert_eq!(stage.app.world().resource::<atglyph_bevy::Turns>().now(), now, "no time passed");
-        assert!(stage.app.world().get::<atglyph_bevy::MyTurn>(stage.player).is_some(), "and it is still the player's turn");
+        for triggers in [SELF, AIMED] {
+            let mut stage = staged();
+            let rod = wand(&mut stage, triggers, 0);
+            let now = stage.app.world().resource::<atglyph_bevy::Turns>().now();
+            stage.press(KeyCode::Digit5);
+            assert_eq!(charges(&stage, rod), 0);
+            assert!(!stage.app.world().resource::<Modals>().any_open(), "no screen for {triggers}");
+            assert_eq!(stage.app.world().resource::<atglyph_bevy::Turns>().now(), now, "no time passed");
+            assert!(stage.app.world().get::<atglyph_bevy::MyTurn>(stage.player).is_some(), "and it is still the player's turn");
+            assert_eq!(said(&stage), vec!["The wand is empty."], "and the log says why, for {triggers}");
+        }
     }
 
     #[test]
