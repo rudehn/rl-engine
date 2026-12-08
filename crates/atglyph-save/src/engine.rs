@@ -6,8 +6,8 @@
 //! only keep entries whose ids were bound.
 
 use atglyph_bevy::{
-    Consumable, Cooldowns, Fire, Gases, Hotbar, HotbarLoaded, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, PulseTimer, SavedField, Seed, Triggers,
-    Turns, WorldMap, WorldMapSave, WornTimer,
+    Consumable, Cooldowns, Fire, Gases, Hotbar, HotbarLoaded, Knowledge, KnowledgeSave, Occupancy, Pools, PropKind, PulseTimer, SavedField, Seed, Slotted,
+    Triggers, Turns, WorldMap, WorldMapSave, WornTimer,
 };
 use atglyph_core::RunSeed;
 use atglyph_rules::ability::AbilityId;
@@ -81,8 +81,12 @@ impl AbilityState {
     fn of(world: &World, entity: Entity) -> Option<Self> {
         let pools: Vec<(StatId, i32)> = world.get::<Pools>(entity).map(|p| p.iter().collect()).unwrap_or_default();
         let cooldowns: Vec<(AbilityId, u32)> = world.get::<Cooldowns>(entity).map(|c| c.iter().collect()).unwrap_or_default();
-        let hotbar: Vec<Option<AbilityId>> =
-            world.get::<Hotbar>(entity).filter(|bar| bar.0.iter().any(Option::is_some)).map(|bar| bar.0.to_vec()).unwrap_or_default();
+        // Interim: a slotted thing is not saved yet, so its slot is saved empty.
+        let hotbar: Vec<Option<AbilityId>> = world
+            .get::<Hotbar>(entity)
+            .map(|bar| bar.0.iter().map(|slot| if let Some(Slotted::Ability(ability)) = slot { Some(*ability) } else { None }).collect::<Vec<_>>())
+            .filter(|slots| slots.iter().any(Option::is_some))
+            .unwrap_or_default();
         (!pools.is_empty() || !cooldowns.is_empty() || !hotbar.is_empty()).then_some(Self { pools, cooldowns, hotbar })
     }
 
@@ -106,7 +110,7 @@ impl AbilityState {
         if !self.hotbar.is_empty() {
             let mut bar = Hotbar::default();
             for (slot, ability) in bar.0.iter_mut().zip(&self.hotbar) {
-                *slot = *ability;
+                *slot = ability.map(Slotted::Ability);
             }
             target.insert((bar, HotbarLoaded));
         }
@@ -556,9 +560,9 @@ mod tests {
         let (mut app, start) = fresh();
         let id = |n| atglyph_core::Id::from_raw(n);
         let mut bar = Hotbar::default();
-        bar.0[0] = Some(id(7));
-        bar.0[3] = Some(id(2));
-        bar.0[8] = Some(id(5));
+        bar.0[0] = Some(Slotted::Ability(id(7)));
+        bar.0[3] = Some(Slotted::Ability(id(2)));
+        bar.0[8] = Some(Slotted::Ability(id(5)));
         let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(6), RevealsMap, bar)).id();
         let mut remap = EntityRemap::new();
         let p_id = remap.save_id(player);

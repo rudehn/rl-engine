@@ -15,7 +15,7 @@
 
 use crate::app::UiApp;
 use atglyph_bevy::EngineApp;
-use atglyph_bevy::{EngineSet, Hotbar, MyTurn, Player, PresentSet};
+use atglyph_bevy::{EngineSet, Hotbar, MyTurn, Player, PresentSet, Slotted};
 use atglyph_core::{Direction, GridRect};
 use atglyph_grid::TargetMode;
 use atglyph_render::{Cell, Terminal};
@@ -233,7 +233,7 @@ pub(crate) fn menu_slot_keys(
     }
     let (Some(slot), Some(user), Some(row)) = (binds.pressed(keys.input()), view.entity, view.row(menu.selected)) else { return };
     if let Ok(mut bar) = bars.get_mut(user) {
-        bar.slot(row.ability, slot);
+        bar.slot(Slotted::Ability(row.ability), slot);
     }
 }
 
@@ -255,9 +255,11 @@ pub(crate) fn hotbar_keys(
     }
     let (Some(slot), Ok((user, bar))) = (binds.pressed(keys.input()), player.single()) else { return };
     match bar.at(slot) {
-        Some(ability) => {
+        Some(Slotted::Ability(ability)) => {
             aims.write(AimAt { user, ability });
         }
+        // A slotted thing is used by its own `use` trigger, which the bar does not start yet.
+        Some(Slotted::Thing(_)) => {}
         None => log.muted(format!("Nothing on {}.", binds.label(slot))),
     }
 }
@@ -511,7 +513,7 @@ mod tests {
         stage.app.world_mut().get_mut::<atglyph_bevy::Grants>(player).unwrap().0.push(bless);
         stage.tick();
         stage.tick();
-        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(bless, 2);
+        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(Slotted::Ability(bless), 2);
         let ours = stage.app.world().get::<atglyph_bevy::Faction>(player).unwrap().0;
         let friend = stage.actor("friend", 'a', 3, 0);
         stage.app.world_mut().entity_mut(friend).insert(atglyph_bevy::Faction(ours));

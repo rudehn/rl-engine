@@ -57,7 +57,8 @@ pub(crate) fn collect_hotbar(
     let (Some(abilities), Ok((bar, cooldowns))) = (abilities.as_deref(), player.single()) else { return };
     let now = turns.now();
     for (slot, ability) in bar.0.iter().enumerate() {
-        let Some(ability) = *ability else { continue };
+        // A slotted thing is not drawn yet.
+        let Some(Slotted::Ability(ability)) = *ability else { continue };
         let ready_at = cooldowns.map(|c| c.ready_at(ability)).unwrap_or(0);
         view.rows.push(HotbarRow { key: keys.glyph(slot), name: abilities.get(ability).name.clone(), cooling: ready_at.saturating_sub(now) });
     }
@@ -89,8 +90,8 @@ mod tests {
             "each filled slot, its key, and what is left to wait"
         );
 
-        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(steel, 0);
-        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(bolt, 8);
+        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(Slotted::Ability(steel), 0);
+        stage.app.world_mut().get_mut::<Hotbar>(player).unwrap().slot(Slotted::Ability(bolt), 8);
         stage.tick();
         let rows = &stage.app.world().resource::<HotbarView>().rows;
         let keys: Vec<(char, &str)> = rows.iter().map(|r| (r.key, r.name.as_str())).collect();
@@ -110,17 +111,21 @@ mod tests {
         let player = stage.player;
         let dear = stage.app.world().resource::<Abilities>().expect("dear");
         let mut saved = Hotbar::default();
-        saved.0[8] = Some(steel);
-        saved.0[4] = Some(bolt);
-        saved.0[1] = Some(dear);
+        saved.0[8] = Some(Slotted::Ability(steel));
+        saved.0[4] = Some(Slotted::Ability(bolt));
+        saved.0[1] = Some(Slotted::Ability(dear));
         // What a load leaves: the arrangement, marked, over a fresh `Known`,
         // and content that no longer grants `dear`.
         stage.app.world_mut().entity_mut(player).insert((saved, HotbarLoaded, Known::new(), Grants(vec![bolt, burst, steel])));
         stage.tick();
         stage.tick();
         let bar = *stage.app.world().get::<Hotbar>(player).unwrap();
-        assert_eq!((bar.at(8), bar.at(4), bar.at(1)), (Some(steel), Some(bolt), None), "the arrangement, less what is no longer known");
-        assert_eq!(bar.at(0), Some(burst), "and what it never had takes the first empty slot");
+        assert_eq!(
+            (bar.at(8), bar.at(4), bar.at(1)),
+            (Some(Slotted::Ability(steel)), Some(Slotted::Ability(bolt)), None),
+            "the arrangement, less what is no longer known"
+        );
+        assert_eq!(bar.at(0), Some(Slotted::Ability(burst)), "and what it never had takes the first empty slot");
         assert!(stage.app.world().get::<HotbarLoaded>(player).is_none(), "and the mark is spent");
     }
 }

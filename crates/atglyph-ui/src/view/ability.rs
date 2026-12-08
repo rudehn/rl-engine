@@ -155,7 +155,7 @@ pub(crate) fn collect_abilities(
             why,
             cooling,
             facets: Vec::new(),
-            slot: bar.and_then(|bar| bar.0.iter().position(|slot| *slot == Some(id))).map(|slot| keys.glyph(slot)),
+            slot: bar.and_then(|bar| bar.0.iter().position(|slot| *slot == Some(Slotted::Ability(id)))).map(|slot| keys.glyph(slot)),
         });
     }
 }

@@ -137,7 +137,7 @@ pub use fields::SavedField;
 pub use fire::{Burning, Fire, FireEvent, FirePlugin, FireRules, Flammable, Kindle};
 pub use fov::FovPlugin;
 pub use gas::{Breathed, GasPlugin, Gases, Release, Vents};
-pub use hotbar::{Hotbar, HotbarLoaded};
+pub use hotbar::{Hotbar, HotbarLoaded, HotbarRules, Slotted};
 pub use items::{
     BesideScore, Bestows, DropItem, Equip, EquipFromGround, Equipped, GearScore, Inventory, Item, ItemEvent, ItemRules, ItemsPlugin, LeftAlone, LitWhenWorn,
     OwnBlowScore, PackWords, PickUp, PickUpItem, Stack, StackLimit, Stuck, Tagged, Unequip, Unknown, UseItem, UseItemAt, UseOn, UseWord, WearBan, WearBans,
@@ -204,7 +204,7 @@ pub mod prelude {
     pub use crate::ammo::{Ammo, AmmoChanged, AmmoPlugin, AmmoSet, Dry};
     pub use crate::app::EngineApp;
     pub use crate::bump::{Bump, BumpRules, Bumped, OnAlly, Swapped};
-    pub use crate::hotbar::{Hotbar, HotbarLoaded};
+    pub use crate::hotbar::{Hotbar, HotbarLoaded, HotbarRules, Slotted};
 
     pub use crate::combat::{
         AddsOwnBlow, Armor, Attack, AttackShape, AttackSpeed, BenchedAttack, BestOfRolls, BonusDamage, CombatPlugin, CombatRules, Compounds, DamageDealt,
