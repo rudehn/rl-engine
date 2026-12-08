@@ -337,9 +337,11 @@ dependencies = [
  "atglyph-rules",
  "bevy",
  "criterion",
+ "js-sys",
  "rand 0.9.5",
  "ron 0.10.1",
  "serde",
+ "web-sys",
 ]
 
 [[package]]

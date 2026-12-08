@@ -6,6 +6,10 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
+### Added
+
+- `Seed::from_args` and `LaunchArgs` work in a browser, reading `?seed=N` from the page's address, and a page with none starts a fresh run.
+
 ## [0.6.0] - 2026-11-15
 
 ### Added

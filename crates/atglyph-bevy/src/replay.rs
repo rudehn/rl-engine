@@ -127,15 +127,90 @@ pub(crate) fn own_args() -> Vec<String> {
     std::env::args().skip(1).collect()
 }
 
-/// A browser has no command line.
+/// What the page's address asks for, read as the command line it stands for.
+///
+/// A browser's only "command line" is its address, so `?seed=7&tty` is
+/// `--seed 7 --tty`: `key=value` becomes `--key value` and a bare `key`
+/// becomes `--key`, which keeps one parser, [`LaunchArgs::parse`](crate::seed::LaunchArgs::parse),
+/// for both. An empty pair is skipped, a repeated key is repeated, and
+/// `?seed=` is `--seed` with an empty value, so `parse` refuses it as it
+/// would a command line's. Keys and values are percent-decoded. Not
+/// gated on the target, so it is tested natively.
+pub fn query_args(search: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    for pair in search.strip_prefix('?').unwrap_or(search).split('&').filter(|pair| !pair.is_empty()) {
+        match pair.split_once('=') {
+            Some((key, value)) => {
+                args.push(format!("--{}", percent_decode(key)));
+                args.push(percent_decode(value));
+            }
+            None => args.push(format!("--{}", percent_decode(pair))),
+        }
+    }
+    args
+}
+
+/// `%XX` escapes turned back into their bytes, read as UTF-8. An escape
+/// that is not two hex digits is left as written, and bytes that are not
+/// UTF-8 become the replacement character, since an address is typed by
+/// anyone.
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = match bytes[at..] {
+            [b'%', hi, lo, ..] => (hi as char).to_digit(16).zip((lo as char).to_digit(16)).map(|(hi, lo)| (hi * 16 + lo) as u8),
+            _ => None,
+        };
+        match escaped {
+            Some(byte) => {
+                out.push(byte);
+                at += 3;
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The page's address, read as a command line by [`query_args`]. An
+/// address the browser will not give is read as an empty one, which is a
+/// fresh run.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn own_args() -> Vec<String> {
-    Vec::new()
+    let search = web_sys::window().and_then(|window| window.location().search().ok()).unwrap_or_default();
+    query_args(&search)
 }
 
 #[cfg(test)]
 mod tests {
+    use atglyph_core::RunSeed;
+
     use super::*;
+    use crate::seed::LaunchArgs;
+
+    #[test]
+    fn a_query_string_reads_as_the_command_line_it_stands_for() {
+        assert_eq!(query_args("?seed=7"), ["--seed", "7"]);
+        assert_eq!(query_args("?seed=7&tty"), ["--seed", "7", "--tty"]);
+        assert_eq!(query_args("?seed=%37"), ["--seed", "7"]);
+        assert_eq!(query_args("?seed=7&seed=8"), ["--seed", "7", "--seed", "8"]);
+        assert!(query_args("").is_empty());
+        assert!(query_args("?").is_empty());
+        assert_eq!(query_args("?seed=7&"), ["--seed", "7"]);
+    }
+
+    #[test]
+    fn a_bad_seed_in_a_query_string_is_refused_as_on_a_command_line() {
+        let err = LaunchArgs::parse(query_args("?seed=abc"), None).unwrap_err();
+        assert!(err.contains("\"abc\""), "{err}");
+        assert!(LaunchArgs::parse(query_args("?seed="), None).is_err());
+        assert_eq!(LaunchArgs::parse(query_args("?seed=7&seed=8"), None).unwrap().seed, Some(RunSeed(8)));
+    }
 
     #[test]
     fn a_recording_round_trips_through_its_file() {
