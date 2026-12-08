@@ -3,7 +3,7 @@
      files: crates/atglyph-bevy/src/seed.rs
             crates/atglyph-bevy/src/replay.rs
             crates/atglyph-core/src/seed.rs
-     fingerprint: d3716d0f -->
+     fingerprint: d1597d48 -->
 
 # Seeds and determinism
 
@@ -15,8 +15,8 @@ Determinism is promised within one build of a game, not across engine versions.
 ## Turning it on
 
 There is no plugin here either.
-`Seed(RunSeed(n))` is a resource the game inserts before play begins, and `LaunchArgs::from_env()` is the reading of it off wasm, in three steps.
-The seed of the recording `ATGLYPH_REPLAY` names comes first, whatever the command line says, because a replay is the run it was recorded from and a replay on a fresh seed drifts on its first key; then `--seed N` from the command line, refusing a value that is not a whole number by name; then none, which `seed_or_fresh` turns into a fresh seed.
+`Seed(RunSeed(n))` is a resource the game inserts before play begins, and `LaunchArgs::from_env()` is the reading of it, in three steps.
+The seed of the recording `ATGLYPH_REPLAY` names comes first, whatever the command line says, because a replay is the run it was recorded from and a replay on a fresh seed drifts on its first key; then `--seed N` from the command line, or `?seed=N` from the page's address in a browser, where `?seed=7&tty` reads as `--seed 7 --tty`, refusing a value that is not a whole number by name; then none, which `seed_or_fresh` turns into a fresh seed.
 `LaunchArgs::rest` is every other argument, the recording's when replaying, so a game's own flags replay with it; `LaunchArgs::parse` is the same reading without a process, and `Seed::from_args()` is the seed alone, for a game with no flags of its own.
 A plugin that rolls calls `app.add_stream::<S>("MyPlugin")` in its own `build`, which declares `needs::<Seed>` with that plugin named, so a game that forgot the seed is told which subsystem wanted it.
 `CombatPlugin`, `AbilitiesPlugin`, `MindsPlugin`, `PropsPlugin`, `LootPlugin`, `EffectsPlugin` and `StealthPlugin` each do this, and two plugins asking for the same stream get one deriving system between them.
@@ -34,7 +34,7 @@ A name starting `atglyph.` is the engine's, made with `SeedDomain::engine`, and 
 `Stream` is the trait a subsystem's generator implements, with one method, `for_run(seed) -> Self`; `RunRng<D>` implements it for any `StreamDomain` marker `D`, which is where the domain is written down, so a subsystem's stream is an alias such as `CombatRng`.
 `add_stream::<S>` inserts a marker so a second registration adds nothing, and adds `derive_stream::<S>`, which runs on `resource_exists_and_changed::<Seed>` before `EngineSet::Stream`, not gated on play.
 So a stream is derived before the first frame that needs it, and derived again the moment the seed changes, which is how a game that learns its seed late, from a save it is continuing, gets streams that match the run it is resuming.
-`RunSeed::fresh` mixes the wall clock with a per-process counter, and is not compiled on wasm, which has no `SystemTime`; `from_entropy` takes a reading the host supplies instead.
+`RunSeed::fresh` mixes the wall clock with a per-process counter, and is not compiled on wasm, which has no `SystemTime`; `from_entropy` takes a reading the host supplies instead, and a browser launch with no seed hands it the page's clock and a random number.
 For a draw that must not depend on visiting order inside a place there are `position_hash` and `pair_hash`, which depend only on their inputs, so iterating cells in a different order cannot reroll them.
 The engine rolls its dice for whoever stands somewhere this way rather than from a stream: a status's tick or mend under `atglyph.status.tick`, the turns fire inflicts under `atglyph.fire.inflict` and the turns a gas's breath lasts under `atglyph.gas.breath`.
 Each is the run's seed derived under its domain by the turn, then a `position_hash` of the cell salted by which of the rolls made there that turn it is, so every holder is dealt the same whatever order a system visits them in, and a save keeps no generator for them.

@@ -6,11 +6,15 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-07
+
 ### Added
 
 - `Seed::from_args` and `LaunchArgs` work in a browser, reading `?seed=N` from the page's address, and a page with none starts a fresh run.
-- The starter template builds for the browser: `cargo build --target wasm32-unknown-unknown` passes in a game generated from it, and `--tty` is left to the desktop.
 
+### Changed
+
+- The starter template builds for the browser: `cargo build --target wasm32-unknown-unknown` passes in a game generated from it, and `--tty` is left to the desktop.
 
 ## [0.6.0] - 2026-11-15
 
@@ -360,7 +364,8 @@ Full detail: [CHANGELOG.md at v0.2.0](https://github.com/rudehn/rl-engine/blob/v
 - `templates/starter`, a game to generate with `cargo generate`.
 - The guide, and three examples: the tutorial, the delve and Corsair.
 
-[Unreleased]: https://github.com/rudehn/rl-engine/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/rudehn/rl-engine/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/rudehn/rl-engine/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rudehn/rl-engine/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rudehn/rl-engine/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rudehn/rl-engine/compare/v0.3.0...v0.4.0

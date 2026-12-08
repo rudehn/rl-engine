@@ -13,7 +13,7 @@
             crates/atglyph-bevy/src/replay.rs
             crates/atglyph-bevy/src/seed.rs
             crates/atglyph-bevy/src/testing.rs
-     fingerprint: 778c810c -->
+     fingerprint: 0e7f1cf8 -->
 
 # Controls, modals and cursors
 
