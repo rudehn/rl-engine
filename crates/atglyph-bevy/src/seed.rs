@@ -38,7 +38,8 @@ use crate::plugin::EngineSet;
 pub struct Seed(pub RunSeed);
 
 impl Seed {
-    /// `--seed N` from the command line, or a fresh seed when there is none:
+    /// `--seed N` from the command line, `?seed=N` from a browser's address,
+    /// or a fresh seed when there is none:
     /// [`LaunchArgs::from_env`]'s seed, for a game with no flags of its own.
     ///
     /// # Panics
@@ -49,7 +50,6 @@ impl Seed {
     /// When [`REPLAY_VAR`](crate::replay::REPLAY_VAR) names a recording,
     /// the recording's seed, whatever the command line says: a replay is
     /// the run it was recorded from.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_args() -> Self {
         LaunchArgs::from_env().seed_or_fresh()
     }
@@ -90,7 +90,6 @@ impl LaunchArgs {
     /// number, as [`Seed::from_args`] does; and when the recording
     /// [`REPLAY_VAR`](crate::replay::REPLAY_VAR) names cannot be read,
     /// since a replay that quietly started a fresh run never happened.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn from_env() -> Self {
         let (args, recorded) = match crate::replay::replaying() {
             Some(recording) => (recording.args, Some(RunSeed(recording.seed))),
@@ -119,10 +118,22 @@ impl LaunchArgs {
 
     /// The seed to insert: the one launched on, or a fresh one when none
     /// was named.
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn seed_or_fresh(&self) -> Seed {
-        Seed(self.seed.unwrap_or_else(RunSeed::fresh))
+        Seed(self.seed.unwrap_or_else(fresh))
     }
+}
+
+/// A fresh seed from the process's clock and counter.
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh() -> RunSeed {
+    RunSeed::fresh()
+}
+
+/// A fresh seed from the browser's clock and its random number, since the
+/// wasm build has no `SystemTime` and `atglyph-core` stays free of JS.
+#[cfg(target_arch = "wasm32")]
+fn fresh() -> RunSeed {
+    RunSeed::from_entropy(js_sys::Date::now().to_bits() ^ js_sys::Math::random().to_bits())
 }
 
 // The engine's domains, every one under `atglyph.`, which a game's

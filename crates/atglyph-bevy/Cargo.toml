@@ -42,3 +42,10 @@ harness = false
 # shared libraries.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 bevy = { workspace = true, features = ["dynamic_linking"] }
+
+# A browser has no command line and no clock `std` can read, so the launch
+# arguments come from the page's address and a fresh seed from `Date` and
+# `Math`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Location"] }
