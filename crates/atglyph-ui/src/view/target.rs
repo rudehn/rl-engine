@@ -471,7 +471,7 @@ impl Aiming<'_, '_> {
     fn refusal(&self, item: Entity) -> String {
         let name = self.names.get(item).map_or("thing", |n| n.as_str());
         let empty = self.things.get(item).is_ok_and(|(consumable, _, unknown)| !unknown && consumable.is_some_and(|c| c.is_empty()));
-        if empty { format!("The {name} is empty.") } else { format!("You cannot use the {name} now.") }
+        cannot_use(name, empty)
     }
 
     /// The aim a pointing is judged by. A throw and a shot are for foes,
@@ -547,6 +547,26 @@ impl Aiming<'_, '_> {
     }
 }
 
+/// Why a thing cannot be used now, as a line for the log: the one every key
+/// that uses a thing says it in, the bar's, the pack's and a game's alike.
+/// `empty` is whether its user knows it to be spent.
+pub(crate) fn cannot_use(name: &str, empty: bool) -> String {
+    let the = atglyph_core::noun::with_the(name);
+    if empty { sentence(format!("{the} is empty.")) } else { format!("You cannot use {the} now.") }
+}
+
+/// What is said of a use that asks for another of its user's things when
+/// the user carries none it may be made on.
+pub(crate) fn nothing_to_use_on(name: &str) -> String {
+    format!("You have nothing to use {} on.", atglyph_core::noun::with_the(name))
+}
+
+/// `text` with its first letter a capital.
+pub(crate) fn sentence(text: String) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or(text.clone(), |first| first.to_uppercase().chain(chars).collect())
+}
+
 /// What the cursor may be asked to open on this frame.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct AimRequests<'w, 's> {
@@ -592,11 +612,6 @@ pub(crate) fn aim_cursor(
         asked = Some((request.user, Pointing::Ability(request.ability)));
     }
     for request in requests.uses.read() {
-        // A thing whose use asks for another of its user's things is chosen
-        // for in the bag, which reads the same request, and not aimed.
-        if aiming.triggers.get(request.item).is_ok_and(|t| t.asks().is_some()) {
-            continue;
-        }
         // One that cannot be used now, wherever it is pointed, opens no aim
         // and spends no turn, as a thing that cannot be thrown opens none
         // for a throw: a cursor that showed it as legal would be refused on
@@ -604,6 +619,11 @@ pub(crate) fn aim_cursor(
         // mistaken for one that did not register.
         if !aiming.may_use(request.user, request.item) {
             log.muted(aiming.refusal(request.item));
+            continue;
+        }
+        // A thing whose use asks for another of its user's things is chosen
+        // for in the bag, which reads the same request, and not aimed.
+        if aiming.triggers.get(request.item).is_ok_and(|t| t.asks().is_some()) {
             continue;
         }
         // A thing whose use lands on its user is used where it stands, as

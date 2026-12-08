@@ -87,7 +87,7 @@ use crate::tone::{Palette, ToneId, Tones};
 use crate::view::ability::turns;
 use crate::view::inventory::{Bestowed, InventoryView, InventoryViewPlugin, ItemRow, Kit, LaunchLine, Replacing, TakenOff, Wielding};
 use crate::view::sheet::{ResistLine, Strike};
-use crate::view::target::{AimThrow, AimUse};
+use crate::view::target::{AimThrow, AimUse, cannot_use, nothing_to_use_on, sentence};
 use atglyph_rules::arms::ArmorRoll;
 use atglyph_rules::stats::Op;
 
@@ -409,6 +409,8 @@ pub struct BagIntents<'w, 's> {
     /// The hotbar's keys and the bar a thing is slotted on.
     hotbar: Res<'w, HotbarKeys>,
     bars: Query<'w, 's, &'static mut Hotbar>,
+    /// Where a key that did nothing says why.
+    log: crate::log::Log<'w>,
 }
 
 /// Opens the bag choosing for a thing a game's own use key asked to use,
@@ -419,13 +421,29 @@ pub struct BagIntents<'w, 's> {
 /// Its own system because the bag's keys write `AimUse` for an aimed
 /// thing, and one system may not read the messages it writes. Only with no
 /// screen up, as a game's key opens nothing over another.
-pub(crate) fn choose_when_asked(mut asked: MessageReader<AimUse>, view: Res<InventoryView>, mut menu: ResMut<InventoryMenu>, mut modals: ResMut<Modals>) {
+///
+/// A use that cannot be made now is refused in the log, by the cursor's own
+/// words; one that could be if there were anything to ask for says there is
+/// nothing to use it on.
+pub(crate) fn choose_when_asked(
+    mut asked: MessageReader<AimUse>,
+    view: Res<InventoryView>,
+    mut menu: ResMut<InventoryMenu>,
+    mut modals: ResMut<Modals>,
+    mut log: crate::log::Log,
+) {
     let modal = inventory_modal(&modals);
     for asked in asked.read() {
-        let wants_a_thing = view.rows.iter().any(|r| r.entity == asked.item && r.asks.is_some() && r.usable());
-        if view.entity == Some(asked.user) && wants_a_thing && !modals.any_open() {
+        let Some(row) = view.rows.iter().find(|r| r.entity == asked.item && r.asks.is_some()) else { continue };
+        if view.entity != Some(asked.user) || modals.any_open() {
+            continue;
+        }
+        if row.usable() {
             start_choosing(&mut menu, Choosing::Use(ChoosingFor { item: asked.item, selected: 0 }));
             modals.open(modal);
+        } else if row.usable_but_for_choices() {
+            // The rest are refused where the cursor reads the request.
+            log.muted(nothing_to_use_on(&row.label));
         }
     }
 }
@@ -564,9 +582,9 @@ pub(crate) fn inventory_keys(
     // the digits and is the screen on top then. Only a thing with a use,
     // which is what a slot's key would ask of it.
     if let Some(slot) = intents.hotbar.pressed(input) {
-        if row.uses_something
-            && let Ok(mut bar) = intents.bars.get_mut(user)
-        {
+        if !row.uses_something {
+            intents.log.muted(sentence(format!("{} has no use to put on the bar.", atglyph_core::noun::with_the(&row.label))));
+        } else if let Ok(mut bar) = intents.bars.get_mut(user) {
             bar.slot(Slotted::Thing(item), slot);
         }
         return;
@@ -615,7 +633,16 @@ pub(crate) fn inventory_keys(
                 intents.uses.write(Intent::new(user, UseItem(item)));
                 true
             }
-            (false, _, _) => false,
+            (false, _, _) => {
+                // A thing with a use that cannot be made says why, as the
+                // bar's key does; one with no use has nothing to say.
+                if row.usable_but_for_choices() {
+                    intents.log.muted(nothing_to_use_on(&row.label));
+                } else if row.uses_something {
+                    intents.log.muted(cannot_use(&row.label, row.empty));
+                }
+                false
+            }
         }
     } else if binds.throw.just_pressed(input) && row.throw_range.is_some() && !row.stuck {
         // The bag closes and the targeting cursor opens in its place.
@@ -3068,6 +3095,55 @@ mod tests {
         assert!(stage.row(0).contains(" Polish which? "), "choosing: {:?}", stage.row(0));
         assert!(!stage.app.world().resource::<crate::TargetView>().aiming(), "no cursor");
         assert!(stage.app.world_mut().resource_mut::<Messages<Intent<UseItem>>>().drain().next().is_none(), "and nothing used on nothing");
+        assert!(logged(&stage).is_empty(), "and nothing to refuse");
+    }
+
+    /// The words of the log, oldest first.
+    fn logged(stage: &Stage) -> Vec<String> {
+        stage.app.world().resource::<crate::log::MessageLog>().iter().map(|line| line.text.clone()).collect()
+    }
+
+    /// A game's use key on a thing that asks, which cannot be used now, opens
+    /// nothing and says why, as for any other thing.
+    #[test]
+    fn a_games_own_use_key_on_a_spent_thing_that_asks_is_refused_in_the_log() {
+        let (mut stage, polish, _, _, _) = chooser();
+        stage.app.world_mut().get_mut::<Consumable>(polish).unwrap().left = 0;
+        stage.tick();
+        let user = stage.player;
+        stage.app.world_mut().write_message(AimUse { user, item: polish });
+        stage.tick();
+        assert!(!stage.app.world().resource::<Modals>().any_open(), "no screen");
+        assert_eq!(logged(&stage), vec!["The polish is empty."]);
+    }
+
+    /// With nothing carried it could be made on, the bag does not open to
+    /// an empty list: the log says there is nothing to use it on.
+    #[test]
+    fn a_use_that_asks_when_nothing_carried_fits_says_there_is_nothing_to_use_it_on() {
+        let (mut stage, polish, _, _, _) = chooser();
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![polish] });
+        stage.tick();
+        let user = stage.player;
+        stage.app.world_mut().write_message(AimUse { user, item: polish });
+        stage.tick();
+        assert!(!stage.app.world().resource::<Modals>().any_open(), "no screen");
+        assert_eq!(logged(&stage), vec!["You have nothing to use the polish on."]);
+    }
+
+    /// The pack's own use key says the same of such a thing.
+    #[test]
+    fn the_packs_use_key_on_a_use_that_asks_when_nothing_carried_fits_says_so() {
+        let (mut stage, polish, _, _, _) = chooser();
+        let player = stage.player;
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![polish] });
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        stage.press(KeyCode::KeyU);
+        assert_eq!(logged(&stage), vec!["You have nothing to use the polish on."]);
+        assert!(up(&stage), "and the pack stays up, choosing for nothing");
     }
 
     /// Everything the game heard taken up, and every interaction written,
@@ -3416,5 +3492,39 @@ mod tests {
         assert_eq!(intents_written(&mut stage), 0, "and no turn is spent");
         stage.press(KeyCode::Escape);
         assert!(inside(&stage, 1).ends_with('3'), "the row says its slot: {:?}", inside(&stage, 1));
+    }
+
+    /// The pack's own use key on a spent wand does nothing and says why, in
+    /// the words the bar's key uses.
+    #[test]
+    fn the_packs_use_key_on_an_empty_wand_says_it_is_empty() {
+        let (mut stage, triggers) = with_triggers(r#"[(on: "use", effects: [(kind: "Mend", args: (roll: "2"))])]"#);
+        let player = stage.player;
+        let wand = stage.app.world_mut().spawn((Item, Name::new("wand"), triggers, Consumable { left: 0, ..Consumable::new(5, WhenEmpty::Kept) })).id();
+        stage.app.world_mut().entity_mut(player).insert(Inventory { items: vec![wand] });
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        stage.press(KeyCode::KeyU);
+        assert_eq!(intents_written(&mut stage), 0, "no turn is spent");
+        assert_eq!(logged(&stage), vec!["The wand is empty."]);
+        assert!(up(&stage), "and the pack stays up");
+    }
+
+    /// A hotbar key on a thing with no use says there is nothing to put on
+    /// the bar, rather than doing nothing.
+    #[test]
+    fn a_hotbar_key_on_a_thing_with_no_use_says_so() {
+        let mut stage =
+            Stage::new_with((InventoryPanel::new(GridRect::new(0, 0, 52, 14), GridRect::new(0, 14, 52, DETAIL)).title("Bag"),), |_| {}).screen(52, 14 + DETAIL);
+        let player = stage.player;
+        let knife = stage.app.world_mut().spawn((Item, Name::new("knife"))).id();
+        stage.app.world_mut().entity_mut(player).insert((Inventory { items: vec![knife] }, atglyph_bevy::Hotbar::default()));
+        stage.tick();
+        stage.press(KeyCode::KeyI);
+        stage.press(KeyCode::KeyA);
+        stage.press(KeyCode::Digit3);
+        assert_eq!(stage.app.world().get::<atglyph_bevy::Hotbar>(player).unwrap().at(2), None, "nothing slotted");
+        assert_eq!(logged(&stage), vec!["The knife has no use to put on the bar."]);
     }
 }

@@ -305,8 +305,13 @@ impl ItemRow {
     /// the row reads it off the component, not off the description, so a
     /// game that wrote a terse effect does not lose the key that uses it.
     pub fn usable(&self) -> bool {
-        let something_to_choose = self.asks.as_ref().is_none_or(|a| !a.choices.is_empty());
-        self.uses_something && !self.empty && (!self.wearable() || self.worn()) && something_to_choose
+        self.usable_but_for_choices() && self.asks.as_ref().is_none_or(|a| !a.choices.is_empty())
+    }
+
+    /// Whether the thing could be used, leaving aside whether a use that asks
+    /// for another thing has any to ask for.
+    pub(crate) fn usable_but_for_choices(&self) -> bool {
+        self.uses_something && !self.empty && (!self.wearable() || self.worn())
     }
 
     /// The row with what an unknown thing does and is worth taken out, and

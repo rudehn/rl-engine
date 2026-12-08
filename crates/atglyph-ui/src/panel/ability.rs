@@ -635,6 +635,33 @@ mod tests {
         }
     }
 
+    /// A thing not yet known is used empty as any other, spends the turn, and
+    /// says nothing that would tell the player it was empty.
+    #[test]
+    fn a_slot_key_on_an_unknown_empty_thing_uses_it_and_spends_the_turn_telling_nothing() {
+        let mut stage = staged();
+        let rod = wand(&mut stage, SELF, 0);
+        stage.app.world_mut().entity_mut(rod).insert(atglyph_bevy::Unknown);
+        let now = stage.app.world().resource::<atglyph_bevy::Turns>().now();
+        stage.press(KeyCode::Digit5);
+        assert!(stage.app.world().resource::<atglyph_bevy::Turns>().now() > now, "the turn was spent");
+        assert_eq!(charges(&stage, rod), 0, "and nothing was left to spend");
+        assert!(said(&stage).iter().all(|line| !line.contains("empty") && !line.contains("cannot")), "nothing says it was empty: {:?}", said(&stage));
+    }
+
+    /// A thing worn to be used and not worn is refused, as the pack refuses it.
+    #[test]
+    fn a_slot_key_on_a_thing_that_is_worn_to_be_used_and_is_not_says_it_cannot_be_used() {
+        let mut stage = staged();
+        let rod = wand(&mut stage, SELF, 3);
+        stage.app.world_mut().entity_mut(rod).insert(atglyph_bevy::Wearable(atglyph_rules::EquipShape::in_slot(atglyph_rules::SlotId::from_raw(0))));
+        let now = stage.app.world().resource::<atglyph_bevy::Turns>().now();
+        stage.press(KeyCode::Digit5);
+        assert_eq!(charges(&stage, rod), 3, "no charge spent");
+        assert_eq!(stage.app.world().resource::<atglyph_bevy::Turns>().now(), now, "no time passed");
+        assert_eq!(said(&stage), vec!["You cannot use the wand now."]);
+    }
+
     #[test]
     fn the_abilities_screen_never_lists_a_slotted_thing() {
         let mut stage = staged();
