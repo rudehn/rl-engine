@@ -8,7 +8,6 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Added
 
-- `Seed::from_args` and `LaunchArgs` work in a browser, reading `?seed=N` from the page's address, and a page with none starts a fresh run.
 - **Breaking:** A mind has a wanted distance from its foes, read from the numbers its tactics were given: `Tactic::wants` (nothing by default) states a `Wants { band, flees_at }`, `Keep` on enemies its `no_closer_than..=keep_within`, `MeleeAdjacent` one cell and `FleeWhenHurt` its share of health, `Leashed`, `Grounded` and `OutOfSight` forward it, `Brain::wants` takes the first band and the first flight in brain order (`Wants::then`), and `Snapshot::wanted`, a `Wanted` (`Within(Band)`, `Away` or `Anywhere`), is filled each turn from the brain and the mind's health (`Wants::now`, `ActorView::hp_pct`); `Band::gap` and `Band::holds` measure a distance against a band. A game that writes a `Snapshot` literal adds `wanted: Wanted::Anywhere`.
 - **Breaking:** A use that moves someone or opens cells is foreseen and scored against the distance the mind wants from its foes: `Impact` gains `Moves { to: Option<Point> }`, carried to a cell or far off when `None`, and `Opens { from, to }`, cells made passable along a line, which `Valuation::worth` leaves as `None` for the tactic to measure; `band_gain(snapshot, mover, to, can_step)` counts the cells a move puts the mind nearer its `Snapshot::wanted` band (the gap before less the gap after, the distance gained while it runs, no gain for a move of its own when a step already reaches the band or onto a cell `can_step` refuses, a hazard or ground it cannot stand on, though a loss is still a loss) and `opens_way(snapshot, fields, to)` whether cells opened let it walk to its band when it could not, false for fields that do not walk, by `Fields::walks` (false by default, so a game's own `Fields` that answers `on_foot` says true); `Valuation` gains provided `moved(nearer, to)`, `sent_away(who, wanted)` and `opened(reaches)`, by default a new `STEP_WORTH` (one point) a cell for the mind or a foe it moved, a foe's health for one sent off while it runs and nothing while it fights, and `STATUS_WORTH` for a way opened, which `Weighted` counts as a boon for its own move and cells opened and a bane for a foe moved or sent away; and `Shove` and `Pull` predict `Moves` to where their slide would carry the target at the average of their cells, nothing on one `Steadfast`, so a mind that casts one now weighs it by its band rather than by its footprint. A game that matches `Impact` exhaustively adds `Impact::Moves { .. }` and `Impact::Opens { .. }`.
 - **Breaking:** A use whose outcome hangs on the cell it is aimed at is foreseen by its aim: `Effect::predict_at(user, shape, ctx)` (unknown by default) says what landing as a `Footprint` would do to the user, `Effects::predict_at` gathers it with each effect's chance, and the engine's `Teleport` foresees its user carried to where its flight came to rest when that cell would take it, and nothing to whoever it lands on; `UseAbility` asks it through `TacticCtx::predict_at`, a `PredictAt` (`NoPredictAt` for none), once for each cell it tries, adds what the user's half is worth against its band to what the use does to whoever stands under it, and tries a use aimed at the ground, after the cells its actors stand on, toward and then straight away from each foe in sight, nearest first, or the last known foe cell, at the use's reach, up to a wall or short of a body, so a brawler out of reach blinks to its foe, a keeper caught close blinks back into its band and a runner blinks away, and never in place of a step. Ground cells are tried only for a use whose aim foresees something of its user, so a burst nobody foresees by its aim is pointed where it always was; a line never ends on an actor the mind sees, so a blink lands short of an ally; and a use whose targeting wants its cell seen is never pointed at a cell the mind does not see, by `TacticCtx::sees`, the mind's own sight, and `Usable::sight`, the ability's, since the resolver refuses such an aim and a refused use costs a monster the turn it would choose again. A game that writes a `TacticCtx` literal adds `predict_at: &NoPredictAt` and `sees: &|_| true`, and one that writes a `Usable` literal `sight: true`.
@@ -100,7 +99,6 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Changed
 
-- The starter template builds for the browser: `cargo build --target wasm32-unknown-unknown` passes in a game generated from it, and `--tty` is left to the desktop.
 - `Odds::percent` reads 100 only for a certain hit and 0 only for a certain miss: a chance that rounds to either end, one miss in two hundred, reads 99, and one hit in two hundred reads 1, so a panel never promises what the roll can break; every other chance rounds to nearest as before.
 - **Breaking:** `Liquids` over `LiquidsOver::Anything` may drown an area whole, as Brogue's lakes fill a room: a body is refused only where the ways left dry are no longer in as many parts, each keeping a cell, and no longer where an area it touches would keep no floor. The drowned `Area` stays published at its index with no cells and its `bounds` and `inner` `GridRect(0, 0, 0, 0)`; every `Opening` into it is published no more, though its door may stand dry, so that door is no longer barred as a bridge's landing nor kept clear by a pass that keeps off openings, and `FinishDoors` turns it to floor as a door guarding nothing; what lies behind a lock is still read off the area graph as it was grown, the openings a liquid stopped publishing among it, so a drowned first area leaves no other behind a lock; its `Room` is dropped, which renumbers the rooms after it and so moves what `Placement::InRoom(i)` names after `Liquids`; and `Survey` and `Require` leave it out, the loops, the areas counted by shape and the dead-end share all taken over the areas with cells. A game whose pass after `Liquids` reads an area's cells handles an area with none. `LiquidsOver::Floor` and `Veins` still keep some floor in every area.
 - **Breaking:** `Liquids` over `LiquidsOver::Anything` lays its blob as Brogue's `designLakes` does: whole, bent only round what it keeps off, so a part cut off from the floor by a kept cell is no longer trimmed, and a blob wholly in rock is laid and spends its canvas where it was tried again until it lay over floor. So a pocket of liquid may lie in rock with no floor beside it, and a blob may eat a room's wall without touching its floor. A game laying liquids over anything gets more of them in rock and fewer over its floor.
@@ -139,6 +137,16 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - `CombatRules::unaware_cannot_dodge` takes away only the good of a target's evasion: an evasion below nothing still reaches the hit model, so what has made a target easier to hit counts whether or not it has noticed its attacker.
 - The look wraps what someone wields and wears onto as many rows as it takes, in place of cutting it short at the panel's edge, so a gatherer wearing three things reads all of them; the fitted panel grows to hold them.
 - The targeting box keeps a cell between its lines and its frame on either side, as every other framed panel does, in place of writing against the border; a box loses two cells of its lines' width.
+
+## [0.6.1] - 2026-12-07
+
+### Added
+
+- `Seed::from_args` and `LaunchArgs` work in a browser, reading `?seed=N` from the page's address, and a page with none starts a fresh run.
+
+### Changed
+
+- The starter template builds for the browser: `cargo build --target wasm32-unknown-unknown` passes in a game generated from it, and `--tty` is left to the desktop.
 
 ## [0.6.0] - 2026-11-15
 
@@ -488,7 +496,8 @@ Full detail: [CHANGELOG.md at v0.2.0](https://github.com/rudehn/rl-engine/blob/v
 - `templates/starter`, a game to generate with `cargo generate`.
 - The guide, and three examples: the tutorial, the delve and Corsair.
 
-[Unreleased]: https://github.com/rudehn/rl-engine/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/rudehn/rl-engine/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/rudehn/rl-engine/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/rudehn/rl-engine/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/rudehn/rl-engine/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/rudehn/rl-engine/compare/v0.3.0...v0.4.0
