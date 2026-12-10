@@ -3,11 +3,11 @@
 //
 // A look is (name: "...", parts: [ ... ]), and every part is one of:
 //
-//   Path(pace, glyphs, reroll, head, colors, flicker, life, forks, light, head_light)
+//   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
 //   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
-//   Converge(count, radius, ms, glyphs, colors)
+//   Converge(count, radius, ms, glyphs, colors, light)
 //   Ripple(count, interval, from, to, ms, fg, bg, percent)
-//   Sink(every, lasting, height, speed, glyphs, colors)
+//   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
 //   Flash(glyph, fg, bg, ms, fade, light)
 //   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
 //   Steps(delay, before, parts)
@@ -21,20 +21,25 @@
 //
 // The rest:
 //
-//   forks: (count, length, life)
+//   forks: (count, length, life, colors)
 //   light on a Path: (every, color, radius, strength)
 //   light elsewhere, head_light: (color, radius, strength)
 //   before: (glyph, fg, bg)
 //   hide: For(ms) | Throughout
-//   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors)
+//   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
 //
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
-// second), strengths and percents 0 to 100, colours (r:, g:, b:).
+// second), strengths and percents 0 to 100, colours (r:, g:, b:). A glyph
+// ramp steps evenly; a colour ramp glides between evenly spaced stops.
+//
+// The tunneling look is cued by the game's own effect, its path ending at
+// the first cell dug and its cells the cells dug, so its walls crack once the
+// bolt arrives.
 [
     (
         name: "lightning",
         parts: [
-            Flash(on: Origin, fg: (r: 255, g: 255, b: 255), ms: 60),
+            Flash(on: Origin, ms: 60, light: (color: (r: 255, g: 255, b: 255), radius: 30, strength: 100)),
             Path(
                 pace: 14,
                 glyphs: ['/', '\\', '|', '-', '~', '≈', '¬', '⌐'],
@@ -42,53 +47,84 @@
                 colors: [(r: 255, g: 255, b: 255), (r: 170, g: 130, b: 255)],
                 flicker: 35,
                 life: 460,
-                forks: (count: 4, length: 2, life: 368),
-                light: (every: 2, color: (r: 120, g: 160, b: 255), radius: 30, strength: 60),
+                forks: (count: 4, length: 2, life: 368, colors: [(r: 170, g: 130, b: 255), (r: 150, g: 230, b: 255)]),
+                light: (every: 2, color: (r: 120, g: 160, b: 255), radius: 30, strength: 90),
             ),
-            Flash(start: (at: Reached), on: Struck, fg: (r: 255, g: 255, b: 255), bg: (r: 200, g: 220, b: 255), ms: 140, fade: 200),
+            Flash(start: (at: Reached), on: Struck, fg: (r: 255, g: 255, b: 255), bg: (r: 200, g: 220, b: 255), ms: 140),
+            Tint(start: (at: Reached, after: 140), on: Struck, fg: (r: 150, g: 230, b: 255), percent: 80, ms: 320),
             Spray(
                 start: (at: Reached),
                 on: Struck,
                 count: 12,
-                speed: (20, 60),
+                speed: (80, 220),
                 life: (180, 420),
-                gravity: 10,
+                gravity: 2400,
                 glyphs: ['*', '·', '.'],
-                colors: [(r: 255, g: 140, b: 60), (r: 255, g: 255, b: 220)],
+                colors: [(r: 255, g: 255, b: 220), (r: 255, g: 140, b: 60)],
+                light: (color: (r: 255, g: 200, b: 120), radius: 10, strength: 60),
             ),
         ],
     ),
     (
         name: "blinking",
         parts: [
-            Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 160, glyphs: [Own, Glyph('·')], colors: [(r: 255, g: 255, b: 255), (r: 150, g: 230, b: 255)])),
-            Spray(on: Origin, count: 10, speed: (10, 40), life: (150, 300), glyphs: ['·'], colors: [(r: 150, g: 230, b: 255), (r: 40, g: 90, b: 110)]),
-            Path(pace: 7, glyphs: ['·'], colors: [(r: 150, g: 230, b: 255), (r: 30, g: 80, b: 100)], life: 420, light: (every: 1, color: (r: 150, g: 230, b: 255), radius: 10, strength: 20)),
-            Converge(start: (at: Arrived), on: Stop, count: 12, radius: 30, ms: 230, glyphs: ['·'], colors: [(r: 40, g: 90, b: 110), (r: 150, g: 230, b: 255)]),
-            Actor(start: (at: Arrived), on: User, hide: For(450), ghost: (at: Stop, from: 230, until: 450, glyphs: [Glyph('·'), Own], colors: [(r: 150, g: 230, b: 255), (r: 255, g: 255, b: 255)])),
+            Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 160, glyphs: [Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
+            Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: 60)),
+            Spray(
+                on: Origin,
+                count: 10,
+                speed: (40, 120),
+                life: (150, 300),
+                glyphs: ['∙', '·', '.'],
+                colors: [(r: 130, g: 240, b: 255), (r: 40, g: 90, b: 160)],
+                light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: 50),
+            ),
+            Path(
+                start: (after: 160),
+                pace: 7,
+                glyphs: ['•', '∙', '·'],
+                by_age: true,
+                colors: [(r: 130, g: 240, b: 255), (r: 40, g: 90, b: 160)],
+                life: 420,
+                light: (every: 1, color: (r: 130, g: 240, b: 255), radius: 10, strength: 35),
+            ),
+            Converge(
+                start: (at: Arrived),
+                on: Stop,
+                count: 12,
+                radius: 30,
+                ms: 230,
+                glyphs: ['∙', '•', '*'],
+                colors: [(r: 130, g: 240, b: 255), (r: 255, g: 255, b: 255)],
+                light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: 50),
+            ),
+            Actor(start: (at: Arrived), on: User, hide: For(220), ghost: (at: Stop, until: 220, glyphs: [Glyph('∙'), Own], colors: [Rgb(r: 130, g: 240, b: 255), Own])),
+            Flash(start: (at: Arrived), on: Stop, ms: 220, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: 80)),
         ],
     ),
     (
         name: "tunneling",
         parts: [
-            Path(pace: 8, glyphs: ['-'], colors: [(r: 230, g: 230, b: 255), (r: 120, g: 120, b: 140)], life: 200),
+            Path(pace: 8, glyphs: ['-'], colors: [(r: 255, g: 230, b: 170), (r: 140, g: 120, b: 80)], life: 200),
             Steps(
+                start: (at: Arrived),
                 on: Cells,
                 delay: 28,
                 before: (glyph: '#', fg: (r: 120, g: 110, b: 100), bg: (r: 40, g: 36, b: 34)),
                 parts: [
-                    Flash(on: Cells, glyph: '*', fg: (r: 255, g: 240, b: 200), bg: (r: 200, g: 110, b: 30), ms: 120, light: (color: (r: 255, g: 170, b: 60), radius: 20, strength: 60)),
+                    Flash(on: Cells, glyph: '*', fg: (r: 255, g: 230, b: 170), bg: (r: 120, g: 90, b: 50), ms: 120, light: (color: (r: 255, g: 170, b: 80), radius: 20, strength: 90)),
                     Spray(
                         on: Cells,
                         count: 5,
                         spread: 100,
-                        speed: (20, 50),
+                        speed: (100, 250),
                         life: (250, 500),
-                        gravity: 40,
+                        gravity: 30,
                         glyphs: ['%', '\'', ',', '.'],
-                        colors: [(r: 160, g: 140, b: 120), (r: 90, g: 80, b: 70)],
+                        colors: [(r: 200, g: 170, b: 130), (r: 90, g: 80, b: 70)],
                     ),
-                    Tint(on: Cells, bg: (r: 90, g: 80, b: 70), percent: 40, ms: 1400),
+                    Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, bg: (r: 90, g: 70, b: 50), percent: 100),
+                    Tint(on: Cells, bg: (r: 70, g: 64, b: 58), percent: 100, ms: 1400),
                 ],
             ),
         ],
@@ -96,19 +132,61 @@
     (
         name: "slowness",
         parts: [
-            Path(pace: 28, glyphs: ['~', '·'], reroll: 60, head: '●', colors: [(r: 150, g: 220, b: 90), (r: 60, g: 100, b: 40)], life: 300),
-            Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, bg: (r: 60, g: 90, b: 40), percent: 50),
-            Sink(start: (at: Arrived), on: Struck, every: 110, lasting: 1500, height: 20, speed: 40, glyphs: ['•', '·'], colors: [(r: 150, g: 220, b: 90), (r: 60, g: 100, b: 40)]),
+            Path(
+                pace: 28,
+                glyphs: ['~', '∙'],
+                reroll: 60,
+                head: '●',
+                colors: [(r: 150, g: 210, b: 90), (r: 70, g: 110, b: 50)],
+                life: 300,
+                light: (every: 1, color: (r: 150, g: 210, b: 90), radius: 10, strength: 30),
+            ),
+            Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, fg: (r: 150, g: 210, b: 90), bg: (r: 40, g: 70, b: 30), percent: 100),
+            Sink(
+                start: (at: Arrived),
+                on: Struck,
+                every: 110,
+                lasting: 1500,
+                height: 15,
+                spread: 15,
+                speed: 12,
+                life: 900,
+                glyphs: ['∙', '.', '.'],
+                colors: [(r: 150, g: 210, b: 90), (r: 70, g: 110, b: 50)],
+            ),
         ],
     ),
     (
         name: "teleport other",
         parts: [
-            Path(pace: 12, glyphs: ['·', '•'], reroll: 40, colors: [(r: 200, g: 160, b: 255), (r: 90, g: 60, b: 140)], life: 280),
-            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, until: 460, colors: [(r: 170, g: 140, b: 200), (r: 40, g: 30, b: 60)])),
-            Void(start: (at: Arrived), on: Struck, radius: 26, open: 160, close: 300, bg: (r: 10, g: 5, b: 20), rim: '·', rim_color: (r: 110, g: 80, b: 150), hides_at: 50),
-            Flash(start: (at: Arrived, after: 460), on: Struck, fg: (r: 255, g: 255, b: 255), ms: 60),
-            Spray(start: (at: Arrived, after: 460), on: Struck, count: 18, speed: (20, 60), life: (220, 520), glyphs: ['*', '·'], colors: [(r: 220, g: 180, b: 255), (r: 90, g: 60, b: 140)]),
+            Path(
+                pace: 12,
+                glyphs: ['∙'],
+                colors: [(r: 195, g: 115, b: 255), (r: 90, g: 40, b: 150)],
+                life: 280,
+                light: (every: 1, color: (r: 195, g: 115, b: 255), radius: 10, strength: 30),
+            ),
+            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, until: 310, colors: [Own, Rgb(r: 60, g: 40, b: 90), Rgb(r: 50, g: 35, b: 80)])),
+            Void(start: (at: Arrived), on: Struck, radius: 26, open: 160, close: 300, bg: (r: 4, g: 0, b: 10), rim: '·', rim_color: (r: 195, g: 115, b: 255), hides_at: 50),
+            Flash(
+                start: (at: Arrived, after: 460),
+                on: Struck,
+                glyph: '*',
+                fg: (r: 230, g: 200, b: 255),
+                bg: (r: 110, g: 60, b: 170),
+                ms: 60,
+                light: (color: (r: 195, g: 115, b: 255), radius: 30, strength: 90),
+            ),
+            Spray(
+                start: (at: Arrived, after: 460),
+                on: Struck,
+                count: 18,
+                speed: (60, 200),
+                life: (220, 520),
+                glyphs: ['*', '∙', '·'],
+                colors: [(r: 195, g: 115, b: 255), (r: 90, g: 40, b: 150)],
+                light: (color: (r: 195, g: 115, b: 255), radius: 10, strength: 50),
+            ),
         ],
     ),
 ]

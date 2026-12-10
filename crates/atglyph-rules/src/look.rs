@@ -5,8 +5,8 @@
 //! particles, particles drawn in, rings, sinking motes, a cell flashing, a
 //! void opening, a cell's colours tinted, an actor hidden or drawn as a
 //! ghost, and a run of steps over listed cells. An ability's `look` and a
-//! trigger's `look` name one, so a staff, a spell and a breath each look
-//! like what they are with no code per effect. The older inline look, one
+//! trigger's `look` name one, so each use can look like what it does with
+//! no code per effect. The older inline look, one
 //! glyph and one colour, is still read and plays as it always has: a
 //! [`LookRef`] is either.
 //!
@@ -23,11 +23,11 @@
 //! ```text
 //! [(name: "...", parts: [ ... ])], each part one of:
 //!
-//!   Path(pace, glyphs, reroll, head, colors, flicker, life, forks, light, head_light)
+//!   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
 //!   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
-//!   Converge(count, radius, ms, glyphs, colors)
+//!   Converge(count, radius, ms, glyphs, colors, light)
 //!   Ripple(count, interval, from, to, ms, fg, bg, percent)
-//!   Sink(every, lasting, height, speed, glyphs, colors)
+//!   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
 //!   Flash(glyph, fg, bg, ms, fade, light)
 //!   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
 //!   Steps(delay, before, parts)
@@ -41,13 +41,23 @@
 //!
 //! the rest:
 //!
-//!   forks: (count, length, life)
+//!   forks: (count, length, life, colors)
 //!   light on a Path: (every, color, radius, strength)
 //!   light elsewhere, head_light: (color, radius, strength)
 //!   before: (glyph, fg, bg)
 //!   hide: For(ms) | Throughout
-//!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors)
+//!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
 //! ```
+//!
+//! A ramp runs from a thing's start to its end. A glyph ramp steps: its
+//! `n` glyphs each hold for an even `n`th of the time. A colour ramp
+//! glides: its colours are stops spaced evenly over the time, and between
+//! two the colour is mixed linearly in sRGB. One entry is a ramp that never
+//! changes.
+//!
+//! `Own` in a ghost's ramps is the actor's own glyph or colour as it was
+//! when the look was cued, taken then, since by the time a part plays the
+//! actor may have moved, died or been taken off the map.
 //!
 //! A look plays in two phases, the way a use already does: a flight, which
 //! the use's landing waits on, and an impact, played as it lands, after
@@ -181,7 +191,7 @@ pub struct PathLight {
 }
 
 /// Short side branches off the cells a path has reached.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Forks {
     /// How many at most at once.
@@ -190,6 +200,8 @@ pub struct Forks {
     pub length: u32,
     /// Milliseconds one lives.
     pub life: u32,
+    /// The colour ramp over its life, from fresh to old.
+    pub colors: Vec<Rgb>,
 }
 
 /// A head travelling from the user along the path.
@@ -209,9 +221,15 @@ pub struct PathPart {
     pub on: On,
     /// Milliseconds the head takes a cell.
     pub pace: u32,
-    /// The glyphs a cell is drawn with, one picked per cell.
+    /// The glyphs a cell is drawn with, one picked per cell, or with
+    /// `by_age` a ramp over the cell's life.
     pub glyphs: Vec<char>,
-    /// Milliseconds between picks; 0 never picks again.
+    /// Whether `glyphs` is a ramp from fresh to old rather than a set to
+    /// pick from.
+    #[serde(default)]
+    pub by_age: bool,
+    /// Milliseconds between picks; 0 never picks again. A ramp by age is
+    /// never picked.
     #[serde(default)]
     pub reroll: u32,
     /// The head's own glyph; absent, the head is drawn as any cell is.
@@ -289,6 +307,9 @@ pub struct Converge {
     pub glyphs: Vec<char>,
     /// The colour ramp on the way in.
     pub colors: Vec<Rgb>,
+    /// Light on each particle.
+    #[serde(default)]
+    pub light: Option<Shine>,
 }
 
 /// Rings growing out from where it plays, tinting the cells they cross.
@@ -335,11 +356,18 @@ pub struct Sink {
     pub lasting: u32,
     /// Tenths of a cell above it they appear.
     pub height: u32,
+    /// Tenths of a cell to either side they appear, each a cell of its own
+    /// by the part's hash; 0 straight above.
+    #[serde(default)]
+    pub spread: u32,
     /// Tenths of a cell a second they fall at.
     pub speed: u32,
-    /// The glyph ramp on the way down.
+    /// Milliseconds one lives at most; absent, until it lands.
+    #[serde(default)]
+    pub life: Option<u32>,
+    /// The glyph ramp over a particle's life.
     pub glyphs: Vec<char>,
-    /// The colour ramp on the way down.
+    /// The colour ramp over a particle's life.
     pub colors: Vec<Rgb>,
 }
 
@@ -355,8 +383,10 @@ pub struct Flash {
     /// The glyph shown; absent, the cell keeps its own.
     #[serde(default)]
     pub glyph: Option<char>,
-    /// The foreground.
-    pub fg: Rgb,
+    /// The foreground; absent, the cell keeps its own, for a flash that is
+    /// only its light.
+    #[serde(default)]
+    pub fg: Option<Rgb>,
     /// The background; absent, the cell keeps its own.
     #[serde(default)]
     pub bg: Option<Rgb>,
@@ -395,7 +425,7 @@ pub struct Void {
     /// The colour its rim is drawn in.
     pub rim_color: Rgb,
     /// Percent of the close after which whatever stands at its centre is
-    /// no longer drawn.
+    /// no longer drawn, an actor or a ghost drawn there alike.
     pub hides_at: u8,
 }
 
@@ -495,13 +525,17 @@ pub struct Ghost {
     /// The glyph ramp from `from` to `until`; absent, its own glyph.
     #[serde(default = "own_glyph")]
     pub glyphs: Vec<Face>,
-    /// The colour ramp from `from` to `until`; empty, its own colour.
-    #[serde(default)]
-    pub colors: Vec<Rgb>,
+    /// The colour ramp from `from` to `until`; absent, its own colour.
+    #[serde(default = "own_hue")]
+    pub colors: Vec<Hue>,
 }
 
 fn own_glyph() -> Vec<Face> {
     vec![Face::Own]
+}
+
+fn own_hue() -> Vec<Hue> {
+    vec![Hue::Own]
 }
 
 /// One glyph of a ghost's ramp.
@@ -511,6 +545,15 @@ pub enum Face {
     Own,
     /// This glyph.
     Glyph(char),
+}
+
+/// One colour of a ghost's ramp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum Hue {
+    /// The actor's own colour, whatever it is.
+    Own,
+    /// This colour.
+    Rgb(Rgb),
 }
 
 /// Which half of a use a part plays in.
@@ -582,11 +625,14 @@ impl Part {
     /// `path_cells` and over `cells` listed cells.
     fn span(&self, path_cells: u32, cells: u32) -> u32 {
         match self {
-            Part::Path(p) => p.pace * path_cells + p.life.max(p.forks.map_or(0, |f| f.life)),
+            Part::Path(p) => p.pace * path_cells + p.life.max(p.forks.as_ref().map_or(0, |f| f.life)),
             Part::Spray(p) => p.life.1,
             Part::Converge(p) => p.ms,
             Part::Ripple(p) => p.count.saturating_sub(1) * p.interval + p.ms,
-            Part::Sink(p) => p.lasting + (p.height * 1000).div_ceil(p.speed.max(1)),
+            Part::Sink(p) => {
+                let fall = (p.height * 1000).div_ceil(p.speed.max(1));
+                p.lasting + p.life.map_or(fall, |life| life.min(fall))
+            }
             Part::Flash(p) => p.ms + p.fade,
             Part::Void(p) => p.open + p.hold + p.close,
             Part::Steps(p) => {
@@ -730,6 +776,9 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
             percent(out, "flicker", p.flicker);
+            if let Some(forks) = &p.forks {
+                ramp(out, "forks' colors", forks.colors.is_empty());
+            }
             if let Some(light) = p.light {
                 if light.every == 0 {
                     out.push("its light is on every 0th cell, which is none; leave it out instead".to_string());
@@ -767,6 +816,9 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             }
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
+            if let Some(light) = p.light {
+                percent(out, "light's strength", light.strength);
+            }
         }
         Part::Ripple(p) => {
             if p.count == 0 {
@@ -787,10 +839,16 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.speed == 0 {
                 out.push("its particles fall at no speed, so they never land".to_string());
             }
+            if p.life == Some(0) {
+                out.push("its particles live no time, so they never show".to_string());
+            }
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
         }
         Part::Flash(p) => {
+            if p.glyph.is_none() && p.fg.is_none() && p.bg.is_none() && p.light.is_none() {
+                out.push("it changes no glyph, fg or bg and sheds no light, so it shows nothing".to_string());
+            }
             if let Some(light) = p.light {
                 percent(out, "light's strength", light.strength);
             }
@@ -825,6 +883,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
                     out.push(format!("its ghost is gone at {} before it appears at {}", ghost.until, ghost.from));
                 }
                 ramp(out, "ghost's glyphs", ghost.glyphs.is_empty());
+                ramp(out, "ghost's colors", ghost.colors.is_empty());
             }
         }
     }
@@ -928,46 +987,69 @@ mod tests {
         Rgb::new(255, 255, 255)
     }
 
-    /// Delve's five staff and wand looks, written as its spec reads them,
+    /// Delve's five looks, written as its spec and mockups play them,
     /// load: the parts are enough to say them.
     #[test]
     fn delves_five_looks_load() {
         let looks = five();
         assert_eq!(looks.len(), 5);
         let lightning = looks.get(looks.expect("lightning"));
-        let Part::Path(path) = &lightning.parts[1] else { panic!("lightning's second part is its path") };
-        assert_eq!((path.pace, path.glyphs.len(), path.reroll, path.head, path.life, path.flicker), (14, 8, 45, None, 460, 35));
-        assert_eq!(path.forks, Some(Forks { count: 4, length: 2, life: 368 }));
+        let kinds: Vec<_> = lightning.parts.iter().map(Part::kind).collect();
+        assert_eq!(kinds, ["Flash", "Path", "Flash", "Tint", "Spray"]);
+        let Part::Flash(origin) = &lightning.parts[0] else { unreachable!() };
+        assert_eq!((origin.on, origin.glyph, origin.fg, origin.light.map(|l| l.radius)), (On::Origin, None, None, Some(30)), "a light alone");
+        let Part::Path(path) = &lightning.parts[1] else { unreachable!() };
+        assert_eq!((path.pace, path.glyphs.len(), path.by_age, path.reroll, path.head, path.life, path.flicker), (14, 8, false, 45, None, 460, 35));
+        assert_eq!(path.forks.as_ref().map(|f| (f.count, f.length, f.life, f.colors.len())), Some((4, 2, 368, 2)));
         assert_eq!(path.light.map(|l| (l.every, l.radius)), Some((2, 30)));
         assert!(path.head_light.is_none(), "the head has no light of its own");
-        let Part::Flash(flash) = &lightning.parts[2] else { panic!("then a flash on whoever is struck") };
-        assert_eq!((flash.start.at, flash.on, flash.fg, flash.ms), (Moment::Reached, On::Struck, white(), 140));
-        let Part::Spray(sparks) = &lightning.parts[3] else { panic!("and a spray of sparks") };
-        assert_eq!(sparks.count, 12);
+        let Part::Flash(flash) = &lightning.parts[2] else { unreachable!() };
+        assert_eq!((flash.start.at, flash.on, flash.fg, flash.ms), (Moment::Reached, On::Struck, Some(white()), 140));
+        let Part::Tint(fade) = &lightning.parts[3] else { unreachable!() };
+        assert_eq!(fade.start, Start { at: Moment::Reached, after: 140 }, "then fades from cyan");
+        let Part::Spray(sparks) = &lightning.parts[4] else { unreachable!() };
+        assert_eq!((sparks.count, sparks.speed, sparks.light.is_some()), (12, (80, 220), true));
 
         let blinking = looks.get(looks.expect("blinking"));
         let kinds: Vec<_> = blinking.parts.iter().map(Part::kind).collect();
-        assert_eq!(kinds, ["Actor", "Spray", "Path", "Converge", "Actor"]);
-        let Part::Converge(converge) = &blinking.parts[3] else { unreachable!() };
-        assert_eq!((converge.count, converge.ms, converge.on), (12, 230, On::Stop));
+        assert_eq!(kinds, ["Actor", "Flash", "Spray", "Path", "Converge", "Actor", "Flash"]);
+        let Part::Actor(leaving) = &blinking.parts[0] else { unreachable!() };
+        let ghost = leaving.ghost.as_ref().expect("a ghost where it stood");
+        assert_eq!((ghost.at, ghost.glyphs.as_slice(), ghost.colors[0]), (On::Origin, [Face::Own, Face::Glyph('∙')].as_slice(), Hue::Own));
+        let Part::Path(streak) = &blinking.parts[3] else { unreachable!() };
+        assert_eq!((streak.start.after, streak.pace, streak.by_age), (160, 7, true), "the streak waits for the dissolve");
+        let Part::Converge(converge) = &blinking.parts[4] else { unreachable!() };
+        assert_eq!((converge.count, converge.ms, converge.on, converge.light.is_some()), (12, 230, On::Stop, true));
+        let Part::Actor(forming) = &blinking.parts[5] else { unreachable!() };
+        assert_eq!((forming.hide, forming.ghost.as_ref().map(|g| (g.from, g.until))), (Some(Hide::For(220)), Some((0, 220))));
 
         let tunneling = looks.get(looks.expect("tunneling"));
         let Part::Steps(steps) = &tunneling.parts[1] else { panic!("tunneling steps over its cells") };
-        assert_eq!((steps.on, steps.delay), (On::Cells, 28));
-        assert!(matches!(&steps.parts[1], Part::Spray(s) if s.count == 5 && s.spread.is_some() && s.gravity > 0));
-        assert!(matches!(&steps.parts[2], Part::Tint(t) if t.ms == 1400));
+        assert_eq!((steps.start.at, steps.on, steps.delay), (Moment::Arrived, On::Cells, 28), "the walls crack once the bolt arrives");
+        assert!(matches!(&steps.parts[1], Part::Spray(s) if s.count == 5 && s.spread == Some(100) && s.speed == (100, 250) && s.gravity > 0));
+        assert!(matches!(&steps.parts[2], Part::Ripple(r) if (r.from, r.to, r.ms) == (10, 10, 300)), "the walls beside glow");
+        assert!(matches!(&steps.parts[3], Part::Tint(t) if t.ms == 1400));
 
         let slowness = looks.get(looks.expect("slowness"));
         assert!(matches!(&slowness.parts[0], Part::Path(p) if p.pace == 28 && p.glyphs.len() == 2 && p.head.is_some() && p.life == 300));
         assert!(matches!(&slowness.parts[1], Part::Ripple(r) if (r.count, r.interval, r.from, r.to, r.ms) == (3, 350, 10, 45, 900)));
-        assert!(matches!(&slowness.parts[2], Part::Sink(s) if (s.every, s.lasting) == (110, 1500)));
+        assert!(matches!(&slowness.parts[2], Part::Sink(s) if (s.every, s.lasting, s.spread, s.speed, s.life) == (110, 1500, 15, 12, Some(900))));
 
         let teleport = looks.get(looks.expect("teleport other"));
+        let Part::Actor(taken) = &teleport.parts[1] else { unreachable!() };
+        let ghost = taken.ghost.as_ref().expect("a ghost where it was struck");
+        assert_eq!(
+            (ghost.until, ghost.glyphs.as_slice(), ghost.colors[0]),
+            (310, [Face::Own].as_slice(), Hue::Own),
+            "its own glyph, darkening from its own colour"
+        );
         assert!(matches!(&teleport.parts[2], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at) == (160, 300, 26, 50)));
-        assert!(matches!(&teleport.parts[4], Part::Spray(s) if s.count == 18 && s.start == Start { at: Moment::Arrived, after: 460 }));
+        assert_eq!(160 + 300 * 50 / 100, ghost.until, "the ghost ends as the void hides its centre");
+        assert!(matches!(&teleport.parts[3], Part::Flash(f) if f.glyph == Some('*') && f.light.is_some()));
+        assert!(matches!(&teleport.parts[4], Part::Spray(s) if s.count == 18 && s.speed == (60, 200) && s.start == Start { at: Moment::Arrived, after: 460 }));
     }
 
-    /// A file with four broken looks is refused once, with one line for
+    /// A file with five broken looks is refused once, with one line for
     /// each, every line naming the look and the part.
     #[test]
     fn every_problem_in_a_look_file_is_refused_at_once_by_name() {
@@ -976,13 +1058,15 @@ mod tests {
             (name: "fan", parts: [Spray(on: User, count: 3, spread: 400, speed: (1, 2), life: (1, 2), glyphs: ['*'], colors: [(r: 1, g: 2, b: 3)])]),
             (name: "idle", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9), Steps(on: Cells, delay: 20, parts: [])]),
             (name: "shrink", parts: [Ripple(on: Origin, count: 2, interval: 9, from: 30, to: 10, ms: 50, bg: (r: 1, g: 2, b: 3), percent: 40)]),
+            (name: "blank", parts: [Flash(on: Origin, ms: 60)]),
         ]"#;
         let Err(ContentError::Invalid(lines)) = load(text, &Names::new()) else { panic!("the file is refused") };
-        assert_eq!(lines.len(), 4, "{lines:#?}");
+        assert_eq!(lines.len(), 5, "{lines:#?}");
         assert!(lines[0].starts_with("grey: part 1 (Spray): ") && lines[0].contains("colors"), "{}", lines[0]);
         assert!(lines[1].starts_with("fan: part 1 (Spray): ") && lines[1].contains("400"), "{}", lines[1]);
         assert!(lines[2].starts_with("idle: part 2 (Steps): ") && lines[2].contains("no parts"), "{}", lines[2]);
         assert!(lines[3].starts_with("shrink: part 1 (Ripple): ") && lines[3].contains("shrink"), "{}", lines[3]);
+        assert!(lines[4].starts_with("blank: part 1 (Flash): ") && lines[4].contains("shows nothing"), "{}", lines[4]);
     }
 
     /// An ability's look is a look's name, resolved at load, or the inline
@@ -1032,11 +1116,13 @@ mod tests {
         let looks = five();
         let lightning = looks.get(looks.expect("lightning"));
         let phases: Vec<_> = (0..lightning.parts.len()).map(|i| lightning.phase_of(i)).collect();
-        assert_eq!(phases, [LookPhase::Flight; 4], "an origin flash, the path, and a flash and sparks as it reaches whoever it strikes");
+        assert_eq!(phases, [LookPhase::Flight; 5], "an origin flash, the path, and a flash, a fade and sparks as it reaches whoever it strikes");
 
         let blinking = looks.get(looks.expect("blinking"));
         let phases: Vec<_> = (0..blinking.parts.len()).map(|i| blinking.phase_of(i)).collect();
-        assert_eq!(phases, [LookPhase::Flight, LookPhase::Flight, LookPhase::Flight, LookPhase::Impact, LookPhase::Impact]);
+        let flight = LookPhase::Flight;
+        let impact = LookPhase::Impact;
+        assert_eq!(phases, [flight, flight, flight, flight, impact, impact, impact], "dissolve and streak, then converge and form at the far end");
 
         let teleport = looks.get(looks.expect("teleport other"));
         assert!((1..teleport.parts.len()).all(|i| teleport.phase_of(i) == LookPhase::Impact), "the creature is gone when its void opens");
@@ -1054,20 +1140,29 @@ mod tests {
     fn a_looks_duration_is_the_latest_end_of_its_parts() {
         let looks = five();
         let lightning = looks.get(looks.expect("lightning"));
-        // 10 cells at 14 a cell, then 460 for the last cell to fade.
+        // 10 cells at 14 a cell, then 460 for the last cell to fade, as
+        // long as the flash and the fade from cyan on a creature struck there.
         assert_eq!(lightning.duration_ms(10, 0), 140 + 460);
+        assert_eq!(lightning.duration_ms(10, 0), 140 + 140 + 320);
 
         let teleport = looks.get(looks.expect("teleport other"));
         // 5 cells at 12, then the sparkles 460 after arriving, at most 520 long.
         assert_eq!(teleport.duration_ms(5, 0), 60 + 460 + 520);
 
         let tunneling = looks.get(looks.expect("tunneling"));
-        // 6 cells, the last stepping 5 × 28 in, its haze 1400 long.
-        assert_eq!(tunneling.duration_ms(6, 6), 5 * 28 + 1400);
+        // A bolt of 3 cells at 8 arrives at 24, then 6 cells dug, the last
+        // stepping 5 × 28 in, its haze 1400 long.
+        assert_eq!(tunneling.duration_ms(3, 6), 24 + 5 * 28 + 1400);
 
         let slowness = looks.get(looks.expect("slowness"));
-        // 4 cells at 28, then motes for 1500, the last taking 500 to fall,
-        // outlasting three rings 350 apart each 900 long, done at 1600.
-        assert_eq!(slowness.duration_ms(4, 0), 112 + 1500 + 500);
+        // 4 cells at 28, then motes for 1500, the last living its 900
+        // before it could fall its 1250, outlasting three rings 350 apart
+        // each 900 long, done at 1600.
+        assert_eq!(slowness.duration_ms(4, 0), 112 + 1500 + 900);
+
+        let blinking = looks.get(looks.expect("blinking"));
+        // The streak waits 160 for the dissolve, crosses 5 cells at 7, and
+        // its last cell fades over 420, after the form at the far end.
+        assert_eq!(blinking.duration_ms(5, 0), 160 + 35 + 420);
     }
 }
