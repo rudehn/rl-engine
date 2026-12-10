@@ -29,7 +29,8 @@
 //   before: (glyph, fg, bg)
 //   hide: For(ms) | Throughout
 //   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
-//   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone
+//   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone;
+//     inside a Steps, (after:) past its step
 //
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
 // second), percents 0 to 100, colours (r:, g:, b:). A light's strength is

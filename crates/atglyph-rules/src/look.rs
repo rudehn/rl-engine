@@ -49,7 +49,8 @@
 //!   before: (glyph, fg, bg)
 //!   hide: For(ms) | Throughout
 //!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
-//!   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone
+//!   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone;
+//!     inside a Steps, (after:) past its step
 //! ```
 //!
 //! Parts draw in the order written, a later one over an earlier, and each
@@ -259,7 +260,9 @@ pub struct PathPart {
     pub head: Option<char>,
     /// Whether a cell is drawn, and lit, only once the head has left it, a
     /// pace after it reached it, its age still counted from then: a trail
-    /// with no head to see. The arrival is the same either way.
+    /// with no head to see. The head stops on the last cell and never
+    /// leaves it, so that cell is never drawn, and a branch leaves and runs
+    /// beside only cells already drawn. The arrival is the same either way.
     #[serde(default)]
     pub behind: bool,
     /// The colour ramp, from fresh to old.
@@ -451,7 +454,8 @@ pub struct Flash {
     pub light: Option<Glare>,
     /// The moment it is gone, whatever its own time says, counted as a
     /// start is: `(at: Arrived, after: 260)` ends it 260 after the path
-    /// arrives, however long the path; absent, it plays out its time.
+    /// arrives, however long the path; inside a step, only `after`, past
+    /// the step; absent, it plays out its time.
     #[serde(default)]
     pub ends: Option<Start>,
 }
@@ -721,7 +725,8 @@ impl Part {
     /// `path_cells` and over `cells` listed cells.
     fn span(&self, path_cells: u32, cells: u32) -> u32 {
         match self {
-            Part::Path(p) => p.pace * path_cells + p.life.max(p.forks.as_ref().map_or(0, |f| f.life)),
+            // Behind its head, the last cell, where the head stops, never shows.
+            Part::Path(p) => p.pace * path_cells.saturating_sub(u32::from(p.behind)) + p.life.max(p.forks.as_ref().map_or(0, |f| f.life)),
             Part::Spray(p) => p.life.1,
             Part::Converge(p) => p.ms,
             Part::Ripple(p) => p.count.saturating_sub(1) * p.interval + p.ms,
@@ -731,10 +736,7 @@ impl Part {
             }
             Part::Flash(p) => p.ms + p.fade,
             Part::Void(p) => p.open + p.hold + p.close,
-            Part::Steps(p) => {
-                let last = p.parts.iter().map(|s| s.start().after + s.span(path_cells, cells)).max().unwrap_or(0);
-                cells.saturating_sub(1) * p.delay + last
-            }
+            Part::Steps(_) => self.end(0, path_cells, cells, &|ends| ends.after),
             Part::Tint(p) => p.ms,
             Part::Actor(p) => {
                 let hidden = match p.hide {
@@ -743,6 +745,40 @@ impl Part {
                 };
                 hidden.max(p.ghost.as_ref().map_or(0, |g| g.until))
             }
+        }
+    }
+
+    /// Milliseconds to when it ends, begun at `begins`: its own time, or
+    /// the moment it is cut at, whichever comes first, `moment` saying when
+    /// a moment comes on the clock `begins` is on. Inside a step every
+    /// moment is the step's, so a part there is cut its `after` past it.
+    fn end(&self, begins: u32, path_cells: u32, cells: u32, moment: &dyn Fn(Start) -> u32) -> u32 {
+        let cut = |own: u32| self.cut_at().map_or(own, |ends| own.min(moment(ends)));
+        match self {
+            Part::Actor(p) => {
+                // The ghost is cut, never the hide.
+                let hidden = match p.hide {
+                    Some(Hide::For(ms)) => ms,
+                    Some(Hide::Throughout) | None => 0,
+                };
+                (begins + hidden).max(p.ghost.as_ref().map_or(begins, |g| cut(begins + g.until)))
+            }
+            Part::Steps(p) => {
+                let last = p.parts.iter().map(|s| s.end(s.start().after, path_cells, cells, &|ends| ends.after)).max().unwrap_or(0);
+                begins + cells.saturating_sub(1) * p.delay + last
+            }
+            _ => cut(begins + self.span(path_cells, cells)),
+        }
+    }
+
+    /// The moment it is gone whatever its own time says, if it states one:
+    /// a path's, a flash's or an actor's ghost's `ends`.
+    fn cut_at(&self) -> Option<Start> {
+        match self {
+            Part::Path(p) => p.ends,
+            Part::Flash(p) => p.ends,
+            Part::Actor(p) => p.ghost.as_ref().and_then(|g| g.ends),
+            _ => None,
         }
     }
 }
@@ -825,21 +861,7 @@ impl LookDef {
     /// own time, or the moment it `ends`, whichever comes first.
     fn end_ms(&self, index: usize, path_cells: u32, cells: u32) -> u32 {
         let part = &self.parts[index];
-        let begins = self.moment_ms(part.start(), path_cells);
-        let ends = |own: u32, cut: Option<Start>| cut.map_or(own, |cut| own.min(self.moment_ms(cut, path_cells)));
-        match part {
-            Part::Path(p) => ends(begins + part.span(path_cells, cells), p.ends),
-            Part::Flash(p) => ends(begins + part.span(path_cells, cells), p.ends),
-            Part::Actor(p) => {
-                let hidden = match p.hide {
-                    Some(Hide::For(ms)) => ms,
-                    Some(Hide::Throughout) | None => 0,
-                };
-                let ghost = p.ghost.as_ref().map_or(begins, |g| ends(begins + g.until, g.ends));
-                (begins + hidden).max(ghost)
-            }
-            _ => begins + part.span(path_cells, cells),
-        }
+        part.end(self.moment_ms(part.start(), path_cells), path_cells, cells, &|ends| self.moment_ms(ends, path_cells))
     }
 
     /// Milliseconds from the look's start to `start` along a path of
@@ -886,6 +908,9 @@ fn problems(look: &LookDef) -> Vec<String> {
                 }
                 if sub.start().at != Moment::Begin {
                     by_sub.push("a step's part starts from its step, so it waits only with after".to_string());
+                }
+                if sub.cut_at().is_some_and(|ends| ends.at != Moment::Begin) {
+                    by_sub.push("a step's part ends from its step, so its ends gives only after".to_string());
                 }
                 said.extend(by_sub.into_iter().map(|e| format!("sub-part {} ({}): {e}", j + 1, sub.kind())));
             }
@@ -1512,5 +1537,40 @@ mod tests {
             parts: vec![Part::Tint(Tint { start: Start::default(), on: On::Origin, fg: Some(white()), bg: None, percent: 50, fg_percent: None, ms: 100 })],
         };
         assert_eq!(flash.hold_ms(LookPhase::Flight, 0, 0), 100, "with no path, the flight holds until its parts end");
+    }
+
+    /// A part of a run of steps cut by its `ends` is counted to its cut,
+    /// as it is drawn, each step's cut that long after its step comes;
+    /// and one cut at a moment of the head is refused, since inside a step
+    /// every moment is the step's.
+    #[test]
+    fn a_steps_part_cut_by_its_ends_is_counted_to_its_cut() {
+        let steps = |ends: &str| {
+            format!(
+                r#"[(name: "s", parts: [Path(pace: 10, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 20),
+                    Steps(start: (at: Arrived), on: Cells, delay: 30, parts: [Flash(on: Cells, glyph: '*', ms: 500, ends: {ends})])])]"#
+            )
+        };
+        let looks = load(&steps("(after: 100)"), &Names::new()).expect("a cut step loads");
+        let look = looks.get(looks.expect("s"));
+        // 2 cells at 10, then the third of 3 steps 2 × 30 in, its flash cut 100 after it.
+        assert_eq!(look.duration_ms(2, 3), 20 + 60 + 100);
+        assert_eq!(look.phase_ms(LookPhase::Impact, 2, 3), 60 + 100);
+        let Err(ContentError::Invalid(lines)) = load(&steps("(at: Arrived, after: 100)"), &Names::new()) else {
+            panic!("a cut at the head's moment is refused")
+        };
+        assert!(lines.len() == 1 && lines[0].starts_with("s: part 2 (Steps): sub-part 1 (Flash): ") && lines[0].contains("ends"), "{lines:?}");
+    }
+
+    /// A path drawn behind its head never shows the cell it stops on, so
+    /// it is over once the cell before has lived its life.
+    #[test]
+    fn a_path_drawn_behind_its_head_ends_as_the_cell_before_its_last_fades() {
+        let looks = five();
+        let teleport = looks.get(looks.expect("teleport other"));
+        // 10 cells at 12: the ninth left at 120, fading over 280.
+        assert_eq!(teleport.phase_ms(LookPhase::Flight, 10, 0), 9 * 12 + 280);
+        let lightning = looks.get(looks.expect("lightning"));
+        assert_eq!(lightning.phase_ms(LookPhase::Flight, 10, 0), 10 * 14 + 460, "and one drawn on its head fades from its last");
     }
 }
