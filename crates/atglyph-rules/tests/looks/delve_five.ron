@@ -31,9 +31,10 @@
 //   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
 //
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
-// second), strengths and percents 0 to 100, colours (r:, g:, b:). A glyph
-// ramp steps evenly; a colour ramp glides between evenly spaced stops, and
-// so does a flash's light's strength, up to 200.
+// second), percents 0 to 100, colours (r:, g:, b:). A light's strength is
+// a percent of its colour, 0 to 100, but a flash's, a ramp of them, may
+// reach 200. A glyph ramp steps evenly; a colour ramp glides between evenly
+// spaced stops, and so does a flash's light's strength.
 // Parts draw in the order written, a later one over an earlier, and each
 // part of a Steps over every step's cell before the next part.
 //
@@ -73,7 +74,10 @@
     (
         name: "blinking",
         parts: [
-            Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 160, glyphs: [Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
+            // Coming apart where it stood: its own glyph until halfway, then a
+            // mote, its colour reaching cyan two thirds of the way.
+            Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 107, glyphs: [Own, Own, Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
+            Actor(on: User, ghost: (at: Origin, from: 107, until: 160, glyphs: [Glyph('∙')], colors: [Rgb(r: 130, g: 240, b: 255)])),
             Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [0, 60])),
             Spray(
                 on: Origin,
@@ -93,6 +97,23 @@
                 life: 420,
                 light: (every: 1, color: (r: 130, g: 240, b: 255), radius: 10, strength: 35),
             ),
+            // Put back together where it lands, under the motes drawn in: a
+            // mote for the first 45 percent of its time, then its own glyph, cyan
+            // whitening to its own colour.
+            Actor(
+                start: (at: Arrived),
+                on: User,
+                hide: For(220),
+                ghost: (
+                    at: Stop,
+                    until: 220,
+                    glyphs: [
+                        Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'),
+                        Own, Own, Own, Own, Own, Own, Own, Own, Own, Own, Own,
+                    ],
+                    colors: [Rgb(r: 130, g: 240, b: 255), Own],
+                ),
+            ),
             Converge(
                 start: (at: Arrived),
                 on: Stop,
@@ -103,7 +124,6 @@
                 colors: [(r: 130, g: 240, b: 255), (r: 255, g: 255, b: 255)],
                 light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: 50),
             ),
-            Actor(start: (at: Arrived), on: User, hide: For(220), ghost: (at: Stop, until: 220, glyphs: [Glyph('∙'), Own], colors: [Rgb(r: 130, g: 240, b: 255), Own])),
             // Falling from 80 to 32 over 220 ms, then held to 260: a stop every 20.
             Flash(start: (at: Arrived), on: Stop, ms: 260, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [80, 76, 71, 67, 63, 58, 54, 49, 45, 41, 36, 32, 32, 32])),
         ],
@@ -173,7 +193,10 @@
                 light: (every: 1, color: (r: 195, g: 115, b: 255), radius: 10, strength: 30),
             ),
             Void(start: (at: Arrived), on: Struck, radius: 26, open: 160, close: 300, bg: (r: 4, g: 0, b: 10), rim: '·', rim_color: (r: 195, g: 115, b: 255), hides_at: 50),
-            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, until: 310, colors: [Own, Rgb(r: 60, g: 40, b: 90), Rgb(r: 50, g: 35, b: 80)])),
+            // Not seen where it was sent until the look is over; in the void, its
+            // own glyph darkening as the void opens, then dim until it is taken.
+            Actor(start: (at: Arrived), on: Struck, hide: Throughout, ghost: (at: Struck, until: 160, colors: [Own, Rgb(r: 60, g: 40, b: 90)])),
+            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, from: 160, until: 310, colors: [Rgb(r: 50, g: 35, b: 80)])),
             Flash(
                 start: (at: Arrived, after: 460),
                 on: Struck,

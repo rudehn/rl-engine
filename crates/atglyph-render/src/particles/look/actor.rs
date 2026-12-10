@@ -1,0 +1,376 @@
+//! Actors: who a look keeps the map from drawing, and the ghosts it draws
+//! in their place.
+//!
+//! A part on the user or on whoever was struck hides that actor by who it
+//! is, wherever it stands, so a body the use carried off before its impact
+//! played is not seen where it went; its ghost is drawn where the look
+//! says, at the cell it left, where it stopped or where it was struck,
+//! changing through its ramps as it comes apart or forms. A void takes
+//! whoever stands at its centre from [`Void::hides_ms`] until it has
+//! closed, a ghost drawn there with them.
+
+use atglyph_bevy::Anchor;
+use atglyph_core::Point;
+use atglyph_grid::Rgb;
+use atglyph_rules::look::{ActorPart, Face, Hide, Hue, On, Part, Void};
+use bevy::prelude::Entity;
+
+use super::{Shown, Stage, ramp_color, ramp_glyph};
+use crate::particles::Spark;
+
+/// What `p` draws at `ms` of the look's clock: each of its actors' ghosts,
+/// from its `from` to its `until`, its glyph and colour `f` of the way along
+/// their ramps, `Own` the actor's own as it was cued. A ghost whose ramps
+/// name an actor's own look and whose actor had none is not drawn, nor one
+/// on a void's centre once the void has taken it.
+pub(super) fn frame(p: &ActorPart, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
+    let Some(ghost) = &p.ghost else { return };
+    let span = ghost.until.saturating_sub(ghost.from).max(1) as f32;
+    for who in stage.whose(p.on) {
+        let Some(cell) = ghost_cell(ghost.at, &who, stage) else { continue };
+        let age = ms - stage.begins(p.start, who.at) - ghost.from as f32;
+        if age < 0.0 || age >= span || is_taken(stage, cell, ms) {
+            continue;
+        }
+        let own = stage.own(&who);
+        let glyphs: Option<Vec<char>> = ghost
+            .glyphs
+            .iter()
+            .map(|g| match g {
+                Face::Own => own.map(|o| o.glyph),
+                Face::Glyph(c) => Some(*c),
+            })
+            .collect();
+        let colors: Option<Vec<Rgb>> = ghost
+            .colors
+            .iter()
+            .map(|c| match c {
+                Hue::Own => own.map(|o| rgb(o.color)),
+                Hue::Rgb(c) => Some(*c),
+            })
+            .collect();
+        let (Some(glyphs), Some(colors)) = (glyphs, colors) else { continue };
+        let f = age / span;
+        out.sparks.push(Spark { at: cell, glyph: ramp_glyph(&glyphs, f), color: ramp_color(&colors, f), sighted: true, ..Spark::default() });
+    }
+}
+
+/// Adds to `out` each of `p`'s actors it hides at `ms`: from its start for
+/// its time, or until its phase is `over`.
+pub(super) fn hides(p: &ActorPart, stage: &Stage<'_>, ms: f32, over: bool, out: &mut Vec<Entity>) {
+    let Some(hide) = p.hide else { return };
+    for who in stage.whose(p.on) {
+        let Some(entity) = who.follow else { continue };
+        let begins = stage.begins(p.start, who.at);
+        let hidden = ms >= begins
+            && match hide {
+                Hide::For(lasts) => ms < begins + lasts as f32,
+                Hide::Throughout => !over,
+            };
+        if hidden {
+            out.push(entity);
+        }
+    }
+}
+
+/// Adds to `out` whoever a void on an actor has taken at `ms`: from
+/// [`Void::hides_ms`] until it has closed.
+pub(super) fn taken(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Vec<Entity>) {
+    for who in stage.whose(p.on) {
+        let Some(entity) = who.follow else { continue };
+        if takes(p, ms - stage.begins(p.start, who.at)) {
+            out.push(entity);
+        }
+    }
+}
+
+/// Whether a void `age` ms into its time has taken whoever stands at its
+/// centre.
+fn takes(p: &Void, age: f32) -> bool {
+    age >= p.hides_ms() as f32 && age < (p.open + p.hold + p.close) as f32
+}
+
+/// Whether a void of the look playing now has taken what stands on `cell`,
+/// its centre, at `ms`.
+fn is_taken(stage: &Stage<'_>, cell: Point, ms: f32) -> bool {
+    stage.staged.def.parts.iter().enumerate().any(|(index, part)| match part {
+        Part::Void(p) if stage.staged.plays(index) => {
+            stage.places(p.on).into_iter().any(|centre| centre == cell && takes(p, ms - stage.begins(p.start, centre)))
+        }
+        _ => false,
+    })
+}
+
+/// The cell a ghost `at` is drawn on for `who`: where the user stood,
+/// where the use stopped, or where `who` was struck.
+pub(super) fn ghost_cell(at: On, who: &Anchor, stage: &Stage<'_>) -> Option<Point> {
+    match at {
+        On::Origin => Some(stage.staged.scene.origin),
+        On::Stop => stage.staged.scene.stop,
+        On::Struck => Some(who.at),
+        On::User | On::Cells | On::Path => None,
+    }
+}
+
+/// `c` as the 8-bit sRGB a ramp mixes.
+fn rgb(c: bevy::prelude::Color) -> Rgb {
+    let s = c.to_srgba();
+    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Rgb::new(ch(s.red), ch(s.green), ch(s.blue))
+}
+
+#[cfg(test)]
+mod tests {
+    use atglyph_bevy::prelude::*;
+    use atglyph_core::Point;
+    use atglyph_rules::{LookId, LookPhase};
+    use bevy::prelude::*;
+
+    use super::super::tests::{beat, drawn_at, east, fixed, looks, on_path, playing};
+    use super::super::{LookBeat, Own, Scene};
+    use crate::map_view::Glyph;
+    use crate::particles::Particles;
+
+    const GOBLIN: Color = Color::srgb(90.0 / 255.0, 200.0 / 255.0, 90.0 / 255.0);
+
+    /// Someone to hide, as the map would draw it.
+    fn someone() -> Entity {
+        Entity::from_raw_u32(7).unwrap()
+    }
+
+    /// The one look in `parts`, played whole over `scene`.
+    fn whole(parts: &str, scene: Scene) -> LookBeat {
+        beat(&format!(r#"[(name: "a", parts: [{parts}])]"#), LookPhase::Whole, scene)
+    }
+
+    /// Delve's five.
+    const FIVE: &str = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+
+    /// `phase` of the look `look` cued by `user` from `origin` along `path`,
+    /// striking `struck` and covering `cells`.
+    fn cue(look: LookId, phase: LookPhase, user: (Entity, Point), path: Vec<Point>, struck: Vec<Anchor>, cells: Vec<Point>) -> Cued {
+        let stop = path.last().copied();
+        let (who, origin) = user;
+        Cued { actor: who, cue: Cue::Look { look, phase, user: Anchor::on(who, origin), origin, path, stop, struck, cells } }
+    }
+
+    /// The look named `name` in what `app` registered.
+    fn named(app: &App, name: &str) -> LookId {
+        app.world().resource::<atglyph_bevy::Registries>().looks.expect(name)
+    }
+
+    /// Through the plugin: an actor a look hides is not drawn where it
+    /// stands, even once it has moved, until the hide's time is up, and
+    /// is drawn again after it.
+    #[test]
+    fn a_hidden_actor_is_not_drawn_at_its_cell_until_its_time_and_is_after() {
+        let (mut app, start, _, look) = playing(r#"[(name: "h", parts: [Actor(on: User, hide: For(200))])]"#, 8, false);
+        let (cell, moved_to) = (start.offset(2, 0), start.offset(2, 1));
+        let who = app.world_mut().spawn((Actor, Position(cell), Glyph::new('c', GOBLIN))).id();
+        app.update();
+        assert_eq!(drawn_at(&app, cell).glyph, 'c', "drawn before the look");
+        app.world_mut().write_message(cue(look, LookPhase::Whole, (who, cell), Vec::new(), Vec::new(), Vec::new()));
+        for frame in 0..18 {
+            if frame == 8 {
+                app.world_mut().get_mut::<Position>(who).unwrap().0 = moved_to;
+            }
+            app.update();
+            let here = if frame < 8 { cell } else { moved_to };
+            assert_ne!(drawn_at(&app, here).glyph, 'c', "hidden at frame {frame}, wherever it stands");
+        }
+        for _ in 0..5 {
+            app.update();
+        }
+        assert_eq!(drawn_at(&app, moved_to).glyph, 'c', "and drawn once its time is up");
+        assert!(app.world().resource::<crate::map_view::Hiding>().0.is_empty(), "nobody hidden");
+    }
+
+    /// A ghost is drawn at its cell from its `from` to its `until`, its
+    /// glyph and colour going along their ramps, `Own` the actor's own as
+    /// cued; one whose actor had no look of its own is not drawn.
+    #[test]
+    fn a_ghost_is_drawn_at_its_cell_through_its_ramps_until_its_time() {
+        let parts = "Actor(on: User, ghost: (at: Origin, from: 100, until: 300, glyphs: [Own, Glyph('x')], colors: [Own, Rgb(r: 0, g: 0, b: 255)]))";
+        let origin = Point::new(0, 0);
+        let own = vec![Own { who: someone(), glyph: 'g', color: Color::srgb_u8(200, 0, 0) }];
+        let scene = Scene { user: Some(Anchor::on(someone(), origin)), own, ..on_path(east(4)) };
+        let ghost = whole(parts, scene.clone());
+        let at = |t: f32| ghost.frame(t, &fixed).into_iter().filter(|s| s.at == origin).map(|s| (s.glyph, s.color.to_srgba())).collect::<Vec<_>>();
+        assert!(at(0.099).is_empty(), "not before its from");
+        let first = at(0.1);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, 'g', "its own glyph");
+        assert!((first[0].1.red - 200.0 / 255.0).abs() < 1e-3 && first[0].1.blue < 1e-3, "in its own colour");
+        let late = at(0.25);
+        assert_eq!(late[0].0, 'x', "the ramp's second glyph in its second half");
+        assert!((late[0].1.red - 50.0 / 255.0).abs() < 2e-3 && (late[0].1.blue - 191.25 / 255.0).abs() < 2e-3, "three quarters to blue: {:?}", late[0].1);
+        assert!(at(0.3).is_empty(), "gone at its until");
+        let faceless = whole(parts, Scene { own: Vec::new(), ..scene });
+        assert!(faceless.frame(0.2, &fixed).is_empty(), "no ghost of one with no look of its own");
+    }
+
+    /// A void takes whoever stands at its centre once `hides_at` of its
+    /// close has passed, hiding them until it has closed, and a ghost
+    /// drawn there is gone with them, whatever its `until`.
+    #[test]
+    fn a_void_hides_its_centres_actor_once_its_close_passes_hides_at() {
+        let target = Point::new(5, 0);
+        let parts = "Void(on: Struck, radius: 20, open: 100, hold: 50, close: 100, bg: (r: 4, g: 0, b: 10), rim: 'o', rim_color: (r: 200, g: 100, b: 255), hides_at: 50),
+            Actor(on: Struck, ghost: (at: Struck, until: 400))";
+        let own = vec![Own { who: someone(), glyph: 'g', color: GOBLIN }];
+        let void = whole(parts, Scene { struck: vec![Anchor::on(someone(), target)], own, ..on_path(east(5)) });
+        // 100 open, 50 held and half the 100 close: 200.
+        for (t, hidden) in [(0.0, false), (0.199, false), (0.2, true), (0.249, true), (0.25, false)] {
+            assert_eq!(void.hides(t, false).contains(&someone()), hidden, "at {t}");
+        }
+        let ghost = |t: f32| void.frame(t, &fixed).into_iter().any(|s| s.at == target && s.glyph == 'g');
+        assert!(ghost(0.199) && !ghost(0.2) && !ghost(0.249), "its ghost taken with it");
+        assert!(ghost(0.25), "and drawn again once it has closed, as its until says");
+    }
+
+    /// Through the plugin, as the rules play it: a creature sent away is
+    /// moved before its impact plays, and it is not drawn where it went
+    /// while the look plays, only its ghost where it was struck until the
+    /// void takes it; it is drawn where it went once the look is over.
+    #[test]
+    fn a_teleported_actor_is_not_drawn_at_its_destination_before_the_look_reveals_it() {
+        let (mut app, start, me, _) = playing(FIVE, 8, false);
+        let look = named(&app, "teleport other");
+        let (struck_at, sent_to) = (start.offset(5, 0), start.offset(2, 3));
+        let goblin = app.world_mut().spawn((Actor, Position(struck_at), Glyph::new('g', GOBLIN))).id();
+        app.update();
+        let path: Vec<Point> = (1..=5).map(|x| start.offset(x, 0)).collect();
+        app.world_mut().write_message(cue(look, LookPhase::Impact, (me, start), path, vec![Anchor::on(goblin, struck_at)], Vec::new()));
+        app.world_mut().get_mut::<Position>(goblin).unwrap().0 = sent_to;
+        let mut ghosted = Vec::new();
+        let mut frames = 0;
+        while app.world().resource::<Particles>().is_playing() || frames == 0 {
+            app.update();
+            frames += 1;
+            assert_ne!(drawn_at(&app, sent_to).glyph, 'g', "not seen where it went at frame {frames}");
+            ghosted.push(drawn_at(&app, struck_at).glyph == 'g');
+        }
+        // 10 ms a frame: the ghost to 310, the look to 460 and its sparks' 520.
+        assert!(ghosted[..30].iter().all(|g| *g) && !ghosted[32..].iter().any(|g| *g), "its ghost until the void takes it: {ghosted:?}");
+        assert!((97..=100).contains(&frames), "the look over at 980 ms: {frames}");
+        app.update();
+        assert_eq!(drawn_at(&app, sent_to).glyph, 'g', "and seen where it went once it is");
+    }
+
+    /// Through the plugin, as the rules play it: a blink's user is not
+    /// drawn where it stood while its flight plays, the frame its landing
+    /// waits for among them, nor where it lands, until it has formed there
+    /// 220 ms after landing, when it is drawn as itself.
+    #[test]
+    fn a_blinks_user_is_hidden_from_its_flight_until_it_has_formed_where_it_lands() {
+        let (mut app, start, _, _) = playing(FIVE, 10, false);
+        let look = named(&app, "blinking");
+        let (origin, stop) = (start.offset(-3, 0), start.offset(3, 0));
+        let user = app.world_mut().spawn((Actor, Position(origin), Glyph::new('@', Color::WHITE))).id();
+        app.update();
+        let hidden = |app: &App| app.world().resource::<crate::map_view::Hiding>().hides(user);
+        let path: Vec<Point> = (1..=6).map(|x| origin.offset(x, 0)).collect();
+        app.world_mut().write_message(cue(look, LookPhase::Flight, (user, origin), path.clone(), Vec::new(), Vec::new()));
+        let mut flown = 0;
+        loop {
+            app.update();
+            flown += 1;
+            assert!(hidden(&app), "hidden in flight, at frame {flown}");
+            assert_ne!(drawn_at(&app, stop).glyph, '@', "and not at the stop");
+            if !app.world().resource::<Particles>().is_waited_on() {
+                break;
+            }
+        }
+        // 160 to come apart and 6 cells at 7: the use lands at 202.
+        assert!((20..=22).contains(&flown), "{flown}");
+        // The rules move it as it lands, and cue the impact.
+        app.world_mut().get_mut::<Position>(user).unwrap().0 = stop;
+        app.world_mut().write_message(cue(look, LookPhase::Impact, (user, origin), path, Vec::new(), Vec::new()));
+        for frame in 0..26 {
+            app.update();
+            assert_eq!(hidden(&app), frame < 22, "forming until 220, at frame {frame}");
+            assert_ne!(drawn_at(&app, origin).glyph, '@', "never back where it stood");
+        }
+        assert_eq!((drawn_at(&app, stop).glyph, drawn_at(&app, stop).fg), ('@', Color::WHITE), "and itself once formed");
+    }
+
+    /// Blinking's ghosts, as its mockup draws them: its own glyph where it
+    /// stood until halfway through coming apart, under the motes thrown
+    /// off it, then a mote; and where it lands a mote for 45 percent of the
+    /// 220 it takes to form, then its own glyph whitening.
+    #[test]
+    fn blinkings_ghosts_come_apart_and_form_as_its_mockup_does() {
+        let defs = looks(FIVE);
+        let id = defs.expect("blinking");
+        let (origin, stop) = (Point::new(0, 0), Point::new(6, 0));
+        let own = vec![Own { who: someone(), glyph: '@', color: Color::srgb_u8(240, 240, 240) }];
+        let scene = Scene { user: Some(Anchor::on(someone(), origin)), own, ..on_path(east(6)) };
+        let flight = LookBeat::new(id, Some(defs.get(id)), LookPhase::Flight, scene.clone());
+        let impact = LookBeat::new(id, Some(defs.get(id)), LookPhase::Impact, scene);
+        // A ghost is the first spark on its cell, under what is thrown.
+        let ghost = |beat: &LookBeat, t: f32, at: Point| beat.frame(t, &fixed).into_iter().find(|s| s.at == at).map(|s| (s.glyph, s.color.to_srgba()));
+        assert_eq!(ghost(&flight, 0.0, origin).map(|g| g.0), Some('@'));
+        assert_eq!(ghost(&flight, 0.079, origin).map(|g| g.0), Some('@'), "its own glyph until halfway");
+        assert_eq!(ghost(&flight, 0.081, origin).map(|g| g.0), Some('∙'), "then a mote");
+        let cyan = ghost(&flight, 0.107, origin).expect("cyan by two thirds").1;
+        assert!((cyan.red - 130.0 / 255.0).abs() < 2e-3 && (cyan.green - 240.0 / 255.0).abs() < 2e-3, "{cyan:?}");
+        let streak = flight.frame(0.25, &fixed);
+        assert!(streak.iter().any(|s| s.at == Point::new(5, 0)) && streak.iter().all(|s| s.at != stop), "nothing of the path on where it lands");
+        assert!(flight.lights(0.25, &fixed).iter().all(|l| l.at != stop), "nor its light");
+        assert_eq!(ghost(&impact, 0.0, stop).map(|g| g.0), Some('∙'));
+        assert_eq!(ghost(&impact, 0.098, stop).map(|g| g.0), Some('∙'));
+        assert_eq!(ghost(&impact, 0.1, stop).map(|g| g.0), Some('@'), "its own glyph from 45 percent");
+        assert!(impact.frame(0.221, &fixed).iter().all(|s| s.at != stop || s.glyph != '@'), "and none once formed");
+    }
+
+    /// Through the plugin, each of Delve's five, played whole along a path
+    /// running out of sight, striking a creature in sight and cutting the
+    /// cells at its end: nothing drawn or lit on a cell the player does not
+    /// see, slowness never tinting its target, and each over at its
+    /// duration and not before.
+    #[test]
+    fn each_of_delves_five_plays_to_its_duration_without_a_spark_off_the_seen_cells() {
+        let defs = looks(FIVE);
+        for name in ["lightning", "blinking", "tunneling", "slowness", "teleport other"] {
+            let (mut app, start, me, _) = playing(FIVE, 5, false);
+            let look = named(&app, name);
+            let path: Vec<Point> = (1..=9).map(|x| start.offset(x, 0)).collect();
+            let target = path[3];
+            let goblin = app.world_mut().spawn((Actor, Position(target), Glyph::new('g', GOBLIN))).id();
+            app.update();
+            let viewshed = app.world().get::<Viewshed>(me).unwrap().clone();
+            let near: Vec<Point> = (-8..=8).flat_map(|dy| (-8..=14).map(move |dx| start.offset(dx, dy))).collect();
+            let (seen, unseen): (Vec<Point>, Vec<Point>) = near.into_iter().partition(|p| viewshed.can_see(*p));
+            assert!(path.iter().any(|p| !viewshed.can_see(*p)) && viewshed.can_see(target), "{name}: the path runs out of sight past the target");
+            let before: Vec<_> = unseen.iter().map(|p| drawn_at(&app, *p)).collect();
+            let cells = path[6..].to_vec();
+            let struck = vec![Anchor::on(goblin, target)];
+            app.world_mut().write_message(cue(look, LookPhase::Whole, (me, start), path.clone(), struck, cells.clone()));
+            let lasts = defs.get(defs.expect(name)).duration_ms(path.len() as u32, cells.len() as u32);
+            let frames = (lasts / 10) as usize;
+            let mut changed = false;
+            for frame in 0..frames + 2 {
+                app.update();
+                let now: Vec<_> = unseen.iter().map(|p| drawn_at(&app, *p)).collect();
+                assert_eq!(now, before, "{name}: nothing drawn or lit out of sight at frame {frame}");
+                changed |= seen.iter().any(|p| drawn_at(&app, *p).glyph != '.' && *p != start && *p != target);
+                if frame + 2 < frames {
+                    assert!(app.world().resource::<Particles>().is_playing(), "{name}: still playing at frame {frame} of {frames}");
+                }
+            }
+            assert!(changed, "{name}: drawn where it is seen");
+            assert!(!app.world().resource::<Particles>().is_playing(), "{name}: over at {lasts} ms");
+        }
+        let target = Point::new(4, 0);
+        let slowness = LookBeat::new(
+            defs.expect("slowness"),
+            Some(defs.get(defs.expect("slowness"))),
+            LookPhase::Whole,
+            Scene { struck: vec![Anchor::cell(target)], ..on_path(east(9)) },
+        );
+        for ms in (0..1800).step_by(10) {
+            let on_it = slowness.frame(ms as f32 / 1000.0, &fixed).into_iter().filter(|s| s.at == target);
+            assert!(on_it.into_iter().all(|s| s.tint.is_none() && s.bg.is_none() && s.glow == 0.0), "slowness never dims its target, at {ms} ms");
+        }
+    }
+}

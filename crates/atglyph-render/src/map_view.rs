@@ -599,6 +599,7 @@ impl Plugin for MapViewPlugin {
             .init_resource::<Wavefronts>()
             .init_resource::<DrawnActors>()
             .init_resource::<Sliding>()
+            .init_resource::<Hiding>()
             .init_resource::<Flares>()
             .insert_resource(MapView::new(self.viewport).across(self.across))
             .add_systems(
@@ -757,6 +758,27 @@ impl Sliding {
     }
 }
 
+/// The actors a look playing keeps the map from drawing this frame,
+/// wherever they stand: refilled every frame by the particles, and empty
+/// when no look hides anyone.
+#[derive(Resource, Debug, Default)]
+pub struct Hiding(pub(crate) Vec<Entity>);
+
+impl Hiding {
+    /// Whether `who` is not drawn this frame.
+    pub fn hides(&self, who: Entity) -> bool {
+        self.0.contains(&who)
+    }
+}
+
+/// Where the actors are drawn this frame, by what plays over them: one
+/// parameter of [`Scene`]'s, so the map's system stays within Bevy's count.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Staging<'w> {
+    sliding: Option<Res<'w, Sliding>>,
+    hiding: Option<Res<'w, Hiding>>,
+}
+
 /// The tiles the map drew someone on this frame: every actor the player
 /// sees, the player among them, and none it only senses, refilled by
 /// `draw_map`.
@@ -827,13 +849,13 @@ pub struct Scene<'w, 's> {
     shown: Res<'w, ShownFields>,
     registries: Option<Res<'w, Registries>>,
     brightness: Option<Res<'w, CellBrightness>>,
-    sliding: Option<Res<'w, Sliding>>,
+    staging: Staging<'w>,
     rhythm: Rhythm<'w>,
 }
 
 /// Paints the viewport: lit where the player sees, dim where remembered.
 pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnActors>, scene: Scene) {
-    let Scene { time, view, map, look, knowledge, lighting, overlay, player, glyphs, sight, fields, shown, registries, brightness, sliding, rhythm } = &scene;
+    let Scene { time, view, map, look, knowledge, lighting, overlay, player, glyphs, sight, fields, shown, registries, brightness, staging, rhythm } = &scene;
     let now = time.elapsed_secs();
     let t = (now * ANIMATION_RATE).floor() / ANIMATION_RATE;
     let viewshed = player.single().ok();
@@ -895,8 +917,12 @@ pub(crate) fn draw_map(mut terminal: ResMut<Terminal>, mut actors: ResMut<DrawnA
     let mut drawn: Vec<(Point, i32)> = Vec::new();
     actors.0.clear();
     for (entity, pos, glyph, on, concealed, actor, sensed) in glyphs {
+        // One a look hides is not drawn, wherever it stands.
+        if staging.hiding.as_deref().is_some_and(|h| h.hides(entity)) {
+            continue;
+        }
         // A shoved actor is drawn where it is seen on its way.
-        let at = sliding.as_deref().and_then(|s| s.at(entity)).unwrap_or(pos.0);
+        let at = staging.sliding.as_deref().and_then(|s| s.at(entity)).unwrap_or(pos.0);
         let seen = sight.shows(at, on, concealed);
         if !seen && !sight.senses(at, on, concealed, sensed) {
             continue;

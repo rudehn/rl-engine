@@ -40,7 +40,9 @@ pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
                 let crossed = match p.crosses {
                     Crosses::All => true,
                     Crosses::Open => !stage.is_wall(cell),
-                    Crosses::Walls => stage.is_wall(cell),
+                    // A step's cell is never a wall to it, whenever the
+                    // walls were read: the cell is being cut.
+                    Crosses::Walls => stage.is_wall(cell) && !stage.pending.iter().any(|(c, _)| *c == cell),
                 };
                 if crossed && (distance(place, cell) - radius).abs() < BAND {
                     out.sparks.push(tinted(cell, None, fg, bg));
@@ -91,7 +93,8 @@ pub(super) fn tint(p: &Tint, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
 /// closing, each cell of it blank on its background and its edge drawn
 /// with its rim; a wall is left as it is. Its centre keeps whoever stands
 /// there, on its background, until [`Void::hides_ms`], and is blank after,
-/// as the mockup's creature is taken half way through the close.
+/// never its rim, as the mockup's creature is taken half way through the
+/// close and leaves nothing where it stood.
 pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let (open, held) = (p.open as f32, (p.open + p.hold) as f32);
     let lasts = (p.open + p.hold + p.close) as f32;
@@ -119,7 +122,7 @@ pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
                 out.sparks.push(Spark { at: cell, keep: true, tint: Some(Tinge { fg: None, bg: Some((bg, 1.0)) }), sighted: true, ..Spark::default() });
                 continue;
             }
-            let glyph = if d > radius - 0.7 { p.rim } else { ' ' };
+            let glyph = if d > radius - 0.7 && cell != place { p.rim } else { ' ' };
             out.sparks.push(Spark { at: cell, glyph, color: rim, bg: Some(bg), sighted: true, ..Spark::default() });
         }
     }
@@ -291,12 +294,13 @@ mod tests {
         let open = beat.frame(0.12, &fixed);
         assert!(open.iter().any(|s| s.at.x == STOP.x - 1 && s.glyph == ' ') && open.iter().any(|s| s.glyph == 'o'), "blank within, its rim round it");
         // Its centre keeps whoever stands there on its dark until its hide,
-        // 100 open, 50 held and half of the 100 close, and after it is the
-        // closing disc's like any of its cells.
+        // 100 open, 50 held and half of the 100 close, and after it is
+        // blank, as the mockup leaves where the creature was taken.
         let centre = |t: f32| on(&beat, t, STOP)[0];
         assert!(centre(0.12).keep && tints_bg(&centre(0.12), dark) && centre(0.199).keep, "kept before its hide");
         let after = centre(0.201);
         assert!(!after.keep && after.tint.is_none() && after.glyph == ' ', "blank from its hide on: {after:?}");
+        assert_eq!(centre(0.24).glyph, ' ', "and never its rim, however small it closes");
     }
 
     /// Delve's tunneling as each wall cracks, cut through a wall of rock
@@ -389,6 +393,25 @@ mod tests {
     /// origin rising from nothing to 0.6 over 160, blink's landing falling
     /// from 0.8 to 0.32 over 220 then held to 260, and each tunnel cut
     /// falling from 0.9 to nothing over 120.
+    /// A run of steps' glow on the walls never lies on a step's cell, even
+    /// when the walls were read before its cut landed and still count it
+    /// rock: the cells being cut are never the walls beside the cut.
+    #[test]
+    fn a_glow_on_the_walls_never_tints_a_steps_cell_read_as_a_wall() {
+        let cells: Vec<Point> = (4..8).map(|x| Point::new(x, 0)).collect();
+        let sides: Vec<Point> = cells.iter().flat_map(|c| [c.offset(0, -1), c.offset(0, 1)]).collect();
+        let walls = cells.iter().chain(&sides).copied().collect();
+        let parts = "Steps(on: Cells, delay: 28, parts: [Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, crosses: Walls, bg: (r: 90, g: 70, b: 50), percent: 100)])";
+        let beat = whole(parts, Scene { cells: cells.clone(), walls, ..Scene::default() });
+        let mut glowed = false;
+        for ms in (0..500).step_by(5) {
+            let sparks = beat.frame(ms as f32 / 1000.0, &fixed);
+            assert!(sparks.iter().all(|s| !cells.contains(&s.at)), "no glow on a cell being cut at {ms} ms");
+            glowed |= sparks.iter().any(|s| sides.contains(&s.at));
+        }
+        assert!(glowed, "and the rock beside it glows");
+    }
+
     #[test]
     fn the_five_looks_flashes_light_as_their_mockups_do() {
         let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");

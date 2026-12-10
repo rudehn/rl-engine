@@ -4,7 +4,9 @@
 //! `n` paces after the part starts and stays on it a pace, and a cell is
 //! drawn from then until it has lived its `life`. A cell where something
 //! the use struck stood is left to what plays on whoever stands there, so
-//! the path does not cover them.
+//! the path does not cover them, though it is lit; a cell the look draws a
+//! ghost on is left to the ghost wholly, unlit, as the mockups leave the
+//! cell a blink lands on and the one a creature is sent away from.
 
 use atglyph_core::Point;
 use atglyph_rules::look::{MAX_FORK_LENGTH, MAX_FORKS, On, PathPart};
@@ -27,9 +29,10 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
     let quantum = if p.reroll == 0 { 0 } else { (ms / p.reroll as f32).floor() as u64 };
     let age = |i: usize| local - (i as f32 + 1.0) * p.pace as f32;
     let struck = stage.places(On::Struck);
+    let ghosted = stage.ghosted();
     for (i, &cell) in path.iter().enumerate().take(reached) {
         let age = age(i);
-        if age >= p.life as f32 {
+        if age >= p.life as f32 || ghosted.contains(&cell) {
             continue;
         }
         let old = age / p.life.max(1) as f32;

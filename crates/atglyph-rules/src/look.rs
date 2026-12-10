@@ -201,8 +201,9 @@ pub struct PathLight {
 pub const MAX_FORKS: u32 = 16;
 
 /// The farthest from where it plays, in cells, a part is drawn: what the
-/// renderer reads the walls round a look as far as, so a ring may grow to
-/// a cell short of it, its band reaching the last.
+/// renderer reads the walls round a look as far as, so a converge's ring
+/// is drawn in from no farther, and a ring may grow to a cell short of it,
+/// its band reaching the last.
 pub const MAX_REACH: u32 = 8;
 
 /// The longest a fork may be, in cells: past that it is a second path
@@ -934,6 +935,10 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.count == 0 {
                 out.push("a converge of no particles shows nothing".to_string());
             }
+            let most = MAX_REACH * 10;
+            if p.radius > most {
+                out.push(format!("its ring is {} tenths of a cell out, past the {most} a part can reach", p.radius));
+            }
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
             if let Some(light) = p.light {
@@ -1155,16 +1160,21 @@ mod tests {
 
         let blinking = looks.get(looks.expect("blinking"));
         let kinds: Vec<_> = blinking.parts.iter().map(Part::kind).collect();
-        assert_eq!(kinds, ["Actor", "Flash", "Spray", "Path", "Converge", "Actor", "Flash"]);
+        assert_eq!(kinds, ["Actor", "Actor", "Flash", "Spray", "Path", "Actor", "Converge", "Flash"]);
         let Part::Actor(leaving) = &blinking.parts[0] else { unreachable!() };
         let ghost = leaving.ghost.as_ref().expect("a ghost where it stood");
-        assert_eq!((ghost.at, ghost.glyphs.as_slice(), ghost.colors[0]), (On::Origin, [Face::Own, Face::Glyph('∙')].as_slice(), Hue::Own));
-        let Part::Path(streak) = &blinking.parts[3] else { unreachable!() };
+        assert_eq!(leaving.hide, Some(Hide::Throughout), "not seen until it lands");
+        assert_eq!((ghost.at, ghost.until, ghost.glyphs[0], ghost.glyphs[3], ghost.colors[0]), (On::Origin, 107, Face::Own, Face::Glyph('∙'), Hue::Own));
+        let Part::Actor(mote) = &blinking.parts[1] else { unreachable!() };
+        assert_eq!(mote.ghost.as_ref().map(|g| (g.from, g.until)), Some((107, 160)), "then a mote until the streak leaves");
+        let Part::Path(streak) = &blinking.parts[4] else { unreachable!() };
         assert_eq!((streak.start.after, streak.pace, streak.by_age), (160, 7, true), "the streak waits for the dissolve");
-        let Part::Converge(converge) = &blinking.parts[4] else { unreachable!() };
-        assert_eq!((converge.count, converge.ms, converge.on, converge.light.is_some()), (12, 230, On::Stop, true));
         let Part::Actor(forming) = &blinking.parts[5] else { unreachable!() };
-        assert_eq!((forming.hide, forming.ghost.as_ref().map(|g| (g.from, g.until))), (Some(Hide::For(220)), Some((0, 220))));
+        let formed = forming.ghost.as_ref().expect("a ghost where it lands");
+        assert_eq!((forming.hide, formed.from, formed.until, formed.glyphs.len()), (Some(Hide::For(220)), 0, 220, 20));
+        assert_eq!(formed.glyphs.iter().filter(|g| **g == Face::Glyph('∙')).count(), 9, "a mote for 45 percent of it");
+        let Part::Converge(converge) = &blinking.parts[6] else { unreachable!() };
+        assert_eq!((converge.count, converge.ms, converge.on, converge.light.is_some()), (12, 230, On::Stop, true), "drawn in over it");
 
         let tunneling = looks.get(looks.expect("tunneling"));
         let Part::Steps(steps) = &tunneling.parts[1] else { panic!("tunneling steps over its cells") };
@@ -1183,15 +1193,18 @@ mod tests {
         let teleport = looks.get(looks.expect("teleport other"));
         let Part::Actor(taken) = &teleport.parts[2] else { unreachable!() };
         let ghost = taken.ghost.as_ref().expect("a ghost where it was struck");
+        assert_eq!(taken.hide, Some(Hide::Throughout), "not seen where it was sent while the look plays");
         assert_eq!(
-            (ghost.until, ghost.glyphs.as_slice(), ghost.colors[0]),
-            (310, [Face::Own].as_slice(), Hue::Own),
-            "its own glyph, darkening from its own colour"
+            (ghost.until, ghost.glyphs.as_slice(), ghost.colors.as_slice()),
+            (160, [Face::Own].as_slice(), [Hue::Own, Hue::Rgb(Rgb::new(60, 40, 90))].as_slice()),
+            "its own glyph, darkening from its own colour as the void opens"
         );
+        let Part::Actor(dim) = &teleport.parts[3] else { unreachable!() };
+        let dim = dim.ghost.as_ref().expect("dim while it closes");
         assert!(matches!(&teleport.parts[1], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at) == (160, 300, 26, 50)));
-        assert_eq!(160 + 300 * 50 / 100, ghost.until, "the ghost ends as the void hides its centre");
-        assert!(matches!(&teleport.parts[3], Part::Flash(f) if f.glyph == Some('*') && f.light.is_some()));
-        assert!(matches!(&teleport.parts[4], Part::Spray(s) if s.count == 18 && s.speed == (60, 200) && s.start == Start { at: Moment::Arrived, after: 460 }));
+        assert_eq!((dim.from, dim.until), (160, 160 + 300 * 50 / 100), "the ghost ends as the void hides its centre");
+        assert!(matches!(&teleport.parts[4], Part::Flash(f) if f.glyph == Some('*') && f.light.is_some()));
+        assert!(matches!(&teleport.parts[5], Part::Spray(s) if s.count == 18 && s.speed == (60, 200) && s.start == Start { at: Moment::Arrived, after: 460 }));
     }
 
     /// A file with five broken looks is refused once, with one line for
@@ -1252,6 +1265,21 @@ mod tests {
         let dark = refused(flash("[]"));
         assert!(dark.len() == 1 && dark[0].contains("empty"), "{dark:?}");
         assert!(load(&ripple(70), &Names::new()).is_ok() && load(&flash("[0, 200]"), &Names::new()).is_ok(), "the bounds themselves load");
+    }
+
+    /// A converge drawn in from past the reach is refused, naming its
+    /// radius and the most, and one from the reach itself loads.
+    #[test]
+    fn a_converge_from_past_its_reach_is_refused() {
+        let converge = |radius: u32| {
+            format!(r#"[(name: "c", parts: [Converge(on: Origin, count: 4, radius: {radius}, ms: 100, glyphs: ['*'], colors: [(r: 1, g: 2, b: 3)])])]"#)
+        };
+        let far = match load(&converge(81), &Names::new()) {
+            Err(ContentError::Invalid(lines)) => lines,
+            other => panic!("refused: {other:?}"),
+        };
+        assert!(far.len() == 1 && far[0].starts_with("c: part 1 (Converge): ") && far[0].contains("81") && far[0].contains("80"), "{far:?}");
+        assert!(load(&converge(80), &Names::new()).is_ok(), "the bound itself loads");
     }
 
     /// A void hides its centre `hides_at` percent through its close.
@@ -1343,7 +1371,7 @@ mod tests {
         let phases: Vec<_> = (0..blinking.parts.len()).map(|i| blinking.phase_of(i)).collect();
         let flight = LookPhase::Flight;
         let impact = LookPhase::Impact;
-        assert_eq!(phases, [flight, flight, flight, flight, impact, impact, impact], "dissolve and streak, then converge and form at the far end");
+        assert_eq!(phases, [flight, flight, flight, flight, flight, impact, impact, impact], "dissolve and streak, then form and converge at the far end");
 
         let teleport = looks.get(looks.expect("teleport other"));
         assert!((1..teleport.parts.len()).all(|i| teleport.phase_of(i) == LookPhase::Impact), "the creature is gone when its void opens");

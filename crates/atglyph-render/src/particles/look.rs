@@ -17,7 +17,13 @@
 //! earlier, and each part of a run of steps over every step's cell before
 //! the next part, so a haze laid under a flash on one cell stays under the
 //! flash on its neighbour too.
+//!
+//! An actor a look hides is not drawn by the map at all, by who it is
+//! rather than where, so one the use has already carried away is not seen
+//! where it went until the look lets it be; [`LookBeat::hides`] says who.
+//! What is drawn of it in its place, a ghost, is a spark like any other.
 
+mod actor;
 mod cells;
 mod emit;
 mod path;
@@ -31,7 +37,7 @@ use atglyph_core::seed::{mix64, position_hash};
 use atglyph_grid::Rgb;
 use atglyph_rules::look::{MAX_FORK_LENGTH, Moment, On, Part, Start};
 use atglyph_rules::{LookDef, LookId, LookPhase};
-use bevy::prelude::Color;
+use bevy::prelude::{Color, Entity};
 
 use super::{Resolve, Spark, Tinge};
 
@@ -88,6 +94,10 @@ pub(crate) struct Scene {
     pub struck: Vec<Anchor>,
     /// The cells it covered.
     pub cells: Vec<Point>,
+    /// The user's and each struck actor's own glyph and colour as they were
+    /// when it was cued, what a ghost's `Own` draws: read then, since by the
+    /// time a ghost plays its actor may be gone.
+    pub own: Vec<Own>,
     /// The cells near where it plays that stop a thrown thing, as the map
     /// stood when it was cued: what a branch off the path and a particle
     /// stop at, and what a ring tells its walls by. Read once, so a frame
@@ -128,6 +138,17 @@ impl Scene {
             On::Path => self.path.clone(),
         }
     }
+}
+
+/// An actor's own glyph and colour, as it was drawn when a look was cued.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Own {
+    /// Whose.
+    pub who: Entity,
+    /// Its glyph.
+    pub glyph: char,
+    /// Its colour.
+    pub color: Color,
 }
 
 /// How far from where it plays, in cells, `part` can draw where a wall
@@ -216,6 +237,35 @@ impl LookBeat {
         self.show(t, at).lights
     }
 
+    /// Every actor it hides from the map `t` seconds in, wherever each
+    /// stands now: those an `Actor` part hides for its time, and whoever
+    /// stands at a void's centre from when the void takes them until it has
+    /// closed. `held` is whether the turns still wait on it, so a part
+    /// hidden throughout its phase stays hidden until what follows it is
+    /// cued, the use landing, and never shows for a frame between.
+    pub(crate) fn hides(&self, t: f32, held: bool) -> Vec<Entity> {
+        let mut out = Vec::new();
+        let Some(staged) = &self.staged else { return out };
+        if t < 0.0 || (t >= self.draws.max(self.hold) && !held) {
+            return out;
+        }
+        let ms = t * 1000.0 + staged.from_ms as f32;
+        let over = t >= self.hold && !held;
+        let cued = |anchor: &Anchor| anchor.at;
+        let stage = Stage::new(staged, &cued);
+        for (index, part) in staged.def.parts.iter().enumerate() {
+            if !staged.plays(index) {
+                continue;
+            }
+            match part {
+                Part::Actor(p) => actor::hides(p, &stage, ms, over, &mut out),
+                Part::Void(p) => actor::taken(p, &stage, ms, &mut out),
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// Everything it shows `t` seconds in: nothing before it begins or
     /// once it has drawn its time.
     fn show(&self, t: f32, at: &Resolve<'_>) -> Shown {
@@ -227,11 +277,18 @@ impl LookBeat {
         let ms = t * 1000.0 + staged.from_ms as f32;
         let stage = Stage::new(staged, at);
         for (index, part) in staged.def.parts.iter().enumerate() {
-            if staged.phase == LookPhase::Whole || staged.def.phase_of(index) == staged.phase {
+            if staged.plays(index) {
                 part_frame(part, index, &stage, ms, &mut out);
             }
         }
         out
+    }
+}
+
+impl Staged {
+    /// Whether part `index` plays in the phase staged.
+    fn plays(&self, index: usize) -> bool {
+        self.phase == LookPhase::Whole || self.def.phase_of(index) == self.phase
     }
 }
 
@@ -271,6 +328,41 @@ impl<'a> Stage<'a> {
             On::Cells => self.step.map_or_else(|| scene.cells.clone(), |(cell, _)| vec![cell]),
             On::Path => scene.path.clone(),
         }
+    }
+
+    /// The actors a part on `on` is about, as cued: the user, or each actor
+    /// struck; none for a part on a cell.
+    pub(crate) fn whose(&self, on: On) -> Vec<Anchor> {
+        let scene = &self.staged.scene;
+        match on {
+            On::User => scene.user.into_iter().collect(),
+            On::Struck => scene.struck.clone(),
+            On::Origin | On::Stop | On::Cells | On::Path => Vec::new(),
+        }
+    }
+
+    /// The glyph and colour `who` was drawn with when the look was cued.
+    pub(crate) fn own(&self, who: &Anchor) -> Option<Own> {
+        let who = who.follow?;
+        self.staged.scene.own.iter().find(|o| o.who == who).copied()
+    }
+
+    /// The cells the look draws a ghost on, in either phase: the path
+    /// leaves them to it, glyph and light alike, as it leaves a struck cell
+    /// to what plays there, so a body forming where the path ends is not
+    /// covered by the path's last mote once it has formed.
+    pub(crate) fn ghosted(&self) -> Vec<Point> {
+        let mut cells = Vec::new();
+        for part in &self.staged.def.parts {
+            if let Part::Actor(p) = part
+                && let Some(ghost) = &p.ghost
+            {
+                for who in self.whose(p.on) {
+                    cells.extend(actor::ghost_cell(ghost.at, &who, self));
+                }
+            }
+        }
+        cells
     }
 
     /// The millisecond of the look's clock a part starting at `start`
@@ -335,8 +427,7 @@ pub(crate) fn part_frame(part: &Part, index: usize, stage: &Stage<'_>, ms: f32, 
         Part::Tint(p) => cells::tint(p, stage, ms, out),
         Part::Void(p) => cells::void(p, stage, ms, out),
         Part::Steps(p) => cells::steps(p, index, stage, ms, out),
-        // Not drawn by this beat.
-        Part::Actor(_) => {}
+        Part::Actor(p) => actor::frame(p, stage, ms, out),
     }
 }
 
@@ -484,7 +575,7 @@ pub(crate) mod tests {
     /// A player with sight `sight` on open ground, a look in `text`
     /// registered, the clock ten milliseconds a frame: the app, where the
     /// player stands, and the look.
-    fn playing(text: &str, sight: i32, lighting: bool) -> (App, Point, Entity, LookId) {
+    pub(crate) fn playing(text: &str, sight: i32, lighting: bool) -> (App, Point, Entity, LookId) {
         use atglyph_core::GridRect;
         let mut app = atglyph_bevy::testing::headless_app();
         app.add_plugins((FovPlugin, crate::map_view::MapViewPlugin::new(GridRect::new(0, 0, 60, 50)), ParticlesPlugin));
@@ -543,7 +634,7 @@ pub(crate) mod tests {
     }
 
     /// What the map draws at the world tile `p`.
-    fn drawn_at(app: &App, p: Point) -> Cell {
+    pub(crate) fn drawn_at(app: &App, p: Point) -> Cell {
         app.world().resource::<MapView>().get(app.world().resource::<Terminal>(), p).expect("on screen")
     }
 

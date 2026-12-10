@@ -37,7 +37,9 @@
 //! function of the time alone. What it draws lands only on cells the
 //! player sees now, and the light it sheds is added to the screen round
 //! it, never to `Lighting`, as a [`Flare`]'s is. With no player
-//! `Viewshed`, nothing is seen, so a named look draws nothing.
+//! `Viewshed`, nothing is seen, so a named look draws nothing. An actor it
+//! hides is left out by the map wherever it stands, listed each frame in
+//! [`Hiding`](crate::map_view::Hiding), and its ghost is drawn as a spark.
 //!
 //! Everything is drawn from the wall clock, so a frame that comes late
 //! shows a later moment rather than a slower one, and a still frame costs
@@ -57,7 +59,7 @@ use crate::terminal::Terminal;
 
 mod look;
 
-pub(crate) use look::{LookBeat, Scene, Shed};
+pub(crate) use look::{LookBeat, Own, Scene, Shed};
 
 /// Where an anchor is this frame: the entity's cell if it follows one that
 /// is still somewhere, else the cell it was written with.
@@ -544,6 +546,29 @@ impl Particles {
         out
     }
 
+    /// Every actor a named look playing on `map` hides from the map at
+    /// `now`, one not yet begun taken to begin `now`. A look's phase that
+    /// the turns still wait on is not over, so what it hides throughout
+    /// stays hidden until the use lands and its impact is cued.
+    pub(crate) fn hiding(&self, now: f32, map: MapId) -> Vec<Entity> {
+        let mut out = Vec::new();
+        for (animation, began) in self.playing.iter().filter(|(a, _)| a.map == map) {
+            let t = began.map_or(0.0, |b| now - b);
+            let last = animation.steps.len().saturating_sub(1);
+            let mut begun = 0.0;
+            for (i, step) in animation.steps.iter().enumerate() {
+                if t < begun {
+                    break;
+                }
+                if let Beat::Look(look) = step {
+                    out.extend(look.hides(t - begun, animation.waits && i == last));
+                }
+                begun += step.duration();
+            }
+        }
+        out
+    }
+
     /// What every animation shows at `now` with the anchors where `at`
     /// puts them, starting the ones that have not begun and dropping the
     /// ones that have finished.
@@ -646,7 +671,7 @@ impl Plugin for ParticlesPlugin {
         app.add_systems(atglyph_bevy::EndRun, |mut particles: ResMut<Particles>| *particles = Particles::default())
             .add_systems(OnEnter(EngineState::Playing), watch_unless_instant)
             .add_systems(Update, skip_on_key.before(EngineSet::Input).run_if(in_state(EngineState::Playing)))
-            .add_systems(Update, (play_cues, place_sliders, publish_wavefronts).chain().in_set(PresentSet::Narrate))
+            .add_systems(Update, (play_cues, place_sliders, place_hiding, publish_wavefronts).chain().in_set(PresentSet::Narrate))
             .add_systems(Update, (draw_look_lights, draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
     }
 
@@ -713,6 +738,11 @@ impl Cues<'_, '_> {
                 // A look the game never registered, or a style that takes no
                 // time, plays nothing and holds nothing.
                 let def = self.registries.as_deref().and_then(|r| r.looks.try_get(*look)).filter(|_| self.style.takes_time());
+                let own = std::iter::once(user)
+                    .chain(struck)
+                    .filter_map(|a| a.follow)
+                    .filter_map(|who| self.glyphs.get(who).ok().map(|g| Own { who, glyph: g.ch, color: g.fg }))
+                    .collect();
                 let mut scene = Scene {
                     user: Some(*user),
                     origin: *origin,
@@ -720,6 +750,7 @@ impl Cues<'_, '_> {
                     stop: *stop,
                     struck: struck.clone(),
                     cells: cells.clone(),
+                    own,
                     ..Scene::default()
                 };
                 if let Some(def) = def {
@@ -767,6 +798,12 @@ fn followed(anchor: &Anchor, sliding: &crate::map_view::Sliding, positions: &Que
 /// Tells the map view where every sliding actor is to be drawn this frame.
 pub(crate) fn place_sliders(particles: Res<Particles>, mut sliding: ResMut<crate::map_view::Sliding>, time: Res<Time>) {
     sliding.0 = particles.sliders(time.elapsed_secs());
+}
+
+/// Tells the map view whom the named looks playing keep it from drawing
+/// this frame.
+pub(crate) fn place_hiding(particles: Res<Particles>, mut hiding: ResMut<crate::map_view::Hiding>, (map, time): (Res<WorldMap>, Res<Time>)) {
+    hiding.0 = particles.hiding(time.elapsed_secs(), map.current());
 }
 
 /// Tells the map view where every blast's front is, so the fire and gas a
