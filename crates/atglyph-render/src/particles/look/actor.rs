@@ -45,7 +45,7 @@ pub(super) fn frame(p: &ActorPart, stage: &Stage<'_>, ms: f32, out: &mut Shown) 
             .colors
             .iter()
             .map(|c| match c {
-                Hue::Own => own.map(|o| rgb(o.color)),
+                Hue::Own => own.map(|o| o.color),
                 Hue::Rgb(c) => Some(*c),
             })
             .collect();
@@ -112,17 +112,11 @@ pub(super) fn ghost_cell(at: On, who: &Anchor, stage: &Stage<'_>) -> Option<Poin
     }
 }
 
-/// `c` as the 8-bit sRGB a ramp mixes.
-fn rgb(c: bevy::prelude::Color) -> Rgb {
-    let s = c.to_srgba();
-    let ch = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Rgb::new(ch(s.red), ch(s.green), ch(s.blue))
-}
-
 #[cfg(test)]
 mod tests {
     use atglyph_bevy::prelude::*;
     use atglyph_core::Point;
+    use atglyph_grid::Rgb;
     use atglyph_rules::{LookId, LookPhase};
     use bevy::prelude::*;
 
@@ -192,7 +186,7 @@ mod tests {
     fn a_ghost_is_drawn_at_its_cell_through_its_ramps_until_its_time() {
         let parts = "Actor(on: User, ghost: (at: Origin, from: 100, until: 300, glyphs: [Own, Glyph('x')], colors: [Own, Rgb(r: 0, g: 0, b: 255)]))";
         let origin = Point::new(0, 0);
-        let own = vec![Own { who: someone(), glyph: 'g', color: Color::srgb_u8(200, 0, 0) }];
+        let own = vec![Own { who: someone(), glyph: 'g', color: Rgb::new(200, 0, 0) }];
         let scene = Scene { user: Some(Anchor::on(someone(), origin)), own, ..on_path(east(4)) };
         let ghost = whole(parts, scene.clone());
         let at = |t: f32| ghost.frame(t, &fixed).into_iter().filter(|s| s.at == origin).map(|s| (s.glyph, s.color.to_srgba())).collect::<Vec<_>>();
@@ -217,7 +211,7 @@ mod tests {
         let target = Point::new(5, 0);
         let parts = "Void(on: Struck, radius: 20, open: 100, hold: 50, close: 100, bg: (r: 4, g: 0, b: 10), rim: 'o', rim_color: (r: 200, g: 100, b: 255), hides_at: 50),
             Actor(on: Struck, ghost: (at: Struck, until: 400))";
-        let own = vec![Own { who: someone(), glyph: 'g', color: GOBLIN }];
+        let own = vec![Own { who: someone(), glyph: 'g', color: Rgb::new(90, 200, 90) }];
         let void = whole(parts, Scene { struck: vec![Anchor::on(someone(), target)], own, ..on_path(east(5)) });
         // 100 open, 50 held and half the 100 close: 200.
         for (t, hidden) in [(0.0, false), (0.199, false), (0.2, true), (0.249, true), (0.25, false)] {
@@ -230,31 +224,33 @@ mod tests {
 
     /// Through the plugin, as the rules play it: a creature sent away is
     /// moved before its impact plays, and it is not drawn where it went
-    /// while the look plays, only its ghost where it was struck until the
-    /// void takes it; it is drawn where it went once the look is over.
+    /// while its void plays, only its ghost where it was struck until the
+    /// void takes it; it is drawn where it went from the void's pop on,
+    /// 460 ms in, while the pop's sparks fly on.
     #[test]
     fn a_teleported_actor_is_not_drawn_at_its_destination_before_the_look_reveals_it() {
         let (mut app, start, me, _) = playing(FIVE, 8, false);
         let look = named(&app, "teleport other");
-        let (struck_at, sent_to) = (start.offset(5, 0), start.offset(2, 3));
+        let (struck_at, sent_to) = (start.offset(5, 0), start.offset(-3, -3));
         let goblin = app.world_mut().spawn((Actor, Position(struck_at), Glyph::new('g', GOBLIN))).id();
         app.update();
         let path: Vec<Point> = (1..=5).map(|x| start.offset(x, 0)).collect();
         app.world_mut().write_message(cue(look, LookPhase::Impact, (me, start), path, vec![Anchor::on(goblin, struck_at)], Vec::new()));
         app.world_mut().get_mut::<Position>(goblin).unwrap().0 = sent_to;
-        let mut ghosted = Vec::new();
+        let (mut ghosted, mut there, mut hidden) = (Vec::new(), Vec::new(), Vec::new());
         let mut frames = 0;
         while app.world().resource::<Particles>().is_playing() || frames == 0 {
             app.update();
             frames += 1;
-            assert_ne!(drawn_at(&app, sent_to).glyph, 'g', "not seen where it went at frame {frames}");
+            there.push(drawn_at(&app, sent_to).glyph == 'g');
+            hidden.push(app.world().resource::<crate::map_view::Hiding>().hides(goblin));
             ghosted.push(drawn_at(&app, struck_at).glyph == 'g');
         }
-        // 10 ms a frame: the ghost to 310, the look to 460 and its sparks' 520.
-        assert!(ghosted[..30].iter().all(|g| *g) && !ghosted[32..].iter().any(|g| *g), "its ghost until the void takes it: {ghosted:?}");
+        // 10 ms a frame: the ghost to 310, the pop at 460, its sparks to 980.
+        assert!(ghosted[..31].iter().all(|g| *g) && !ghosted[31..].iter().any(|g| *g), "its ghost until the void takes it: {ghosted:?}");
+        assert!(hidden[..46].iter().all(|h| *h) && !hidden[46..].iter().any(|h| *h), "hidden until the pop: {hidden:?}");
+        assert!(!there[..46].iter().any(|g| *g) && there[46..].iter().all(|g| *g), "not seen where it went until the pop, and seen from it on: {there:?}");
         assert!((97..=100).contains(&frames), "the look over at 980 ms: {frames}");
-        app.update();
-        assert_eq!(drawn_at(&app, sent_to).glyph, 'g', "and seen where it went once it is");
     }
 
     /// Through the plugin, as the rules play it: a blink's user is not
@@ -303,7 +299,7 @@ mod tests {
         let defs = looks(FIVE);
         let id = defs.expect("blinking");
         let (origin, stop) = (Point::new(0, 0), Point::new(6, 0));
-        let own = vec![Own { who: someone(), glyph: '@', color: Color::srgb_u8(240, 240, 240) }];
+        let own = vec![Own { who: someone(), glyph: '@', color: Rgb::new(240, 240, 240) }];
         let scene = Scene { user: Some(Anchor::on(someone(), origin)), own, ..on_path(east(6)) };
         let flight = LookBeat::new(id, Some(defs.get(id)), LookPhase::Flight, scene.clone());
         let impact = LookBeat::new(id, Some(defs.get(id)), LookPhase::Impact, scene);
@@ -321,6 +317,48 @@ mod tests {
         assert_eq!(ghost(&impact, 0.098, stop).map(|g| g.0), Some('∙'));
         assert_eq!(ghost(&impact, 0.1, stop).map(|g| g.0), Some('@'), "its own glyph from 45 percent");
         assert!(impact.frame(0.221, &fixed).iter().all(|s| s.at != stop || s.glyph != '@'), "and none once formed");
+    }
+
+    /// Blinking's streak leaves from where its user stood, as mockup 1A's
+    /// streak loop starts there: from 160 to 580 a fresh `•` for 30 ms, a
+    /// mote while it is under half its 420 old, then a speck, cyan going
+    /// deep blue, under the motes thrown off it, and lit by 0.35 of cyan
+    /// falling to nothing. The path's own cells age the same way.
+    #[test]
+    fn blinkings_streak_leaves_from_where_it_stood_as_its_mockup_does() {
+        let defs = looks(FIVE);
+        let id = defs.expect("blinking");
+        let origin = Point::new(0, 0);
+        let scene = Scene { user: Some(Anchor::on(someone(), origin)), ..on_path(east(16)) };
+        let flight = LookBeat::new(id, Some(defs.get(id)), LookPhase::Flight, scene);
+        let streak = |t: f32| flight.frame(t, &fixed).into_iter().find(|s| s.at == origin).map(|s| (s.glyph, s.color.to_srgba()));
+        let mockup = |age: f32| {
+            let k = 1.0 - age / 420.0;
+            let glyph = if age < 30.0 {
+                '•'
+            } else if k > 0.5 {
+                '∙'
+            } else {
+                '·'
+            };
+            let mix = |deep: f32, cyan: f32| (deep + (cyan - deep) * k) / 255.0;
+            (glyph, [mix(40.0, 130.0), mix(90.0, 240.0), mix(160.0, 255.0)])
+        };
+        for age in [0.0, 29.0, 31.0, 209.0, 211.0, 300.0, 419.0] {
+            let (glyph, color) = streak((160.0 + age) / 1000.0).unwrap_or_else(|| panic!("drawn at {age}"));
+            let (want, rgb) = mockup(age);
+            assert_eq!(glyph, want, "at {age} ms old");
+            assert!((color.red - rgb[0]).abs() < 2e-3 && (color.green - rgb[1]).abs() < 2e-3 && (color.blue - rgb[2]).abs() < 2e-3, "at {age}: {color:?}");
+            let lit: f32 = flight.lights((160.0 + age) / 1000.0, &fixed).iter().filter(|l| l.at == origin && l.radius == 10).map(|l| l.strength).sum();
+            assert!((lit - 0.35 * (1.0 - age / 420.0)).abs() < 2e-3, "lit at {age}: {lit}");
+        }
+        assert!(streak(0.58).is_none(), "gone at 580");
+        let cell = Point::new(3, 0);
+        // Reached at 160 + 3 * 7.
+        for age in [0.0, 31.0, 211.0] {
+            let drawn = flight.frame((181.0 + age) / 1000.0, &fixed).into_iter().find(|s| s.at == cell).map(|s| s.glyph);
+            assert_eq!(drawn, Some(mockup(age).0), "the path's cell at {age} ms old");
+        }
     }
 
     /// Through the plugin, each of Delve's five, played whole along a path

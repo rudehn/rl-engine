@@ -92,7 +92,8 @@ pub(super) fn tint(p: &Tint, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
 /// What a void shows at `ms`: a disc opening to its radius, held, then
 /// closing, each cell of it blank on its background and its edge drawn
 /// with its rim; a wall is left as it is. Its centre keeps whoever stands
-/// there, on its background, until [`Void::hides_ms`], and is blank after,
+/// there, on its background, its `centre_bg` from when it starts to close,
+/// until [`Void::hides_ms`], and is blank after,
 /// never its rim, as the mockup's creature is taken half way through the
 /// close and leaves nothing where it stood.
 pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
@@ -100,6 +101,7 @@ pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let lasts = (p.open + p.hold + p.close) as f32;
     let (full, hides) = (p.radius as f32 / 10.0, p.hides_ms() as f32);
     let bg = Color::srgb_u8(p.bg.r, p.bg.g, p.bg.b);
+    let centre_bg = p.centre_bg.map_or(bg, |c| Color::srgb_u8(c.r, c.g, c.b));
     let rim = Color::srgb_u8(p.rim_color.r, p.rim_color.g, p.rim_color.b);
     for place in stage.places(p.on) {
         let age = ms - stage.begins(p.start, place);
@@ -118,12 +120,14 @@ pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
             if d > radius + 0.5 || stage.blocked(place, cell, ms) {
                 continue;
             }
+            // Its centre's own background once it starts to close.
+            let behind = if cell == place && age >= held { centre_bg } else { bg };
             if cell == place && age < hides {
-                out.sparks.push(Spark { at: cell, keep: true, tint: Some(Tinge { fg: None, bg: Some((bg, 1.0)) }), sighted: true, ..Spark::default() });
+                out.sparks.push(Spark { at: cell, keep: true, tint: Some(Tinge { fg: None, bg: Some((behind, 1.0)) }), sighted: true, ..Spark::default() });
                 continue;
             }
             let glyph = if d > radius - 0.7 && cell != place { p.rim } else { ' ' };
-            out.sparks.push(Spark { at: cell, glyph, color: rim, bg: Some(bg), sighted: true, ..Spark::default() });
+            out.sparks.push(Spark { at: cell, glyph, color: rim, bg: Some(behind), sighted: true, ..Spark::default() });
         }
     }
 }
@@ -393,6 +397,31 @@ mod tests {
     /// origin rising from nothing to 0.6 over 160, blink's landing falling
     /// from 0.8 to 0.32 over 220 then held to 260, and each tunnel cut
     /// falling from 0.9 to nothing over 120.
+    /// Teleport other's void, as mockup 4D draws its centre: on the void's
+    /// own dark while it opens, then on black from when it starts to close,
+    /// kept for whoever stands there until it takes them at 310 and blank
+    /// on black after.
+    #[test]
+    fn teleports_void_centre_is_black_from_its_close() {
+        let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+        let looks = super::super::tests::looks(five);
+        let id = looks.expect("teleport other");
+        let target = Point::new(5, 0);
+        let scene = Scene { struck: vec![atglyph_bevy::Anchor::cell(target)], ..on_path(east(5)) };
+        let void = LookBeat::new(id, Some(looks.get(id)), LookPhase::Impact, scene);
+        let (dark, black) = (Color::srgb_u8(4, 0, 10), Color::srgb_u8(0, 0, 0));
+        // The void is the impact's first spark on its centre.
+        let centre = |t: f32| on(&void, t, target)[0];
+        assert!(centre(0.0).keep && tints_bg(&centre(0.0), dark) && tints_bg(&centre(0.159), dark), "its own dark while it opens");
+        assert!(centre(0.16).keep && tints_bg(&centre(0.16), black) && tints_bg(&centre(0.309), black), "black from its close");
+        for t in [0.31, 0.4, 0.459] {
+            let taken = centre(t);
+            assert_eq!((taken.glyph, taken.keep, taken.bg), (' ', false, Some(black)), "blank on black once taken, at {t}");
+        }
+        let near = on(&void, 0.2, target.offset(1, 0))[0];
+        assert_eq!(near.bg, Some(dark), "the rest of it on its own dark");
+    }
+
     /// A run of steps' glow on the walls never lies on a step's cell, even
     /// when the walls were read before its cut landed and still count it
     /// rock: the cells being cut are never the walls beside the cut.

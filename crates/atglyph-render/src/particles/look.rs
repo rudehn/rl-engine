@@ -148,7 +148,7 @@ pub(crate) struct Own {
     /// Its glyph.
     pub glyph: char,
     /// Its colour.
-    pub color: Color,
+    pub color: Rgb,
 }
 
 /// How far from where it plays, in cells, `part` can draw where a wall
@@ -240,9 +240,9 @@ impl LookBeat {
     /// Every actor it hides from the map `t` seconds in, wherever each
     /// stands now: those an `Actor` part hides for its time, and whoever
     /// stands at a void's centre from when the void takes them until it has
-    /// closed. `held` is whether the turns still wait on it, so a part
-    /// hidden throughout its phase stays hidden until what follows it is
-    /// cued, the use landing, and never shows for a frame between.
+    /// closed. `held` is whether it is a flight the turns still wait on, so a
+    /// part hidden throughout the flight stays hidden until the use lands
+    /// and its impact is cued, and never shows for a frame between.
     pub(crate) fn hides(&self, t: f32, held: bool) -> Vec<Entity> {
         let mut out = Vec::new();
         let Some(staged) = &self.staged else { return out };

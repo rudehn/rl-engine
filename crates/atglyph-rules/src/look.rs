@@ -23,13 +23,13 @@
 //! ```text
 //! [(name: "...", parts: [ ... ])], each part one of:
 //!
-//!   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
+//!   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light)
 //!   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //!   Converge(count, radius, ms, glyphs, colors, light)
 //!   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //!   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
 //!   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
-//!   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
+//!   Void(radius, open, hold, close, bg, rim, rim_color, hides_at, centre_bg)
 //!   Steps(delay, before, parts)
 //!   Tint(fg, bg, percent, fg_percent, ms)
 //!   Actor(hide, ghost)
@@ -256,6 +256,11 @@ pub struct PathPart {
     /// The head's own glyph; absent, the head is drawn as any cell is.
     #[serde(default)]
     pub head: Option<char>,
+    /// Whether a cell is drawn, and lit, only once the head has left it, a
+    /// pace after it reached it, its age still counted from then: a trail
+    /// with no head to see. The arrival is the same either way.
+    #[serde(default)]
+    pub behind: bool,
     /// The colour ramp, from fresh to old.
     pub colors: Vec<Rgb>,
     /// Percent the brightness wavers by, picked with the glyphs.
@@ -486,6 +491,10 @@ pub struct Void {
     /// Percent of the close after which whatever stands at its centre is
     /// no longer drawn, an actor or a ghost drawn there alike.
     pub hides_at: u8,
+    /// What its centre shows behind whoever stands there once it starts to
+    /// close; absent, `bg` throughout.
+    #[serde(default)]
+    pub centre_bg: Option<Rgb>,
 }
 
 impl Void {
@@ -1160,20 +1169,23 @@ mod tests {
 
         let blinking = looks.get(looks.expect("blinking"));
         let kinds: Vec<_> = blinking.parts.iter().map(Part::kind).collect();
-        assert_eq!(kinds, ["Actor", "Actor", "Flash", "Spray", "Path", "Actor", "Converge", "Flash"]);
+        assert_eq!(kinds, ["Actor", "Actor", "Actor", "Flash", "Flash", "Spray", "Path", "Actor", "Converge", "Flash"]);
         let Part::Actor(leaving) = &blinking.parts[0] else { unreachable!() };
         let ghost = leaving.ghost.as_ref().expect("a ghost where it stood");
         assert_eq!(leaving.hide, Some(Hide::Throughout), "not seen until it lands");
         assert_eq!((ghost.at, ghost.until, ghost.glyphs[0], ghost.glyphs[3], ghost.colors[0]), (On::Origin, 107, Face::Own, Face::Glyph('∙'), Hue::Own));
         let Part::Actor(mote) = &blinking.parts[1] else { unreachable!() };
         assert_eq!(mote.ghost.as_ref().map(|g| (g.from, g.until)), Some((107, 160)), "then a mote until the streak leaves");
-        let Part::Path(streak) = &blinking.parts[4] else { unreachable!() };
+        let Part::Actor(left) = &blinking.parts[2] else { unreachable!() };
+        assert_eq!(left.ghost.as_ref().map(|g| (g.from, g.until, g.glyphs.len())), Some((160, 580, 14)), "the streak from where it stood");
+        assert!(matches!(&blinking.parts[3], Part::Flash(f) if f.start.after == 160 && f.ms == 420 && f.light.as_ref().is_some_and(|l| l.strength == [35, 0])));
+        let Part::Path(streak) = &blinking.parts[6] else { unreachable!() };
         assert_eq!((streak.start.after, streak.pace, streak.by_age), (160, 7, true), "the streak waits for the dissolve");
-        let Part::Actor(forming) = &blinking.parts[5] else { unreachable!() };
+        let Part::Actor(forming) = &blinking.parts[7] else { unreachable!() };
         let formed = forming.ghost.as_ref().expect("a ghost where it lands");
         assert_eq!((forming.hide, formed.from, formed.until, formed.glyphs.len()), (Some(Hide::For(220)), 0, 220, 20));
         assert_eq!(formed.glyphs.iter().filter(|g| **g == Face::Glyph('∙')).count(), 9, "a mote for 45 percent of it");
-        let Part::Converge(converge) = &blinking.parts[6] else { unreachable!() };
+        let Part::Converge(converge) = &blinking.parts[8] else { unreachable!() };
         assert_eq!((converge.count, converge.ms, converge.on, converge.light.is_some()), (12, 230, On::Stop, true), "drawn in over it");
 
         let tunneling = looks.get(looks.expect("tunneling"));
@@ -1193,7 +1205,7 @@ mod tests {
         let teleport = looks.get(looks.expect("teleport other"));
         let Part::Actor(taken) = &teleport.parts[2] else { unreachable!() };
         let ghost = taken.ghost.as_ref().expect("a ghost where it was struck");
-        assert_eq!(taken.hide, Some(Hide::Throughout), "not seen where it was sent while the look plays");
+        assert_eq!(taken.hide, Some(Hide::For(460)), "not seen where it was sent until the void pops");
         assert_eq!(
             (ghost.until, ghost.glyphs.as_slice(), ghost.colors.as_slice()),
             (160, [Face::Own].as_slice(), [Hue::Own, Hue::Rgb(Rgb::new(60, 40, 90))].as_slice()),
@@ -1201,7 +1213,9 @@ mod tests {
         );
         let Part::Actor(dim) = &teleport.parts[3] else { unreachable!() };
         let dim = dim.ghost.as_ref().expect("dim while it closes");
-        assert!(matches!(&teleport.parts[1], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at) == (160, 300, 26, 50)));
+        assert!(
+            matches!(&teleport.parts[1], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at, v.centre_bg) == (160, 300, 26, 50, Some(Rgb::new(0, 0, 0))))
+        );
         assert_eq!((dim.from, dim.until), (160, 160 + 300 * 50 / 100), "the ghost ends as the void hides its centre");
         assert!(matches!(&teleport.parts[4], Part::Flash(f) if f.glyph == Some('*') && f.light.is_some()));
         assert!(matches!(&teleport.parts[5], Part::Spray(s) if s.count == 18 && s.speed == (60, 200) && s.start == Start { at: Moment::Arrived, after: 460 }));
@@ -1296,6 +1310,7 @@ mod tests {
             rim: '.',
             rim_color: white(),
             hides_at: 50,
+            centre_bg: None,
         };
         assert_eq!(void.hides_ms(), 160 + 40 + 150);
     }
@@ -1371,7 +1386,11 @@ mod tests {
         let phases: Vec<_> = (0..blinking.parts.len()).map(|i| blinking.phase_of(i)).collect();
         let flight = LookPhase::Flight;
         let impact = LookPhase::Impact;
-        assert_eq!(phases, [flight, flight, flight, flight, flight, impact, impact, impact], "dissolve and streak, then form and converge at the far end");
+        assert_eq!(
+            phases,
+            [flight, flight, flight, flight, flight, flight, flight, impact, impact, impact],
+            "dissolve and streak, then form and converge at the far end"
+        );
 
         let teleport = looks.get(looks.expect("teleport other"));
         assert!((1..teleport.parts.len()).all(|i| teleport.phase_of(i) == LookPhase::Impact), "the creature is gone when its void opens");

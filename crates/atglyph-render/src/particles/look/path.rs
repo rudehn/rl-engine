@@ -2,7 +2,8 @@
 //!
 //! Timed as Delve's lightning mockup is: the head reaches the `n`th cell
 //! `n` paces after the part starts and stays on it a pace, and a cell is
-//! drawn from then until it has lived its `life`. A cell where something
+//! drawn from then until it has lived its `life`; or, `behind`, from when
+//! the head leaves it, as the teleport and tunneling mockups draw theirs. A cell where something
 //! the use struck stood is left to what plays on whoever stands there, so
 //! the path does not cover them, though it is lit; a cell the look draws a
 //! ghost on is left to the ghost wholly, unlit, as the mockups leave the
@@ -32,7 +33,8 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
     let ghosted = stage.ghosted();
     for (i, &cell) in path.iter().enumerate().take(reached) {
         let age = age(i);
-        if age >= p.life as f32 || ghosted.contains(&cell) {
+        // Behind the head, a cell shows only once the head has left it.
+        if age >= p.life as f32 || ghosted.contains(&cell) || (p.behind && age < p.pace as f32) {
             continue;
         }
         let old = age / p.life.max(1) as f32;
@@ -223,5 +225,46 @@ mod tests {
         assert_eq!(lights, [Point::new(2, 0), Point::new(4, 0), Point::new(6, 0)], "every second cell, and nothing more");
         assert!(off.len() <= 8, "at most four branches of two: {off:?}");
         assert!(off.iter().all(|s| s.at.x >= 2 && s.at.x <= 8 && s.at.y.abs() <= 2), "off cells reached: {off:?}");
+    }
+
+    /// Teleport other and tunneling draw their trails behind the head, as
+    /// their mockups (4D and 2B) draw `x < head`: the `n`th cell shows a pace
+    /// after the head reaches it, `n + 1` paces in, already that pace old,
+    /// unlit until then; lightning and slowness draw the cell the head is on.
+    #[test]
+    fn teleport_and_tunneling_draw_their_trails_behind_the_head_and_lightning_and_slowness_on_it() {
+        let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+        let looks = super::super::tests::looks(five);
+        let flight = |name: &str| {
+            let id = looks.expect(name);
+            LookBeat::new(id, Some(looks.get(id)), LookPhase::Flight, Scene { user: None, ..on_path(east(10)) })
+        };
+        let first = |beat: &LookBeat, cell: Point| (0..400).find(|ms| beat.frame(*ms as f32 / 1000.0, &fixed).iter().any(|s| s.at == cell));
+        let first_lit = |beat: &LookBeat, cell: Point| (0..400).find(|ms| beat.lights(*ms as f32 / 1000.0, &fixed).iter().any(|l| l.at == cell));
+        for (name, pace, life, lit) in [("teleport other", 12, 280.0, true), ("tunneling", 8, 200.0, false)] {
+            let beat = flight(name);
+            for n in [1, 3, 9] {
+                assert_eq!(first(&beat, Point::new(n, 0)), Some((n + 1) * pace), "{name}: cell {n} once the head has left it");
+                if lit {
+                    assert_eq!(first_lit(&beat, Point::new(n, 0)), Some((n + 1) * pace), "{name}: and lit from then");
+                }
+            }
+            assert_eq!(beat.hold * 1000.0, (10 * pace) as f32, "{name}: arriving as before");
+            // A pace old when it shows: the colour a pace down its ramp.
+            let shown = beat.frame(((2 * pace) as f32) / 1000.0, &fixed).into_iter().find(|s| s.at == Point::new(1, 0)).unwrap().color.to_srgba();
+            let fresh = beat.frame(((2 * pace) as f32) / 1000.0, &fixed).len();
+            assert_eq!(fresh, 1, "{name}: only the first cell behind the head");
+            let path = looks.get(looks.expect(name)).path().unwrap();
+            let expected = super::super::ramp_color(&path.colors, pace as f32 / life).to_srgba();
+            assert!((shown.red - expected.red).abs() < 1e-3 && (shown.blue - expected.blue).abs() < 1e-3, "{name}: {shown:?} against {expected:?}");
+        }
+        for (name, pace) in [("lightning", 14), ("slowness", 28)] {
+            let beat = flight(name);
+            for n in [1, 3, 9] {
+                assert_eq!(first(&beat, Point::new(n, 0)), Some(n * pace), "{name}: cell {n} as the head reaches it");
+            }
+        }
+        let head = flight("slowness").frame(0.084, &fixed).into_iter().find(|s| s.at == Point::new(3, 0)).map(|s| s.glyph);
+        assert_eq!(head, Some('●'), "slowness's head on the cell it has reached");
     }
 }

@@ -547,21 +547,20 @@ impl Particles {
     }
 
     /// Every actor a named look playing on `map` hides from the map at
-    /// `now`, one not yet begun taken to begin `now`. A look's phase that
-    /// the turns still wait on is not over, so what it hides throughout
-    /// stays hidden until the use lands and its impact is cued.
+    /// `now`, one not yet begun taken to begin `now`. A flight the turns
+    /// still wait on is not over, so what it hides throughout stays hidden
+    /// until the use lands and its impact is cued.
     pub(crate) fn hiding(&self, now: f32, map: MapId) -> Vec<Entity> {
         let mut out = Vec::new();
         for (animation, began) in self.playing.iter().filter(|(a, _)| a.map == map) {
             let t = began.map_or(0.0, |b| now - b);
-            let last = animation.steps.len().saturating_sub(1);
             let mut begun = 0.0;
-            for (i, step) in animation.steps.iter().enumerate() {
+            for step in &animation.steps {
                 if t < begun {
                     break;
                 }
                 if let Beat::Look(look) = step {
-                    out.extend(look.hides(t - begun, animation.waits && i == last));
+                    out.extend(look.hides(t - begun, animation.waits && look.phase == atglyph_rules::LookPhase::Flight));
                 }
                 begun += step.duration();
             }
@@ -741,7 +740,7 @@ impl Cues<'_, '_> {
                 let own = std::iter::once(user)
                     .chain(struck)
                     .filter_map(|a| a.follow)
-                    .filter_map(|who| self.glyphs.get(who).ok().map(|g| Own { who, glyph: g.ch, color: g.fg }))
+                    .filter_map(|who| self.glyphs.get(who).ok().map(|g| Own { who, glyph: g.ch, color: crate::map_view::rgb(g.fg) }))
                     .collect();
                 let mut scene = Scene {
                     user: Some(*user),

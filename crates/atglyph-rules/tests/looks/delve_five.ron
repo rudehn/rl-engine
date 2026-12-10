@@ -3,13 +3,13 @@
 //
 // A look is (name: "...", parts: [ ... ]), and every part is one of:
 //
-//   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
+//   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light)
 //   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //   Converge(count, radius, ms, glyphs, colors, light)
 //   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
 //   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
-//   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
+//   Void(radius, open, hold, close, bg, rim, rim_color, hides_at, centre_bg)
 //   Steps(delay, before, parts)
 //   Tint(fg, bg, percent, fg_percent, ms)
 //   Actor(hide, ghost)
@@ -78,6 +78,22 @@
             // mote, its colour reaching cyan two thirds of the way.
             Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 107, glyphs: [Own, Own, Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
             Actor(on: User, ghost: (at: Origin, from: 107, until: 160, glyphs: [Glyph('∙')], colors: [Rgb(r: 130, g: 240, b: 255)])),
+            // The streak leaves from where it stood, as from each cell of the
+            // path, under the motes thrown off it.
+            Actor(
+                on: User,
+                ghost: (
+                    at: Origin,
+                    from: 160,
+                    until: 580,
+                    glyphs: [
+                        Glyph('•'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'), Glyph('∙'),
+                        Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'),
+                    ],
+                    colors: [Rgb(r: 130, g: 240, b: 255), Rgb(r: 40, g: 90, b: 160)],
+                ),
+            ),
+            Flash(start: (after: 160), on: Origin, ms: 420, light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: [35, 0])),
             Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [0, 60])),
             Spray(
                 on: Origin,
@@ -91,7 +107,9 @@
             Path(
                 start: (after: 160),
                 pace: 7,
-                glyphs: ['•', '∙', '·'],
+                // Fresh for 30 ms, then a mote until it has lived half its
+                // life, then a speck: a stop every 30.
+                glyphs: ['•', '∙', '∙', '∙', '∙', '∙', '∙', '·', '·', '·', '·', '·', '·', '·'],
                 by_age: true,
                 colors: [(r: 130, g: 240, b: 255), (r: 40, g: 90, b: 160)],
                 life: 420,
@@ -131,7 +149,7 @@
     (
         name: "tunneling",
         parts: [
-            Path(pace: 8, glyphs: ['-'], colors: [(r: 255, g: 230, b: 170), (r: 140, g: 120, b: 80)], life: 200),
+            Path(pace: 8, glyphs: ['-'], behind: true, colors: [(r: 255, g: 230, b: 170), (r: 140, g: 120, b: 80)], life: 200),
             Steps(
                 start: (at: Arrived),
                 on: Cells,
@@ -188,14 +206,26 @@
             Path(
                 pace: 12,
                 glyphs: ['∙'],
+                behind: true,
                 colors: [(r: 195, g: 115, b: 255), (r: 90, g: 40, b: 150)],
                 life: 280,
                 light: (every: 1, color: (r: 195, g: 115, b: 255), radius: 10, strength: 30),
             ),
-            Void(start: (at: Arrived), on: Struck, radius: 26, open: 160, close: 300, bg: (r: 4, g: 0, b: 10), rim: '·', rim_color: (r: 195, g: 115, b: 255), hides_at: 50),
-            // Not seen where it was sent until the look is over; in the void, its
+            Void(
+                start: (at: Arrived),
+                on: Struck,
+                radius: 26,
+                open: 160,
+                close: 300,
+                bg: (r: 4, g: 0, b: 10),
+                rim: '·',
+                rim_color: (r: 195, g: 115, b: 255),
+                hides_at: 50,
+                centre_bg: (r: 0, g: 0, b: 0),
+            ),
+            // Not seen where it was sent until the void pops; in the void, its
             // own glyph darkening as the void opens, then dim until it is taken.
-            Actor(start: (at: Arrived), on: Struck, hide: Throughout, ghost: (at: Struck, until: 160, colors: [Own, Rgb(r: 60, g: 40, b: 90)])),
+            Actor(start: (at: Arrived), on: Struck, hide: For(460), ghost: (at: Struck, until: 160, colors: [Own, Rgb(r: 60, g: 40, b: 90)])),
             Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, from: 160, until: 310, colors: [Rgb(r: 50, g: 35, b: 80)])),
             Flash(
                 start: (at: Arrived, after: 460),

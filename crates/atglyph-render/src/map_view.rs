@@ -683,7 +683,7 @@ pub(crate) fn dress_stairs(mut commands: Commands, bare: UndrawnStairs) {
 type StillThings<'w, 's> = Query<'w, 's, (&'static Position, &'static Glyph, Option<&'static OnMap>), (Without<Actor>, Without<Hidden>)>;
 
 /// `c` at eight bits a channel, the way [`Knowledge`] keeps a colour.
-fn rgb(c: Color) -> Rgb {
+pub(crate) fn rgb(c: Color) -> Rgb {
     let c = c.to_srgba();
     let channel = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     Rgb::new(channel(c.red), channel(c.green), channel(c.blue))
