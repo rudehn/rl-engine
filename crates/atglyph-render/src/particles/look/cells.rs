@@ -60,7 +60,7 @@ pub(super) fn flash(p: &Flash, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let lasts = (p.ms + p.fade) as f32;
     for place in stage.places(p.on) {
         let age = ms - stage.begins(p.start, place);
-        if age < 0.0 || age >= lasts {
+        if age < 0.0 || age >= lasts || p.ends.is_some_and(|ends| ms >= stage.begins(ends, place)) {
             continue;
         }
         let share = if age < p.ms as f32 { 1.0 } else { 1.0 - (age - p.ms as f32) / p.fade.max(1) as f32 };

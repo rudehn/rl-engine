@@ -23,12 +23,12 @@
 //! ```text
 //! [(name: "...", parts: [ ... ])], each part one of:
 //!
-//!   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light)
+//!   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
 //!   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //!   Converge(count, radius, ms, glyphs, colors, light)
 //!   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //!   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
-//!   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
+//!   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]), ends)
 //!   Void(radius, open, hold, close, bg, rim, rim_color, hides_at, centre_bg)
 //!   Steps(delay, before, parts)
 //!   Tint(fg, bg, percent, fg_percent, ms)
@@ -48,7 +48,8 @@
 //!   fg_percent: the glyph's percent, absent the same as percent
 //!   before: (glyph, fg, bg)
 //!   hide: For(ms) | Throughout
-//!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
+//!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
+//!   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone
 //! ```
 //!
 //! Parts draw in the order written, a later one over an earlier, and each
@@ -277,6 +278,11 @@ pub struct PathPart {
     /// Light on the head.
     #[serde(default)]
     pub head_light: Option<Shine>,
+    /// The moment the whole trail is gone, its light and its forks too, whatever its own time says, counted as a
+    /// start is: `(at: Arrived, after: 260)` ends it 260 after the path
+    /// arrives, however long the path; absent, it plays out its time.
+    #[serde(default)]
+    pub ends: Option<Start>,
 }
 
 fn on_path() -> On {
@@ -443,6 +449,11 @@ pub struct Flash {
     /// Light round it while it shows.
     #[serde(default)]
     pub light: Option<Glare>,
+    /// The moment it is gone, whatever its own time says, counted as a
+    /// start is: `(at: Arrived, after: 260)` ends it 260 after the path
+    /// arrives, however long the path; absent, it plays out its time.
+    #[serde(default)]
+    pub ends: Option<Start>,
 }
 
 /// A flash's light: a [`Shine`] whose strength runs down a ramp over the
@@ -608,6 +619,11 @@ pub struct Ghost {
     /// The colour ramp from `from` to `until`; absent, its own colour.
     #[serde(default = "own_hue")]
     pub colors: Vec<Hue>,
+    /// The moment it is gone, before its `until` if that comes first, counted as a
+    /// start is: `(at: Arrived, after: 260)` ends it 260 after the path
+    /// arrives, however long the path; absent, it plays out its time.
+    #[serde(default)]
+    pub ends: Option<Start>,
 }
 
 fn own_glyph() -> Vec<Face> {
@@ -805,15 +821,35 @@ impl LookDef {
         }
     }
 
-    /// Milliseconds from the look's start to when part `index` ends.
+    /// Milliseconds from the look's start to when part `index` ends: its
+    /// own time, or the moment it `ends`, whichever comes first.
     fn end_ms(&self, index: usize, path_cells: u32, cells: u32) -> u32 {
         let part = &self.parts[index];
-        let start = part.start();
+        let begins = self.moment_ms(part.start(), path_cells);
+        let ends = |own: u32, cut: Option<Start>| cut.map_or(own, |cut| own.min(self.moment_ms(cut, path_cells)));
+        match part {
+            Part::Path(p) => ends(begins + part.span(path_cells, cells), p.ends),
+            Part::Flash(p) => ends(begins + part.span(path_cells, cells), p.ends),
+            Part::Actor(p) => {
+                let hidden = match p.hide {
+                    Some(Hide::For(ms)) => ms,
+                    Some(Hide::Throughout) | None => 0,
+                };
+                let ghost = p.ghost.as_ref().map_or(begins, |g| ends(begins + g.until, g.ends));
+                (begins + hidden).max(ghost)
+            }
+            _ => begins + part.span(path_cells, cells),
+        }
+    }
+
+    /// Milliseconds from the look's start to `start` along a path of
+    /// `path_cells`, a cell's `Reached` taken as late as the arrival.
+    fn moment_ms(&self, start: Start, path_cells: u32) -> u32 {
         let at = match start.at {
             Moment::Begin => 0,
             Moment::Reached | Moment::Arrived => self.arrived_ms(path_cells),
         };
-        at + start.after + part.span(path_cells, cells)
+        at + start.after
     }
 }
 
@@ -1383,6 +1419,8 @@ mod tests {
         assert_eq!(phases, [LookPhase::Flight; 5], "an origin flash, the path, and a flash, a fade and sparks as it reaches whoever it strikes");
 
         let blinking = looks.get(looks.expect("blinking"));
+        let Part::Path(streak) = &blinking.parts[6] else { unreachable!() };
+        assert_eq!(streak.ends, Some(Start { at: Moment::Arrived, after: 260 }));
         let phases: Vec<_> = (0..blinking.parts.len()).map(|i| blinking.phase_of(i)).collect();
         let flight = LookPhase::Flight;
         let impact = LookPhase::Impact;
@@ -1437,9 +1475,12 @@ mod tests {
         assert_eq!(slowness.duration_ms(4, 0), 112 + 1500 + 900);
 
         let blinking = looks.get(looks.expect("blinking"));
-        // The streak waits 160 for the dissolve, crosses 5 cells at 7, and
-        // its last cell fades over 420, after the form at the far end.
-        assert_eq!(blinking.duration_ms(5, 0), 160 + 35 + 420);
+        // The streak waits 160 for the dissolve and crosses 5 cells at 7,
+        // and is gone 260 after it arrives, as the landing's light is.
+        assert_eq!(blinking.duration_ms(5, 0), 160 + 35 + 260);
+        // Across 16 the streak's first cells would outlive that, and are
+        // cut to it too.
+        assert_eq!(blinking.duration_ms(16, 0), 160 + 16 * 7 + 260);
     }
 
     /// A phase plays until the last of its own parts ends: the flight
@@ -1449,10 +1490,10 @@ mod tests {
     fn a_phase_lasts_until_the_last_of_its_own_parts_ends() {
         let looks = five();
         let blinking = looks.get(looks.expect("blinking"));
-        // The streak waits 160, crosses 5 cells at 7 and fades over 420;
-        // at the far end, the landing's light ends latest, 260 after the
-        // arrival, as its mockup holds it.
-        assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 420);
+        // The streak waits 160, crosses 5 cells at 7 and is gone 260 after
+        // it arrives; at the far end, the landing's light ends then too, as
+        // its mockup holds it.
+        assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 260);
         assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 260, "counted from the arrival");
         assert_eq!(blinking.phase_ms(LookPhase::Whole, 5, 0), blinking.duration_ms(5, 0));
         // The use lands as the motes arrive, after the 160 wait and 5 cells

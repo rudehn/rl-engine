@@ -3,12 +3,12 @@
 //
 // A look is (name: "...", parts: [ ... ]), and every part is one of:
 //
-//   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light)
+//   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
 //   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //   Converge(count, radius, ms, glyphs, colors, light)
 //   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
-//   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
+//   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]), ends)
 //   Void(radius, open, hold, close, bg, rim, rim_color, hides_at, centre_bg)
 //   Steps(delay, before, parts)
 //   Tint(fg, bg, percent, fg_percent, ms)
@@ -28,7 +28,8 @@
 //   fg_percent: the glyph's percent, absent the same as percent
 //   before: (glyph, fg, bg)
 //   hide: For(ms) | Throughout
-//   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
+//   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
+//   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone
 //
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
 // second), percents 0 to 100, colours (r:, g:, b:). A light's strength is
@@ -79,7 +80,8 @@
             Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 107, glyphs: [Own, Own, Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
             Actor(on: User, ghost: (at: Origin, from: 107, until: 160, glyphs: [Glyph('∙')], colors: [Rgb(r: 130, g: 240, b: 255)])),
             // The streak leaves from where it stood, as from each cell of the
-            // path, under the motes thrown off it.
+            // path, under the motes thrown off it, and is gone with the rest
+            // of the streak.
             Actor(
                 on: User,
                 ghost: (
@@ -91,9 +93,10 @@
                         Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'), Glyph('·'),
                     ],
                     colors: [Rgb(r: 130, g: 240, b: 255), Rgb(r: 40, g: 90, b: 160)],
+                    ends: (at: Arrived, after: 260),
                 ),
             ),
-            Flash(start: (after: 160), on: Origin, ms: 420, light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: [35, 0])),
+            Flash(start: (after: 160), on: Origin, ms: 420, light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: [35, 0]), ends: (at: Arrived, after: 260)),
             Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [0, 60])),
             Spray(
                 on: Origin,
@@ -114,6 +117,8 @@
                 colors: [(r: 130, g: 240, b: 255), (r: 40, g: 90, b: 160)],
                 life: 420,
                 light: (every: 1, color: (r: 130, g: 240, b: 255), radius: 10, strength: 35),
+                // The whole streak is gone as the delver has formed.
+                ends: (at: Arrived, after: 260),
             ),
             // Put back together where it lands, under the motes drawn in: a
             // mote for the first 45 percent of its time, then its own glyph, cyan
@@ -184,6 +189,8 @@
                 colors: [(r: 150, g: 210, b: 90), (r: 70, g: 110, b: 50)],
                 life: 300,
                 light: (every: 1, color: (r: 150, g: 210, b: 90), radius: 10, strength: 30),
+                // Gone as it strikes, the rings taking over.
+                ends: (at: Arrived),
             ),
             Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, crosses: Open, fg: (r: 150, g: 210, b: 90), bg: (r: 40, g: 70, b: 30), percent: 100, fg_percent: 70),
             Sink(

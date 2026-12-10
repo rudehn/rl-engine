@@ -29,7 +29,8 @@ pub(super) fn frame(p: &ActorPart, stage: &Stage<'_>, ms: f32, out: &mut Shown) 
     for who in stage.whose(p.on) {
         let Some(cell) = ghost_cell(ghost.at, &who, stage) else { continue };
         let age = ms - stage.begins(p.start, who.at) - ghost.from as f32;
-        if age < 0.0 || age >= span || is_taken(stage, cell, ms) {
+        let ended = ghost.ends.is_some_and(|ends| ms >= stage.begins(ends, who.at));
+        if age < 0.0 || age >= span || ended || is_taken(stage, cell, ms) {
             continue;
         }
         let own = stage.own(&who);
@@ -320,10 +321,10 @@ mod tests {
     }
 
     /// Blinking's streak leaves from where its user stood, as mockup 1A's
-    /// streak loop starts there: from 160 to 580 a fresh `•` for 30 ms, a
-    /// mote while it is under half its 420 old, then a speck, cyan going
-    /// deep blue, under the motes thrown off it, and lit by 0.35 of cyan
-    /// falling to nothing. The path's own cells age the same way.
+    /// streak loop starts there: from 160 a fresh `•` for 30 ms, a mote
+    /// while it is under half its 420 old, then a speck, cyan going deep
+    /// blue, under the motes thrown off it, and lit by 0.35 of cyan falling
+    /// to nothing. The path's own cells age the same way.
     #[test]
     fn blinkings_streak_leaves_from_where_it_stood_as_its_mockup_does() {
         let defs = looks(FIVE);
@@ -332,33 +333,76 @@ mod tests {
         let scene = Scene { user: Some(Anchor::on(someone(), origin)), ..on_path(east(16)) };
         let flight = LookBeat::new(id, Some(defs.get(id)), LookPhase::Flight, scene);
         let streak = |t: f32| flight.frame(t, &fixed).into_iter().find(|s| s.at == origin).map(|s| (s.glyph, s.color.to_srgba()));
-        let mockup = |age: f32| {
-            let k = 1.0 - age / 420.0;
-            let glyph = if age < 30.0 {
-                '•'
-            } else if k > 0.5 {
-                '∙'
-            } else {
-                '·'
-            };
-            let mix = |deep: f32, cyan: f32| (deep + (cyan - deep) * k) / 255.0;
-            (glyph, [mix(40.0, 130.0), mix(90.0, 240.0), mix(160.0, 255.0)])
-        };
-        for age in [0.0, 29.0, 31.0, 209.0, 211.0, 300.0, 419.0] {
+        // Ages short of the cut at 532, 372 after it left.
+        for age in [0.0, 29.0, 31.0, 209.0, 211.0, 300.0, 371.0] {
             let (glyph, color) = streak((160.0 + age) / 1000.0).unwrap_or_else(|| panic!("drawn at {age}"));
-            let (want, rgb) = mockup(age);
+            let (want, rgb) = mockup_streak(age);
             assert_eq!(glyph, want, "at {age} ms old");
             assert!((color.red - rgb[0]).abs() < 2e-3 && (color.green - rgb[1]).abs() < 2e-3 && (color.blue - rgb[2]).abs() < 2e-3, "at {age}: {color:?}");
             let lit: f32 = flight.lights((160.0 + age) / 1000.0, &fixed).iter().filter(|l| l.at == origin && l.radius == 10).map(|l| l.strength).sum();
             assert!((lit - 0.35 * (1.0 - age / 420.0)).abs() < 2e-3, "lit at {age}: {lit}");
         }
-        assert!(streak(0.58).is_none(), "gone at 580");
         let cell = Point::new(3, 0);
         // Reached at 160 + 3 * 7.
         for age in [0.0, 31.0, 211.0] {
             let drawn = flight.frame((181.0 + age) / 1000.0, &fixed).into_iter().find(|s| s.at == cell).map(|s| s.glyph);
-            assert_eq!(drawn, Some(mockup(age).0), "the path's cell at {age} ms old");
+            assert_eq!(drawn, Some(mockup_streak(age).0), "the path's cell at {age} ms old");
         }
+    }
+
+    /// The glyph and colour mockup 1A draws a cell of blinking's streak
+    /// with, `age` ms after the head reached it.
+    fn mockup_streak(age: f32) -> (char, [f32; 3]) {
+        let k = 1.0 - age / 420.0;
+        let glyph = if age < 30.0 {
+            '•'
+        } else if k > 0.5 {
+            '∙'
+        } else {
+            '·'
+        };
+        let mix = |deep: f32, cyan: f32| (deep + (cyan - deep) * k) / 255.0;
+        (glyph, [mix(40.0, 130.0), mix(90.0, 240.0), mix(160.0, 255.0)])
+    }
+
+    /// Mockup 1A draws its streak only until 260 after the motes arrive,
+    /// so every cell of it, where the user stood among them, is gone then
+    /// with its light, however far the blink: across 16 cells, at 532 ms,
+    /// though its first cells would have lived to 580; across 3, at 441,
+    /// the cells near its start still fresh enough to be seen till then.
+    /// The landing's light goes then too, and nothing is left of the look.
+    #[test]
+    fn blinkings_whole_streak_is_gone_260_after_it_arrives_however_far() {
+        let defs = looks(FIVE);
+        let id = defs.expect("blinking");
+        let origin = Point::new(0, 0);
+        for (cells, gone) in [(16, 532.0), (3, 441.0)] {
+            let scene = Scene { user: Some(Anchor::on(someone(), origin)), ..on_path(east(cells)) };
+            let whole = LookBeat::new(id, Some(defs.get(id)), LookPhase::Whole, scene);
+            let trail: Vec<Point> = std::iter::once(origin).chain(east(cells - 1)).collect();
+            let shown = |t: f32| whole.frame(t, &fixed).into_iter().filter(|s| trail.contains(&s.at) && "•∙·".contains(s.glyph)).count();
+            let lit = |t: f32| whole.lights(t, &fixed).len();
+            let before = (gone - 1.0) / 1000.0;
+            assert!(shown(before) >= trail.len() - 1, "{cells}: the streak still there at {before}: {}", shown(before));
+            assert!(whole.frame(before, &fixed).iter().any(|s| s.at == origin), "{cells}: where it stood too");
+            assert!(lit(before) > 0, "{cells}: lit");
+            assert_eq!((whole.frame(gone / 1000.0, &fixed).len(), lit(gone / 1000.0)), (0, 0), "{cells}: nothing at {gone}");
+            assert_eq!(whole.draws * 1000.0, gone, "{cells}: and over then");
+        }
+    }
+
+    /// Slowness's trail, as mockup 3A draws it only while the head is on
+    /// its way, is gone, glyphs and light, the moment it strikes.
+    #[test]
+    fn slownesss_trail_is_gone_as_it_strikes() {
+        let defs = looks(FIVE);
+        let id = defs.expect("slowness");
+        let target = Point::new(9, 0);
+        let scene = Scene { struck: vec![Anchor::cell(target)], ..on_path(east(9)) };
+        let flight = LookBeat::new(id, Some(defs.get(id)), LookPhase::Flight, scene);
+        // 9 cells at 28: it strikes at 252.
+        assert!(flight.frame(0.251, &fixed).len() >= 5 && !flight.lights(0.251, &fixed).is_empty(), "the trail on its way");
+        assert!(flight.frame(0.252, &fixed).is_empty() && flight.lights(0.252, &fixed).is_empty(), "and none once it strikes");
     }
 
     /// Through the plugin, each of Delve's five, played whole along a path

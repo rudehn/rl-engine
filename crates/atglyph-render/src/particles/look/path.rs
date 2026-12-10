@@ -19,7 +19,9 @@ use crate::particles::Spark;
 pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let path = &stage.staged.scene.path;
     let local = ms - p.start.after as f32;
-    if local < 0.0 || path.is_empty() {
+    // Gone whole at its end, if it states one.
+    let gone = p.ends.is_some_and(|ends| ms >= stage.begins(ends, path.last().copied().unwrap_or_default()));
+    if local < 0.0 || path.is_empty() || gone {
         return;
     }
     // Paces gone by: the cells reached, and the head on the last of them
