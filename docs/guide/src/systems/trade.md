@@ -7,7 +7,7 @@
             crates/atglyph-rules/src/items.rs
             crates/atglyph-ui/src/view/trade.rs
             crates/atglyph-ui/src/panel/trade.rs
-     fingerprint: 2efc51f6 -->
+     fingerprint: 9ce3c793 -->
 
 # Trade
 

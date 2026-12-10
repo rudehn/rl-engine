@@ -8,7 +8,7 @@
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-ui/src/player_keys.rs
-     fingerprint: 4d4064de -->
+     fingerprint: 5a94b7f8 -->
 
 # The turn loop
 
@@ -47,7 +47,7 @@ That speed is what `Speeds::of` reads, the one reader, so nothing that shows a s
 The stat wants a base of nought, so an actor with nothing on it is as fast as it was spawned, and nothing takes a speed below one, since an actor that is not to act at all is held by a status rather than slowed to nothing.
 `TurnRules::split_paces(moving, attacking)` times each action at the speed of its own `Pace` (`Move`, `Attack`, `Cast` or `Other`, a resolver's `done_as`) rather than one speed for all, every modifier a percent of the common hundred that adds before the whole is scaled by the stat's `MulPct`s and held to the pace's bounds, haste on every pace alike.
 An ability's use is a `Pace::Cast`: with `TurnRules::casting(bounds)` it is the caster's own `CastSpeed`, a hundred when it has none, plus the haste, held to `bounds`, so a caster of 33 takes three times as long on a use; without `casting` it is `Pace::Other`, and `CastSpeed` changes nothing.
-`Cued` is what a resolver writes when a turn did something worth seeing: a `Cue::Flight` between two `Anchor`s, a `Cue::Burst` on several, all at once or going out `from` one of them, or a `Cue::Beam { from, to, look, pulse }`, a line held between two anchors with an optional pulse running along it from the first to the second, where an anchor that follows an entity goes where the entity goes.
+`Cued` is what a resolver writes when a turn did something worth seeing: a `Cue::Flight` between two `Anchor`s, a `Cue::Burst` on several, all at once or going out `from` one of them, a `Cue::Beam { from, to, look, pulse }`, a line held between two anchors with an optional pulse running along it from the first to the second, or a `Cue::Look`, one phase of a named look from the game's `looks.ron` played over what a use did, where an anchor that follows an entity goes where the entity goes.
 A beam lands nothing, since what it shows has already happened, and holds the turns as any cue does: a drain is seen to flow from whom it takes to whom it gives.
 A `Cue::Slide { who, path }` is an actor moved across cells it did not step, a shove or a pull, every cell from where it stood to where it landed, so it is seen to travel them rather than vanish from one and appear on the other.
 It lands nothing either, since the actor already stands where it landed, and it plays in the moved one's own animation, so two shoves on it in one pass are seen one after the other.

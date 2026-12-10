@@ -5,12 +5,12 @@
             crates/atglyph-rules/src/names.rs
             crates/atglyph-core/src/id.rs
             crates/atglyph-bevy/src/noise.rs
-     fingerprint: 86ff0d8f -->
+     fingerprint: 9fb68665 -->
 
 # Registries and content
 
 A registry is every definition of one kind, held in file order and addressable by a dense typed id or by name.
-`Registries` is the one resource holding the eight the engine's own subsystems read: damage kinds, factions, stats, statuses, tags, slots, gases and props.
+`Registries` is the one resource holding the nine the engine's own subsystems read: looks, damage kinds, factions, stats, statuses, tags, slots, gases and props.
 A game fills them before play begins, and loads its own content against them, so a name in a file becomes an id once, at startup, and nothing compares strings during play.
 The engine never learns what any of those ids mean.
 
@@ -36,7 +36,7 @@ An unknown name is reported prefixed with the name of the definition it is in, a
 The check sees only an entry whose every name resolved, since an unknown name holds a placeholder id and a check reading it would report something the author never wrote.
 `Names::load_list` reads a plain list the same way, for rows that name content without being content: a spawn table has a row per band for one monster, so it is not a `Registry`, and its errors are reported by row.
 `Names::interned` puts a vocabulary in scope that a subsystem interns while the app is built rather than loads from a file, looked up and misspelled exactly as a registry's are, so content naming a sound fails at load the way content naming a status does.
-`Registries::names` builds that view over seven of its own fields, every one but `props`, which is itself loaded through it, so a game loads its content against exactly the tables the engine will read it with; the sounds are not among them, and a game whose effects make a noise chains `SoundNames::sounds` onto it.
+`Registries::names` builds that view over eight of its own fields, every one but `props`, which is itself loaded through it, so a game loads its content against exactly the tables the engine will read it with; the sounds are not among them, and a game whose effects make a noise chains `SoundNames::sounds` onto it.
 The fields of `Registries` are public and ordinary, so filling one is assignment and there is no builder to learn.
 Nothing here is a plugin, a system or a schedule; a registry is data a game hands over before `EngineState::Playing`.
 
@@ -97,4 +97,4 @@ A registry is filled once, before play, and read from then on: nothing in the en
 `atglyph-rules` is tier 1 and has no Bevy in it: `Registry`, `Named`, `ContentError`, `Names` and `BandedTable` are there, so loading a content file, refusing a duplicate and resolving a `NameRef` are all tested with plain values and no `App`.
 `atglyph-core` is tier 0 and owns `Id<T>` and the `Interner` the dense ids come from, which is why an id is typed and cannot be handed to the wrong registry without the compiler saying so.
 `atglyph-bevy` adds exactly one thing on top: `registries.rs`, which is the `Registries` resource and the `names` view over it, and nothing else.
-That the Bevy layer's whole contribution is a struct of eight public fields is the point: what a game loads and how it validates belong to a tier that can be tested without a frame.
+That the Bevy layer's whole contribution is a struct of nine public fields is the point: what a game loads and how it validates belong to a tier that can be tested without a frame.

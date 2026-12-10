@@ -6,7 +6,7 @@
             crates/atglyph-bevy/src/props.rs
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/seed.rs
-     fingerprint: 16456126 -->
+     fingerprint: bde2f289 -->
 
 # Searching
 

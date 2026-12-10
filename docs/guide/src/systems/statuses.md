@@ -19,7 +19,7 @@
             crates/atglyph-rules/src/events/quest.rs
             crates/atglyph-ui/src/facet.rs
             crates/atglyph-ui/src/narrate.rs
-     fingerprint: eb4a5eb1 -->
+     fingerprint: 0f981b63 -->
 
 # Statuses
 

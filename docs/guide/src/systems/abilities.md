@@ -1,6 +1,7 @@
 <!-- documents:
      plugins: AbilitiesPlugin, ThrowingPlugin
      files: crates/atglyph-rules/src/ability.rs
+            crates/atglyph-rules/src/look.rs
             crates/atglyph-grid/src/targeting.rs
             crates/atglyph-rules/src/ai/snapshot.rs
             crates/atglyph-rules/src/ai/tactics.rs
@@ -24,7 +25,7 @@
             crates/atglyph-bevy/src/turn.rs
             crates/atglyph-rules/src/ai/valuation.rs
             crates/atglyph-rules/src/ai/brain.rs
-     fingerprint: 956044d3 -->
+     fingerprint: bd1b7871 -->
 
 # Abilities
 
@@ -49,7 +50,7 @@ The engine's own effects are registered separately, by `add_engine_effects()` fo
 
 ## The model
 
-`AbilityDef` is what an ability file says: a `name`, a `description` for a menu, an optional `ParticleLook` of glyph and colour, an `Aim`, a `TargetMode` with its range inside it, `sight`, `shown`, `requires`, `costs`, `time`, `cooldown` and `effects`.
+`AbilityDef` is what an ability file says: a `name`, a `description` for a menu, an optional `look`, an `Aim`, a `TargetMode` with its range inside it, `sight`, `shown`, `requires`, `costs`, `time`, `cooldown` and `effects`.
 `AbilityDef::targeting` gathers the mode, the aim and `sight` into a `Targeting`, the form a thing's aimed use is written in, `(mode: Bolt(range: 7), aim: Ground, sight: false)`, under the same three words, so a bolt an actor knows and a bolt sent from the pack are pointed by one rule.
 Every id in it is a name resolved through `Names` at load, so an ability calls a stat, a status, a tag, a slot or a damage kind by the name the rest of the content does, and a typo is a startup failure listing every one it found.
 A field an ability does not have, `cooldwon` for `cooldown`, is refused at load naming the field, where it would otherwise be read as nothing.
@@ -78,8 +79,10 @@ A projectile stopped short of where it was pointed is `Blocked::OutOfReach`, fir
 It is one rule for everyone who asks: both resolvers refuse by it, the targeting cursor previews through it, so the cells it paints are the cells that will be hit, and a mind's tactic asks it as `TacticCtx::lands(targeting, at)`, the footprint where the aim would land or `None` where it would be refused.
 `Landing` is the result: the user, what landed it, the origin, the aim, every cell covered, the flight path, where a projectile stopped, everyone under it the aim wanted there, a `bonus`, the default `EffectBonus` that adds nothing for an ability, which only a thing's own carries more than, as [Effects](effects.md) says, the thing a use was made `on`, and every body that `turned_by` its share.
 Its `source` says what landed it, `Source::Ability`, `Trigger` or `Offer`, so an effect can tell a spell from a trap without assuming either, and the harm it lands carries it as its `DamageRoute`, so a narrator says whose bolt it was.
-An ability with a look, and a thing's aimed use with one, is seen to fly to where its projectile stopped and bursts over its footprint as a blast going out from there, or from its user when it had none, so a ball goes off where it lands and a nova, a cone or a line goes out from whoever cast it.
-An ability written `shown: false` is drawn by neither: nothing flies, nothing bursts, and it lands at once with something watching, so what is seen of it is only what its effects cue themselves, a `Cue::Beam` from whom a drain takes to whom it gives, drawn in the ability's look through `Landing::ability`.
+An ability's `look` is a `LookRef`: the name of a look in the game's `looks.ron`, `look: "bolt"`, resolved at load as every name is, or the inline `(glyph:, color:)`, a `ParticleLook`, which plays as it always has.
+An ability with an inline look, and a thing's aimed use with one, is seen to fly to where its projectile stopped and bursts over its footprint as a blast going out from there, or from its user when it had none, so a ball goes off where it lands and a nova, a cone or a line goes out from whoever cast it.
+One with a named look plays that look in its place, its flight phase cued where the flight would be and waited on as a flight is, so the use lands as the look's path arrives, and its impact phase cued as it lands, before its effects, where the burst would be; a phase the look has no part in is not cued, and [Rendering](rendering.md) says what the parts are.
+An ability written `shown: false` is drawn by neither: nothing flies, nothing bursts, no look plays, and it lands at once with something watching, so what is seen of it is only what its effects cue themselves, a `Cue::Beam` from whom a drain takes to whom it gives, drawn in the ability's look through `Landing::ability`.
 `shown` is true unless written, so every ability flies and bursts as it did.
 An `Effect` is a type with `apply(&self, &Landing, &mut EffectWorld)` and a `describe(&self, &Registries, EffectBonus)` a menu reads with that bonus added, and `FromArgs` is its constructor, kept separate so the trait a game writes stays object-safe.
 `EffectWorld` asks for what another subsystem owns rather than doing it: damage, a heal, a status on, a status off, along with the effect stream, cues, and `Commands` for whatever the engine never thought of.

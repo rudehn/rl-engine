@@ -9,7 +9,7 @@
             crates/atglyph-grid/src/light.rs
             crates/atglyph-bevy/src/items.rs
             crates/atglyph-mapgen/src/place.rs
-     fingerprint: 13a393f6 -->
+     fingerprint: 22adba95 -->
 
 # Sight and lighting
 

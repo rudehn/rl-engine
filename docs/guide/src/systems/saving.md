@@ -15,7 +15,7 @@
             crates/atglyph-bevy/src/minds.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-save/src/lib.rs
-     fingerprint: adb56ee8 -->
+     fingerprint: 62199a8d -->
 
 # Saving and the ending screen
 

@@ -20,7 +20,7 @@
             crates/atglyph-ui/src/view/nearby.rs
             crates/atglyph-ui/src/view/vitals.rs
             crates/atglyph-grid/src/surface.rs
-     fingerprint: 1ca1f18e -->
+     fingerprint: c7eac71b -->
 
 # Stealth
 

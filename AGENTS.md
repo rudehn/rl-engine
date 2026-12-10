@@ -99,8 +99,8 @@ crates/<name>/src/lib.rs        module-level //! docs name every public item
 crates/<name>/benches/          criterion, on realistic maps, only for hot paths
 docs/PLAN.md                    the design and milestones
 docs/design/                    how one subsystem works, and why: abilities, accuracy, effects, fields,
-                                items, layout, lighting, loot, minds, names, noise, places, prefabs, props,
-                                records, remains, settings, stealth, tilesets, tty, ui, watching, work
+                                items, layout, lighting, looks, loot, minds, names, noise, places, prefabs,
+                                props, records, remains, settings, stealth, tilesets, tty, ui, watching, work
 docs/guide/                     the mdBook; every chapter quotes examples/tutorial
 docs/reviews/                   the evidence
 scripts/check-tiers.sh          the tier boundary check

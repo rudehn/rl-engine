@@ -18,7 +18,7 @@
             crates/atglyph-bevy/src/ammo.rs
             crates/atglyph-bevy/src/effects/mod.rs
             crates/atglyph-bevy/src/effects/engine.rs
-     fingerprint: 9cfba088 -->
+     fingerprint: d917ea15 -->
 
 # Combat and loadout
 

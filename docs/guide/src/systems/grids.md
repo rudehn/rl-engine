@@ -16,7 +16,7 @@
             crates/atglyph-bevy/src/tile_change.rs
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/doors.rs
-     fingerprint: 622322d1 -->
+     fingerprint: 5b63c7f0 -->
 
 # Grids and tiles
 

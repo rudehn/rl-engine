@@ -6,7 +6,7 @@
             crates/atglyph-ui/src/view/gear.rs
             crates/atglyph-bevy/src/throwing.rs
             crates/atglyph-bevy/src/plugin.rs
-     fingerprint: 4599fe87 -->
+     fingerprint: 39116f1f -->
 
 # Ammunition
 

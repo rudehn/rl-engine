@@ -31,12 +31,15 @@
 //! that is then waited on in turn. Without a watcher nothing is put
 //! aside and a use lands the moment it is cast, as it always did.
 //!
-//! A use in a named look is cued as a [`Cue::Look`] instead, in the same
-//! two places: its flight phase where a flight would be, which the landing
-//! waits on as it waits on a flight, and its impact phase where the burst
-//! would be, as it lands and before what it does. A game's own effect may
-//! cue a look whole, with cells of its own, and it holds the turns as any
-//! cue does.
+//! A use in a named look, one from the game's `looks.ron` that its
+//! ability or trigger names, is cued as a [`Cue::Look`] instead, in the
+//! same two places: its flight phase where a flight would be, which the
+//! landing waits on as it waits on a flight, and its impact phase where
+//! the burst would be, as it lands and before what it does. Which part of
+//! the look plays in which is
+//! [`LookDef::phase_of`](atglyph_rules::LookDef::phase_of), decided below
+//! Bevy so the cue and the drawer agree. A game's own effect may cue a look
+//! whole, with cells of its own, and it holds the turns as any cue does.
 //!
 //! A [`Flare`] is a cue of another kind: a flash of light round a cell for
 //! a moment, which nothing waits on. It holds no turn, since it shows that

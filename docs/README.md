@@ -34,6 +34,7 @@ These are the reasoning; the overview is the list.
 - [items.md](design/items.md), what a thing does: the three carriers of an effect list, why an item never lends an ability even when its use is aimed, and why the unknown, the stuck and ammunition are the engine's.
 - [layout.md](design/layout.md), a place grown piece by piece, surveyed, and built again when it falls short, with the caves, lakes, secrets, landmarks, pool and dressing grown on it since, and Brogue CE's rules as options on it; [research/gridsage-mapgen.md](research/gridsage-mapgen.md) is what it was drawn from.
 - [lighting.md](design/lighting.md), light cast through the same shadows as sight.
+- [looks.md](design/looks.md), what a use is seen to do, as data: a look as a list of parts, played in a use's two phases, a frame a function of the time, and never more than the player could see.
 - [loot.md](design/loot.md), where items turn up and how many, with what an item is left to the game.
 - [minds.md](design/minds.md), how a non-player decides.
 - [names.md](design/names.md), names drawn from syllables: libtcod's rejections over typed, weighted patterns, and why a draw is bounded.

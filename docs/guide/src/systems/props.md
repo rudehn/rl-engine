@@ -19,7 +19,7 @@
             crates/atglyph-save/src/engine.rs
             crates/atglyph-bevy/src/lighting.rs
             crates/atglyph-bevy/src/app.rs
-     fingerprint: 0148247e -->
+     fingerprint: 639bc394 -->
 
 # Props
 
@@ -63,7 +63,8 @@ Stocking rolls each row's count from `PropRng` and asks with `FillContainer { pr
 With `LootPlugin` the engine answers it, drawing a tag from the game's loot table at the container's band plus the offset, so one locker holds better things deeper; without one, a game answers a named item itself, and a container asking by tag is refused as play begins, since there is nothing to draw it from.
 `Take { from, item }` moves one or all into the taker's bag, filling its stacks to their `StackLimit` and writing `ItemEvent::PickedUp` the way the ground does, and costs one turn either way.
 A container is marked `Emptied` only when its definition gives an opened look, so a crate that cannot show it is done goes on offering and the screen says it is empty.
-Each trigger is the `TriggerSpec` an item's are, an `on` trigger kind by name, an `Area`, an optional `fires` count and effects, a word it does not read failing the load, and a prop answers two of the engine's trigger kinds, `entered` and `destroyed`.
+Each trigger is the `TriggerSpec` an item's are, an `on` trigger kind by name, an `Area`, an optional `fires` count and effects and an optional `look`, a word it does not read failing the load, and a prop answers two of the engine's trigger kinds, `entered` and `destroyed`.
+`prop::load` reads the file through its `Names`, as an items file is read, so a trigger's `look` names a look from the game's `looks.ron` and an unknown one is refused at load with the prop's name.
 Every trigger and every offer is built once on the first frame, after the last game-registered effect and trigger kind are in, with the game's sounds in scope when it has any, so an alarm plate names its sound as it names a status, and reports every spec that would not build with the prop's name and which list it was in, because a trap that silently does nothing is the worst kind of trap.
 Arming puts its kind's `Triggers` and `LandsAsItself` on each new prop, so a trap strikes as itself and not as whoever stepped on it, the lists shared and the count of fires left the prop's own, since a definition is shared by every plate of its kind; `PendingFires` carries a restored prop's count until it is armed.
 The `entered` report reads `Stepped`, which the move resolver writes for every step it lets through, and `Swapped` for both who changed places, so anything that walks sets off a plate, and it lands in the same pass, before damage.

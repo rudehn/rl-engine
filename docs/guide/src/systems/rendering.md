@@ -13,11 +13,17 @@
             crates/atglyph-render/src/shade.rs
             crates/atglyph-render/src/looks.rs
             crates/atglyph-render/src/particles.rs
+            crates/atglyph-render/src/particles/look.rs
+            crates/atglyph-render/src/particles/look/path.rs
+            crates/atglyph-render/src/particles/look/emit.rs
+            crates/atglyph-render/src/particles/look/cells.rs
+            crates/atglyph-render/src/particles/look/actor.rs
+            crates/atglyph-rules/src/look.rs
             crates/atglyph-render/src/capture.rs
             crates/atglyph-bevy/src/cue.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph/src/lib.rs
-     fingerprint: 3fe24bae -->
+     fingerprint: e9c79f84 -->
 
 # Rendering
 
@@ -39,6 +45,7 @@ In `PresentSet::Map` it gives the standard tiles of a newly added world the stan
 It dresses props, emptied containers and the stairs the engine laid in plain `Update` rather than in a play-only set, because a prop is put down while a place is built and `Added` matches for one frame only, and between `EngineSet::Turns` and `EngineSet::Present`, so a prop put down in a turn is never drawn or remembered bare.
 `ParticlesPlugin` declares `depends_on::<MapViewPlugin>` and draws after the map and its flares, so a burst keeps its own colour under a flare, shows through a targeting cursor and is drawn under a menu.
 It reads cues in `PresentSet::Narrate` and watches the turns' `CueWait` on entering `Playing`, but only if the style takes time, so a headless test with an instant style is never made to wait a frame for a fade.
+A named look's light is added after the flares and before the particles, so a look's sparks keep their own colour over its glow.
 `CapturePlugin` does nothing unless `ATGLYPH_CAPTURE` names a file, which is why it can sit in the group a game adds without asking.
 
 ## The model
@@ -95,7 +102,16 @@ It draws no sparks of its own: `Particles::sliders` says where each sliding acto
 Like a beam it holds the turns and lands nothing, since the actor is already where it landed; one that dies in the pass it is shoved leaves its remains where it landed at once, and one gone before its slide ends leaves nothing drawn and lets the turns go.
 `ParticleStyle` is the pace and the look of anything with none of its own: the `plain` glyph and colour, `cell_secs` per cell of flight, `burst_secs` a burst takes, the `burst_glyphs` it picks from, a blast's `ring_secs` and the `blast_glyphs` it cools through, `beam_secs`, how long a beam is held, which by default, `None`, is as long as a flight over the same cells and never less than a burst, and `slide_secs`, how long a shoved or pulled actor is seen on each cell it slides over, `SLIDE_SECS` by default, quicker than a walk so it reads as thrown.
 A style whose `cell_secs`, `burst_secs` and `slide_secs` are all nought, and whose `beam_secs` is `None` or nought, takes no time, which is what a headless test wants, and then the plugin never watches the turns; `ParticleStyle::instant()` is that style with the default's looks, the one way to write it that a pace added later cannot leave behind.
-Either way it tells the map where every blast's front is and where every sliding actor is drawn before the map is drawn.
+Either way it tells the map where every blast's front is, where every sliding actor is drawn and whom a look hides before the map is drawn.
+`Cue::Look { look, phase, user, origin, path, stop, struck, cells }` is a named look from the game's `looks.ron`, `Registries::looks`, played over what a use did.
+A `LookDef` is a list of parts, each saying where it plays, `on`, and when it starts, `start`, every number an integer: a `Path` a head travels, a cell a `pace` and each cell living its `life` behind it, its glyphs picked per cell and again every `reroll`, its colours ramped from fresh to old, with `forks` off it and `light` on it; a `Spray` thrown out, a `Converge` drawn in and a `Sink` of falling motes, each particle dying at the first cell on its way that stops a projectile, read when the look is cued, or 8 cells out; `Ripple` rings tinting the cells they cross; a `Flash` and a `Tint` mixing a cell's colours toward theirs and easing back; a `Void` that blanks a disc as it opens and closes; `Steps` playing its parts on each listed cell `delay` after the one before; and an `Actor` part, which hides the user or whoever was struck and draws a ghost of them.
+Parts draw in the order written, a later over an earlier, and each part of a `Steps` over every step before the next part.
+A use in a named look is played in two phases, `LookDef::phase_of` saying which part plays in which: the flight phase, cued as the use is made, holds the turns until its path arrives, `LookDef::hold_ms`, and what of it outlasts the arrival plays on beside the impact with nothing waiting on it; the impact phase, cued as the use lands, after what it does has moved or struck whoever it does it to, holds the turns until its parts end.
+A game's own effect cues a look `LookPhase::Whole`, with cells of its own, and it holds the turns until it ends.
+A frame of a look is worked out from the cue's anchors and the time alone, its variety a `position_hash` salted by the look's name, the part's place in it and a time quantum, so a late frame shows a later moment and a look never draws from a generator.
+What it draws lands only on cells the player sees now, never on terrain under a void, and its light is added to the cells round it on the screen alone, falling to nothing at its radius as a flare's does, and never to `Lighting`; with no player `Viewshed` it draws nothing.
+An actor a look hides is listed in `map_view::Hiding`, refilled each frame, and the map leaves it out by who it is wherever it stands, so a creature already carried off is not seen where it went until the look lets it be; its ghost is a spark, drawn through ramps whose `Own` is the actor's glyph or colour as the look was cued.
+A look the game never registered plays nothing and holds nothing, and so does every look under `ParticleStyle::instant()`.
 It keeps the loop stopped exactly while something waited on is playing and the player does not already hold a turn, and `skip_on_key` lets a key pressed during the wait drop everything waited on, run the turns on, and still be read with the player's turn in hand.
 `CapturePlugin` reads `ATGLYPH_CAPTURE` for the path, `ATGLYPH_CAPTURE_KEYS` for keys to press first, `ATGLYPH_CAPTURE_FRAMES` for the earliest frame, and `ATGLYPH_CAPTURE_AT=hold` to shoot a tenth of a second into the first hold rather than after it.
 `capture::prepare` puts the window above the others and unfocused, so a capture never takes the keyboard from whoever is at the machine, and a frame that comes back entirely black is refused with an error rather than saved.
@@ -144,7 +160,9 @@ Fire and gas are drawn on tiles in sight and on the rest of a cloud in sight ove
 The blending and the waiting are the drawing's alone: what the fields hold, what hides whom and what a turn does never wait for a blast to reach a cell, so a headless game plays the same turns.
 The engine will not animate a game's own action: a resolver says what is worth seeing by writing a `Cued`, and what plays it is a plugin that may not be there.
 Without a watcher the cues are written and forgotten and the loop runs as if there were none, which is what a headless game gets and why the same rules run with and without a window.
-The pace is the engine's and the look is the game's: `ParticleStyle` is one resource, and a cue carries the look its ability, its item or the game gave it, so a game shapes what plays through the cues it writes rather than through the animations.
+The engine's own beats take their pace from it and their look from the game: `ParticleStyle` is one resource, and a cue carries the look its ability, its item or the game gave it, so a game shapes what plays through the cues it writes rather than through the animations.
+A named look is the game's pace and look both, every time in it written in its file, and what each part does with them is the engine's: a game writes a new look as a list of the parts there are, never an animation, and a part the engine lacks is asked of the engine.
+What a look shows is never more than the player could see: it draws on no cell out of sight, its light reaches no rule, and it moves nothing, since the use it shows has already done what it did.
 The terminal is not a widget toolkit and the map view is not a camera: there is no scene graph, no z-ordering beyond a glyph's layer, and nothing between turns is interpolated but how thick fire and gas look.
 A shoved actor seen on its way is no exception: it is a cue played cell by cell while the turns wait, and the actor has already landed.
 A run of cells drawn as one is the buffer's, written with the tile, rather than a region of the screen declared wide once: the same cell is half of a tile one frame and a letter of a screen over the map the next, and only what was written there knows which.
@@ -160,5 +178,6 @@ The loader is separate again, so a game's colours are a file beside its monsters
 The layout is the same again: `fit` is arithmetic over a grid, a window and a scale factor, so that it fits, is centred and is whole pixels are properties tested over a range of windows with no `App`.
 `fit_screen.rs` keeps the window's opening as arithmetic over a screen too, so that the window stays inside the usable area, is centred in it and draws the largest cell the room allows is tested over monitors from smaller than the grid to far larger, at the scales displays come in, with only the hiding and showing tested through an `App`.
 The particles' arithmetic is a beat's and an animation's frame over a time and the anchors, which is why what a flight shows at a given moment is a test rather than a screenshot, and `fields.rs` is the same for the map's side of a blast: when a cell's smoke shows and how thick is `ShownFields` over a time, with no `App`.
+A named look is split the same way across tiers: what a look is, how it loads, which phase a part is in and how long each lasts are `atglyph-rules`, tested with no Bevy, and how each part draws is `particles/look` in this crate, one module for the path, the thrown and drawn-in particles, the cell effects and the actors, each tested frame by frame against the arithmetic it was written from.
 `atglyph-bevy` owns the cue and the wait, not the drawing, so a headless game raises the same cues and waits for nothing.
 `CapturePlugin` is its own plugin because it is the one thing here that is not about a player: a game disables it the way Bevy's groups allow, and a run without the environment variable never notices it.

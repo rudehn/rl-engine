@@ -32,11 +32,18 @@
 //! what plays and how it is paced is this plugin's, so a game's own flight
 //! waits on the turns and is skipped by a key as the engine's are.
 //!
-//! A named look, cued as [`Cue::Look`], is a fourth shape: its parts are
-//! played from the game's `looks.ron` over the cue's anchors, each frame a
-//! function of the time alone. What it draws lands only on cells the
-//! player sees now, and the light it sheds is added to the screen round
-//! it, never to `Lighting`, as a [`Flare`]'s is. With no player
+//! A named look, cued as [`Cue::Look`], is a fourth shape, and the one a
+//! game shapes from data rather than from a glyph and a colour: its parts
+//! are played from the game's `looks.ron` over the cue's anchors, each
+//! frame a function of the time alone, the parts drawn in the order the
+//! look writes them. A use's flight phase holds the turns until its path
+//! arrives, when the use lands, and what of it outlasts the arrival plays
+//! on beside the impact with nothing waiting on it; its impact phase, and
+//! a look a game's own effect cues whole, hold them until they end. The
+//! pace of a named look is its own, written in its file, and
+//! `ParticleStyle` paces only the other three. What it draws lands only on
+//! cells the player sees now, and the light it sheds is added to the screen
+//! round it, never to `Lighting`, as a [`Flare`]'s is. With no player
 //! `Viewshed`, nothing is seen, so a named look draws nothing. An actor it
 //! hides is left out by the map wherever it stands, listed each frame in
 //! [`Hiding`](crate::map_view::Hiding), and its ghost is drawn as a spark.
