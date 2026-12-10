@@ -32,6 +32,12 @@
 //! what plays and how it is paced is this plugin's, so a game's own flight
 //! waits on the turns and is skipped by a key as the engine's are.
 //!
+//! A named look, cued as [`Cue::Look`], is a fourth shape: its parts are
+//! played from the game's `looks.ron` over the cue's anchors, each frame a
+//! function of the time alone. What it draws lands only on cells the
+//! player sees now, and the light it sheds is added to the screen round
+//! it, never to `Lighting`, as a [`Flare`]'s is.
+//!
 //! Everything is drawn from the wall clock, so a frame that comes late
 //! shows a later moment rather than a slower one, and a still frame costs
 //! no more than the cells it paints.
@@ -47,6 +53,10 @@ use crate::fields::{Wavefront, Wavefronts};
 use crate::flare::draw_flares;
 use crate::map_view::{Glyph, MapView};
 use crate::terminal::Terminal;
+
+mod look;
+
+pub(crate) use look::{LookBeat, Scene, Shed};
 
 /// Where an anchor is this frame: the entity's cell if it follows one that
 /// is still somewhere, else the cell it was written with.
@@ -147,7 +157,7 @@ impl Burst {
             // Nothing fades until the last third: a blast is a flash, not a
             // slow dimming.
             let faded = ((cooled - 0.66) * 3.0).clamp(0.0, 1.0);
-            sparks.push(Spark { at: cell, glyph, color, faded, glow: (1.0 - cooled).powi(2) * 0.85 });
+            sparks.push(Spark { at: cell, glyph, color, faded, glow: (1.0 - cooled).powi(2) * 0.85, ..Spark::default() });
         }
         sparks.extend(self.thrown(from, t, at));
         sparks
@@ -173,7 +183,7 @@ impl Burst {
                 }
                 let path: Vec<Point> = line(from, target).skip(1).collect();
                 let cell = *path.get(((t / flight) * path.len() as f32) as usize)?;
-                Some(Spark { at: cell, glyph: '\'', color: self.color.mix(&Color::WHITE, 0.6), faded: 0.0, glow: 0.0 })
+                Some(Spark { at: cell, glyph: '\'', color: self.color.mix(&Color::WHITE, 0.6), ..Spark::default() })
             })
             .collect()
     }
@@ -219,8 +229,8 @@ impl Beam {
         path.iter()
             .enumerate()
             .map(|(i, cell)| match self.pulse {
-                Some((glyph, color)) if i == head => Spark { at: *cell, glyph, color, faded: 0.0, glow: 0.35 },
-                _ => Spark { at: *cell, glyph: self.glyph, color: self.color, faded, glow: 0.0 },
+                Some((glyph, color)) if i == head => Spark { at: *cell, glyph, color, glow: 0.35, ..Spark::default() },
+                _ => Spark { at: *cell, glyph: self.glyph, color: self.color, faded, ..Spark::default() },
             })
             .collect()
     }
@@ -239,26 +249,6 @@ pub(crate) struct Slide {
     pub path: Vec<Point>,
     /// Seconds on each cell.
     pub cell_secs: f32,
-}
-
-/// A named look, or one phase of it, as cued.
-///
-/// Holds the turns for `hold`, as any beat does, and a key skips it:
-/// a flight phase until its path arrives, which is when the use lands
-/// and its impact begins, and any other phase until it ends. It draws for
-/// `draws`, so a flight's trail fading past the arrival plays on beside the
-/// impact with nothing waiting on it. Draws nothing yet: its parts are
-/// drawn by the look player to come.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct LookBeat {
-    /// The look.
-    pub look: atglyph_rules::LookId,
-    /// Which of its parts play.
-    pub phase: atglyph_rules::LookPhase,
-    /// Seconds it holds the turns, and the next beat waits for it.
-    pub hold: f32,
-    /// Seconds it draws for from its start, never less than `hold`.
-    pub draws: f32,
 }
 
 /// One beat of an animation: what plays before the next begins.
@@ -311,11 +301,11 @@ impl Beat {
                 let path: Vec<Point> = line(at(&trail.from), at(&trail.to)).skip(1).collect();
                 let head = ((t / duration) * path.len() as f32).floor() as usize;
                 let Some(cell) = path.get(head) else { return Vec::new() };
-                let mut sparks = vec![Spark { at: *cell, glyph: trail.glyph, color: trail.color, faded: 0.0, glow: 0.0 }];
+                let mut sparks = vec![Spark { at: *cell, glyph: trail.glyph, color: trail.color, ..Spark::default() }];
                 // Three cells of tail, each older and fainter.
                 for back in 1..=3 {
                     if let Some(cell) = head.checked_sub(back).and_then(|i| path.get(i)) {
-                        sparks.push(Spark { at: *cell, glyph: '.', color: trail.color, faded: back as f32 / 4.0, glow: 0.0 });
+                        sparks.push(Spark { at: *cell, glyph: '.', color: trail.color, faded: back as f32 / 4.0, ..Spark::default() });
                     }
                 }
                 sparks
@@ -326,7 +316,8 @@ impl Beat {
                 }
                 beam.frame(t, at)
             }
-            Beat::Slide(_) | Beat::Look(_) => Vec::new(),
+            Beat::Slide(_) => Vec::new(),
+            Beat::Look(look) => look.frame(t, at),
             Beat::Burst(burst) => {
                 if burst.secs <= 0.0 || t >= burst.duration() {
                     return Vec::new();
@@ -341,7 +332,7 @@ impl Beat {
                     .map(|anchor| {
                         let cell = at(anchor);
                         let pick = position_hash(0, cell.x, cell.y) as usize % burst.glyphs.len().max(1);
-                        Spark { at: cell, glyph: burst.glyphs.get(pick).copied().unwrap_or('*'), color: burst.color, faded, glow: 0.0 }
+                        Spark { at: cell, glyph: burst.glyphs.get(pick).copied().unwrap_or('*'), color: burst.color, faded, ..Spark::default() }
                     })
                     .collect()
             }
@@ -350,7 +341,7 @@ impl Beat {
 }
 
 /// One glyph on one cell for one frame.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Spark {
     /// Where.
     pub at: Point,
@@ -363,6 +354,15 @@ pub(crate) struct Spark {
     /// How far it lights the ground under it towards its colour, 0 to 1:
     /// a blast's flash, where a flight and a plain burst light nothing.
     pub glow: f32,
+    /// Whether the cell keeps its own glyph, `glyph` unused, for what only
+    /// colours a cell.
+    pub keep: bool,
+    /// The background it sets, if any, under its glow.
+    pub bg: Option<Color>,
+    /// Whether it is drawn only on a cell the player sees now, as a named
+    /// look's are; the engine's own flights and bursts are drawn anywhere
+    /// the map is.
+    pub sighted: bool,
 }
 
 /// Steps played one after another on one map.
@@ -409,6 +409,25 @@ impl Animation {
             begun += step.duration();
         }
         sparks
+    }
+
+    /// The lights its named looks shed `t` seconds in, the same steps as
+    /// [`frame`](Self::frame) draws.
+    pub(crate) fn lights(&self, t: f32, at: &Resolve<'_>) -> Vec<Shed> {
+        let mut lights = Vec::new();
+        let mut begun = 0.0;
+        for step in &self.steps {
+            if t < begun {
+                break;
+            }
+            if let Beat::Look(look) = step
+                && t < begun + step.draws()
+            {
+                lights.extend(look.lights(t - begun, at));
+            }
+            begun += step.duration();
+        }
+        lights
     }
 }
 
@@ -457,6 +476,12 @@ impl Particles {
             }
         }
         fronts
+    }
+
+    /// The lights every animation on `map` sheds at `now`, one not yet
+    /// begun taken to begin `now`, as the frame drawn next will begin it.
+    pub(crate) fn lights(&self, now: f32, map: MapId, at: &Resolve<'_>) -> Vec<Shed> {
+        self.playing.iter().filter(|(a, _)| a.map == map).flat_map(|(a, began)| a.lights(now - began.unwrap_or(now), at)).collect()
     }
 
     /// Every actor a slide is showing on its way at `now`, and the cell it
@@ -574,7 +599,8 @@ impl ParticleStyle {
 /// Plays every cue the turns write, holds the turns while what they cued
 /// plays, and draws whatever is playing over the map.
 ///
-/// Draws after the map and its flares and before the overlays, so a burst
+/// Draws after the map and its flares and before the overlays, a named
+/// look's light first and then every spark, so a burst
 /// keeps its own colour under a flare, shows through a targeting cursor
 /// and is drawn under a menu.
 pub struct ParticlesPlugin;
@@ -587,7 +613,7 @@ impl Plugin for ParticlesPlugin {
             .add_systems(OnEnter(EngineState::Playing), watch_unless_instant)
             .add_systems(Update, skip_on_key.before(EngineSet::Input).run_if(in_state(EngineState::Playing)))
             .add_systems(Update, (play_cues, place_sliders, publish_wavefronts).chain().in_set(PresentSet::Narrate))
-            .add_systems(Update, (draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
+            .add_systems(Update, (draw_look_lights, draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
     }
 
     fn finish(&self, app: &mut App) {
@@ -625,9 +651,23 @@ impl Cues<'_, '_> {
             }
             LookOf::Item(item) => self.glyphs.get(item).map(|g| (g.ch, g.fg)).unwrap_or(self.style.plain),
             LookOf::Given(l) => given(l),
-            // Drawn plain until the look player draws a named look's parts.
+            // A named look plays through `Cue::Look`; a flight or burst
+            // that names one is drawn plain.
             LookOf::Named(_) | LookOf::Plain => self.style.plain,
         }
+    }
+
+    /// The cells within reach of a branch off `path` that a body could not
+    /// stand on, as the map is now: where a look's branches stop.
+    fn walls(&self, def: &atglyph_rules::LookDef, path: &[Point]) -> std::collections::BTreeSet<Point> {
+        let reach = def.path().and_then(|p| p.forks.as_ref()).map_or(0, |f| f.length.min(i32::MAX as u32) as i32);
+        if reach == 0 {
+            return Default::default();
+        }
+        path.iter()
+            .flat_map(|c| (-reach..=reach).flat_map(move |dy| (-reach..=reach).map(move |dx| c.offset(dx, dy))))
+            .filter(|p| !self.map.is_walkable(*p))
+            .collect()
     }
 
     /// The beat a cue plays as.
@@ -648,14 +688,13 @@ impl Cues<'_, '_> {
                 Beat::Burst(Burst { on: on.clone(), glyphs: glyphs.clone(), color, secs: self.style.burst_secs, from: *from, ring_secs: self.style.ring_secs })
             }
             Cue::Slide { who, path } => Beat::Slide(Slide { who: *who, path: path.clone(), cell_secs: self.style.slide_secs }),
-            Cue::Look { look, phase, path, cells, .. } => {
+            Cue::Look { look, phase, user, origin, path, stop, struck, cells } => {
                 // A look the game never registered, or a style that takes no
                 // time, plays nothing and holds nothing.
                 let def = self.registries.as_deref().and_then(|r| r.looks.try_get(*look)).filter(|_| self.style.takes_time());
-                let (path_cells, cells) = (path.len() as u32, cells.len() as u32);
-                let hold = def.map_or(0, |def| def.hold_ms(*phase, path_cells, cells));
-                let draws = def.map_or(0, |def| def.phase_ms(*phase, path_cells, cells));
-                Beat::Look(LookBeat { look: *look, phase: *phase, hold: hold as f32 / 1000.0, draws: draws as f32 / 1000.0 })
+                let walls = def.map_or_else(Default::default, |def| self.walls(def, path));
+                let scene = Scene { user: Some(*user), origin: *origin, path: path.clone(), stop: *stop, struck: struck.clone(), cells: cells.clone(), walls };
+                Beat::Look(LookBeat::new(*look, def, *phase, scene))
             }
         }
     }
@@ -711,25 +750,74 @@ pub(crate) fn publish_wavefronts(
     fronts.0 = particles.wavefronts(time.elapsed_secs(), map.current(), &at);
 }
 
+/// Adds the light every named look playing sheds to the cells round it
+/// that the player sees now, glyph and background alike, the way a flare
+/// adds its own: after the map and its flares, so it lands on both, and
+/// before the sparks, so a spark keeps its own colour. The screen's alone:
+/// nothing here writes `Lighting`, so no rule sees by a look.
+pub(crate) fn draw_look_lights(
+    mut terminal: ResMut<Terminal>,
+    particles: Res<Particles>,
+    (view, map, time): (Res<MapView>, Res<WorldMap>, Res<Time>),
+    (positions, sliding): (Query<&Position>, Res<crate::map_view::Sliding>),
+    player: Query<&Viewshed, With<Player>>,
+) {
+    if !particles.is_playing() {
+        return;
+    }
+    let Ok(viewshed) = player.single() else { return };
+    let at = |anchor: &Anchor| followed(anchor, &sliding, &positions);
+    let mut glow: std::collections::BTreeMap<Point, [f32; 3]> = std::collections::BTreeMap::new();
+    for shed in particles.lights(time.elapsed_secs(), map.current(), &at) {
+        let c = Color::srgb_u8(shed.color.r, shed.color.g, shed.color.b).to_linear();
+        let reach = shed.radius as f32 / 10.0;
+        let r = reach.ceil() as i32;
+        for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))) {
+            // Falling linearly to nothing at its radius.
+            let share = shed.strength * (1.0 - ((dx * dx + dy * dy) as f32).sqrt() / reach);
+            if share > 0.0 {
+                let g = glow.entry(shed.at.offset(dx, dy)).or_default();
+                g[0] += c.red * share;
+                g[1] += c.green * share;
+                g[2] += c.blue * share;
+            }
+        }
+    }
+    for (p, glow) in glow {
+        let Some(cell) = view.get(&terminal, p).filter(|_| viewshed.can_see(p)) else { continue };
+        view.wash(&mut terminal, p, crate::flare::lit_by(cell.bg, glow));
+        view.put(&mut terminal, p, cell.glyph, crate::flare::lit_by(cell.fg, glow));
+    }
+}
+
 /// Paints whatever is playing over the map, keeping each cell's
 /// background and fading the glyph towards it, and lighting the background
 /// under a blast's flash, with every anchor where what it follows stands
-/// now.
+/// now. A named look's sparks are drawn only on cells the player sees now.
 pub(crate) fn draw_particles(
     mut terminal: ResMut<Terminal>,
     mut particles: ResMut<Particles>,
     view: Res<MapView>,
     map: Res<WorldMap>,
     time: Res<Time>,
-    (positions, sliding): (Query<&Position>, Res<crate::map_view::Sliding>),
+    (positions, sliding, player): (Query<&Position>, Res<crate::map_view::Sliding>, Query<&Viewshed, With<Player>>),
 ) {
     if !particles.is_playing() {
         return;
     }
     let at = |anchor: &Anchor| followed(anchor, &sliding, &positions);
+    let viewshed = player.single().ok();
     for spark in particles.frame(time.elapsed_secs(), map.current(), &at) {
+        if spark.sighted && !viewshed.is_some_and(|v| v.can_see(spark.at)) {
+            continue;
+        }
         let Some(mut cell) = view.get(&terminal, spark.at) else { continue };
-        cell.glyph = spark.glyph;
+        if !spark.keep {
+            cell.glyph = spark.glyph;
+        }
+        if let Some(bg) = spark.bg {
+            cell.bg = bg;
+        }
         // Lit toward a darker shade of itself, so the glyph over it still
         // reads.
         cell.bg = cell.bg.mix(&spark.color.mix(&Color::BLACK, 0.45), spark.glow.clamp(0.0, 1.0));
@@ -1452,7 +1540,7 @@ mod tests {
     /// fading, plays on beside what follows with nothing waiting on it.
     #[test]
     fn a_flight_phase_holds_until_its_path_arrives_and_its_trail_plays_on_unwaited() {
-        let flight = LookBeat { look: atglyph_rules::LookId::from_raw(0), phase: atglyph_rules::LookPhase::Flight, hold: 0.3, draws: 0.35 };
+        let flight = LookBeat { look: atglyph_rules::LookId::from_raw(0), phase: atglyph_rules::LookPhase::Flight, hold: 0.3, draws: 0.35, staged: None };
         let mut particles = Particles::default();
         particles.play(Animation { map: MapId::ZERO, steps: vec![Beat::Look(flight)], waits: true });
         particles.frame(10.0, MapId::ZERO, &fixed);

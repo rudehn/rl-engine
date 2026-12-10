@@ -89,7 +89,7 @@ impl Flares {
 }
 
 /// `c` with `glow` added to its linear channels, each at most full.
-fn lit_by(c: Color, glow: [f32; 3]) -> Color {
+pub(crate) fn lit_by(c: Color, glow: [f32; 3]) -> Color {
     let l = c.to_linear();
     Color::linear_rgba((l.red + glow[0]).min(1.0), (l.green + glow[1]).min(1.0), (l.blue + glow[2]).min(1.0), l.alpha)
 }
