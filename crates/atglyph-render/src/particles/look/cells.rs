@@ -3,20 +3,23 @@
 //!
 //! A flash and a tint mix a cell's own colours toward theirs, so what
 //! stands there still shows unless a glyph is given; a ripple's rings tint
-//! every cell they cross, walls too, as light would land on them; a void
-//! blanks the cells of its disc, walls aside, and never shows what lies
-//! under it; and a run of steps plays its parts on each listed cell in turn.
+//! the cells they cross, all of them, the open ones or the walls alone; a
+//! void blanks the cells of its disc, walls aside, and never shows what
+//! lies under it but whoever stands at its centre until it hides them; and
+//! a run of steps plays its parts on each listed cell in turn, each cell a
+//! wall to what its neighbours throw until its own step comes.
 
 use atglyph_core::Point;
-use atglyph_rules::look::{Flash, Ripple, StepsPart, Tint, Void};
+use atglyph_rules::look::{Crosses, Flash, Ripple, StepsPart, Tint, Void};
 use bevy::prelude::Color;
 
-use super::{ASPECT, Shed, Shown, Stage, part_frame, tinted};
-use crate::particles::Spark;
+use super::{ASPECT, BAND, Shed, Shown, Stage, part_frame, ramp_value, tinted};
+use crate::particles::{Spark, Tinge};
 
 /// What a ripple shows at `ms` of the look's clock: each ring, `interval`
 /// after the one before, growing from `from` to `to` over its time and
-/// tinting the cells within half a cell or so of it, less as it grows.
+/// tinting the cells within half a cell or so of it that it crosses, less
+/// as it grows: walls told by what was read when the look was cued.
 pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     if p.ms == 0 {
         return;
@@ -30,10 +33,17 @@ pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
             }
             let f = age / p.ms as f32;
             let radius = (p.from as f32 + (p.to - p.from) as f32 * f) / 10.0;
-            let share = p.percent as f32 / 100.0 * (1.0 - f);
+            let fade = 1.0 - f;
+            let fg = p.fg.map(|c| (c, p.fg_percent.unwrap_or(p.percent) as f32 / 100.0 * fade));
+            let bg = p.bg.map(|c| (c, p.percent as f32 / 100.0 * fade));
             for cell in round(place, radius + BAND) {
-                if (distance(place, cell) - radius).abs() < BAND {
-                    out.sparks.push(tinted(cell, None, p.fg, p.bg, share));
+                let crossed = match p.crosses {
+                    Crosses::All => true,
+                    Crosses::Open => !stage.is_wall(cell),
+                    Crosses::Walls => stage.is_wall(cell),
+                };
+                if crossed && (distance(place, cell) - radius).abs() < BAND {
+                    out.sparks.push(tinted(cell, None, fg, bg));
                 }
             }
         }
@@ -42,7 +52,8 @@ pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
 
 /// What a flash shows at `ms`: its glyph and colours on its cell for its
 /// time, then its colours easing back to the cell's own over its fade, its
-/// glyph given back halfway through; its light fading over both.
+/// glyph given back halfway through; its light running down its strength
+/// ramp over both.
 pub(super) fn flash(p: &Flash, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let lasts = (p.ms + p.fade) as f32;
     for place in stage.places(p.on) {
@@ -53,33 +64,38 @@ pub(super) fn flash(p: &Flash, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
         let share = if age < p.ms as f32 { 1.0 } else { 1.0 - (age - p.ms as f32) / p.fade.max(1) as f32 };
         if p.glyph.is_some() || p.fg.is_some() || p.bg.is_some() {
             let glyph = p.glyph.filter(|_| age < p.ms as f32 + p.fade as f32 / 2.0);
-            out.sparks.push(tinted(place, glyph, p.fg, p.bg, share));
+            out.sparks.push(tinted(place, glyph, p.fg.map(|c| (c, share)), p.bg.map(|c| (c, share))));
         }
-        if let Some(light) = p.light {
-            out.lights.push(Shed { at: place, color: light.color, radius: light.radius, strength: light.strength as f32 / 100.0 * (1.0 - age / lasts) });
+        if let Some(light) = &p.light {
+            let strength = ramp_value(&light.strength, age / lasts) / 100.0;
+            out.lights.push(Shed { at: place, color: light.color, radius: light.radius, strength });
         }
     }
 }
 
 /// What a tint shows at `ms`: its cell's colours mixed toward its own by
-/// its percent, falling to nothing over its time.
+/// its percents, falling to nothing over its time.
 pub(super) fn tint(p: &Tint, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     for place in stage.places(p.on) {
         let age = ms - stage.begins(p.start, place);
         if age < 0.0 || age >= p.ms as f32 {
             continue;
         }
-        out.sparks.push(tinted(place, None, p.fg, p.bg, p.percent as f32 / 100.0 * (1.0 - age / p.ms as f32)));
+        let fade = 1.0 - age / p.ms as f32;
+        let fg = p.fg.map(|c| (c, p.fg_percent.unwrap_or(p.percent) as f32 / 100.0 * fade));
+        out.sparks.push(tinted(place, None, fg, p.bg.map(|c| (c, p.percent as f32 / 100.0 * fade))));
     }
 }
 
 /// What a void shows at `ms`: a disc opening to its radius, held, then
 /// closing, each cell of it blank on its background and its edge drawn
-/// with its rim; a wall is left as it is.
+/// with its rim; a wall is left as it is. Its centre keeps whoever stands
+/// there, on its background, until [`Void::hides_ms`], and is blank after,
+/// as the mockup's creature is taken half way through the close.
 pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     let (open, held) = (p.open as f32, (p.open + p.hold) as f32);
     let lasts = (p.open + p.hold + p.close) as f32;
-    let full = p.radius as f32 / 10.0;
+    let (full, hides) = (p.radius as f32 / 10.0, p.hides_ms() as f32);
     let bg = Color::srgb_u8(p.bg.r, p.bg.g, p.bg.b);
     let rim = Color::srgb_u8(p.rim_color.r, p.rim_color.g, p.rim_color.b);
     for place in stage.places(p.on) {
@@ -96,7 +112,11 @@ pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
         // its rim the outer seven tenths of a cell.
         for cell in round(place, radius + 0.5) {
             let d = distance(place, cell);
-            if d > radius + 0.5 || stage.blocked(place, cell) {
+            if d > radius + 0.5 || stage.blocked(place, cell, ms) {
+                continue;
+            }
+            if cell == place && age < hides {
+                out.sparks.push(Spark { at: cell, keep: true, tint: Some(Tinge { fg: None, bg: Some((bg, 1.0)) }), sighted: true, ..Spark::default() });
                 continue;
             }
             let glyph = if d > radius - 0.7 { p.rim } else { ' ' };
@@ -112,19 +132,19 @@ pub(super) fn steps(p: &StepsPart, index: usize, stage: &Stage<'_>, ms: f32, out
     let cells = stage.places(p.on);
     let Some(&first) = cells.first() else { return };
     let begins = stage.begins(p.start, first);
-    let came = |k: usize| begins + (k as u32 * p.delay) as f32;
+    let steps: Vec<(Point, f32)> = cells.iter().enumerate().map(|(k, &cell)| (cell, begins + (k as u32 * p.delay) as f32)).collect();
     if let Some(before) = p.before {
         let color = |c: atglyph_grid::Rgb| Color::srgb_u8(c.r, c.g, c.b);
-        for (_, &cell) in cells.iter().enumerate().filter(|(k, _)| ms < came(*k)) {
+        for &(cell, _) in steps.iter().filter(|(_, came)| ms < *came) {
             out.sparks.push(Spark { at: cell, glyph: before.glyph, color: color(before.fg), bg: Some(color(before.bg)), sighted: true, ..Spark::default() });
         }
     }
     // Each part over every step before the next part, so the order the
     // parts are written in is the order they lie in on every cell.
     for (j, part) in p.parts.iter().enumerate() {
-        for (k, &cell) in cells.iter().enumerate() {
-            let step = Stage { step: Some((cell, came(k))), ..*stage };
-            part_frame(part, sub_index(index, j), &step, ms, out);
+        for &step in &steps {
+            let at_step = Stage { step: Some(step), pending: &steps, ..*stage };
+            part_frame(part, sub_index(index, j), &at_step, ms, out);
         }
     }
 }
@@ -134,10 +154,6 @@ pub(super) fn steps(p: &StepsPart, index: usize, stage: &Stage<'_>, ms: f32, out
 fn sub_index(index: usize, j: usize) -> usize {
     ((index + 1) << 16) | j
 }
-
-/// How near a cell must be to a ring's radius, in cells, to be crossed by
-/// it: as the mockup crosses them.
-const BAND: f32 = 0.6;
 
 /// How far `cell` is from `place` on the screen, in cell widths, a row
 /// counting for more than a column.
@@ -174,9 +190,21 @@ mod tests {
         beat.frame(t, &fixed).into_iter().filter(|s| s.at == p).collect()
     }
 
-    /// The share each spark at `p` tints by.
+    /// The share each spark at `p` tints its background by, or else its
+    /// glyph.
     fn shares(beat: &LookBeat, t: f32, p: Point) -> Vec<f32> {
-        on(beat, t, p).iter().map(|s| (s.tint.expect("a tint").share * 1000.0).round() / 1000.0).collect()
+        on(beat, t, p).iter().map(|s| (share(s) * 1000.0).round() / 1000.0).collect()
+    }
+
+    /// The share a tint spark mixes its background by, or else its glyph.
+    fn share(s: &Spark) -> f32 {
+        let tint = s.tint.expect("a tint");
+        tint.bg.or(tint.fg).expect("a colour").1
+    }
+
+    /// Whether `s` tints the background toward `c`.
+    fn tints_bg(s: &Spark, c: Color) -> bool {
+        s.tint.is_some_and(|k| k.bg.is_some_and(|(bg, _)| bg == c))
     }
 
     /// Each ring starts `interval` after the one before and grows from its
@@ -198,7 +226,7 @@ mod tests {
         assert_eq!(shares(&beat, 0.399, at(3, 0)).len(), 1, "the first reaching its to");
         assert!(beat.frame(0.6, &fixed).is_empty(), "and both done");
         let sparks = beat.frame(0.25, &fixed);
-        assert!(sparks.iter().all(|s| s.keep && s.sighted && s.tint.is_some_and(|t| t.bg == Some(Color::srgb_u8(255, 0, 0)) && t.fg.is_none())));
+        assert!(sparks.iter().all(|s| s.keep && s.sighted && tints_bg(s, Color::srgb_u8(255, 0, 0)) && s.tint.unwrap().fg.is_none()));
     }
 
     /// A flash shows its glyph and colours for its time, then eases back
@@ -206,7 +234,7 @@ mod tests {
     /// light fades over both, and a flash of light alone draws no glyph.
     #[test]
     fn a_flash_holds_then_eases_back() {
-        let light = "light: (color: (r: 255, g: 255, b: 255), radius: 20, strength: 100)";
+        let light = "light: (color: (r: 255, g: 255, b: 255), radius: 20, strength: [100, 0])";
         let beat = whole(
             &format!("Flash(on: Stop, glyph: '!', fg: (r: 255, g: 255, b: 255), bg: (r: 0, g: 0, b: 255), ms: 100, fade: 100, {light})"),
             on_path(east(5)),
@@ -214,7 +242,7 @@ mod tests {
         let shown = |t: f32| {
             let s = on(&beat, t, STOP);
             assert_eq!(s.len(), 1, "one spark on its cell at {t}");
-            (if s[0].keep { None } else { Some(s[0].glyph) }, (s[0].tint.unwrap().share * 100.0).round())
+            (if s[0].keep { None } else { Some(s[0].glyph) }, (share(&s[0]) * 100.0).round())
         };
         assert_eq!(shown(0.05), (Some('!'), 100.0), "held");
         assert_eq!(shown(0.12), (Some('!'), 80.0), "easing back");
@@ -252,44 +280,84 @@ mod tests {
         assert!(count(0.05) > 0 && count(0.12) > count(0.05), "opening: {} then {}", count(0.05), count(0.12));
         assert!(count(0.2) < count(0.12) && count(0.2) > 0, "closing");
         assert_eq!(count(0.25), 0, "and closed");
+        let dark = Color::srgb_u8(4, 0, 10);
         for t in [0.0, 0.05, 0.12, 0.2, 0.249] {
-            for s in beat.frame(t, &fixed) {
+            for s in beat.frame(t, &fixed).into_iter().filter(|s| s.at != STOP) {
                 assert!(!s.keep && s.tint.is_none() && (s.glyph == ' ' || s.glyph == 'o'), "blank or rim, never the cell's own: {s:?}");
-                assert_eq!(s.bg, Some(Color::srgb_u8(4, 0, 10)));
+                assert_eq!(s.bg, Some(dark));
                 assert!(s.at != wall && s.sighted);
             }
         }
         let open = beat.frame(0.12, &fixed);
-        assert!(open.iter().any(|s| s.at == STOP && s.glyph == ' ') && open.iter().any(|s| s.glyph == 'o'), "blank within, its rim round it");
+        assert!(open.iter().any(|s| s.at.x == STOP.x - 1 && s.glyph == ' ') && open.iter().any(|s| s.glyph == 'o'), "blank within, its rim round it");
+        // Its centre keeps whoever stands there on its dark until its hide,
+        // 100 open, 50 held and half of the 100 close, and after it is the
+        // closing disc's like any of its cells.
+        let centre = |t: f32| on(&beat, t, STOP)[0];
+        assert!(centre(0.12).keep && tints_bg(&centre(0.12), dark) && centre(0.199).keep, "kept before its hide");
+        let after = centre(0.201);
+        assert!(!after.keep && after.tint.is_none() && after.glyph == ' ', "blank from its hide on: {after:?}");
     }
 
-    /// Delve's tunneling as each wall cracks: the walls either side of the
-    /// cut glow, the cut itself under its haze shows its flash over it, and
-    /// a step's glow does not cover its neighbour's flash, since each part
-    /// lies over every step's earlier parts.
+    /// Delve's tunneling as each wall cracks, cut through a wall of rock
+    /// into a room: the rock either side of each cut glows, and nothing
+    /// else does, not the cut cells, not the uncut cell ahead still drawn
+    /// as rock, not the floor beside the cut's mouth; and a cut's flash lies
+    /// over its haze, its neighbour's glow not over it.
     #[test]
-    fn tunnelings_walls_beside_each_cut_glow_and_its_flash_lies_over_its_haze() {
+    fn tunnelings_glow_tints_only_the_walls_beside_each_cut_and_its_flash_lies_over_its_haze() {
         let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
         let looks = super::super::tests::looks(five);
         let id = looks.expect("tunneling");
         let cells: Vec<Point> = (4..10).map(|x| Point::new(x, 0)).collect();
-        let beat = LookBeat::new(id, Some(looks.get(id)), LookPhase::Whole, Scene { cells: cells.clone(), ..on_path(east(3)) });
-        // Arrived at 24 ms; the second cell cracks at 52.
+        // Rock above and below the cut cells, open floor round the path.
+        let walls = (4..10).flat_map(|x| [Point::new(x, -1), Point::new(x, 1)]).collect();
+        let beat = LookBeat::new(id, Some(looks.get(id)), LookPhase::Whole, Scene { cells: cells.clone(), walls, ..on_path(east(3)) });
+        let glow = Color::srgb_u8(90, 70, 50);
+        // Arrived at 24 ms, a cell cracking every 28.
+        for t in (24..400).step_by(7).map(|ms| ms as f32 / 1000.0) {
+            for s in beat.frame(t, &fixed).iter().filter(|s| tints_bg(s, glow)) {
+                assert!(s.at.y != 0 && (4..10).contains(&s.at.x), "only the rock beside the cut glows at {t}: {s:?}");
+            }
+        }
         let t = 0.06;
         for side in [-1, 1] {
-            let glow = on(&beat, t, Point::new(5, side));
-            assert!(
-                glow.iter().any(|s| s.tint.is_some_and(|k| k.bg == Some(Color::srgb_u8(90, 70, 50)) && k.share > 0.9)),
-                "the wall beside it glows: {glow:?}"
-            );
+            let beside = on(&beat, t, Point::new(5, side));
+            assert!(beside.iter().any(|s| tints_bg(s, glow) && share(s) > 0.9), "the wall beside it glows: {beside:?}");
         }
         for cut in [cells[0], cells[1]] {
             let drawn = on(&beat, t, cut);
             let flash = drawn.iter().position(|s| s.glyph == '*' && !s.keep).expect("its flash");
-            assert!(drawn[..flash].iter().any(|s| s.tint.is_some_and(|k| k.bg == Some(Color::srgb_u8(70, 64, 58)))), "over its haze at {cut:?}");
+            assert!(drawn[..flash].iter().any(|s| tints_bg(s, Color::srgb_u8(70, 64, 58))), "over its haze at {cut:?}");
             assert!(drawn[flash + 1..].iter().all(|s| s.tint.is_none()), "and under nothing but debris at {cut:?}: {drawn:?}");
         }
         assert_eq!(on(&beat, t, cells[3])[0].glyph, '#', "and a cell still to crack drawn as the wall it was");
+    }
+
+    /// Delve's slowness never tints a wall: its rings tint only the open
+    /// cells round whoever it struck, the glyph at seven tenths of the
+    /// background's share, as its mockup mixes them.
+    #[test]
+    fn slownesss_rings_never_tint_a_wall_and_tint_a_glyph_at_seven_tenths() {
+        let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+        let looks = super::super::tests::looks(five);
+        let id = looks.expect("slowness");
+        let target = Point::new(10, 0);
+        let walls: std::collections::BTreeSet<Point> =
+            (-6..=6).map(|x| Point::new(target.x + x, -2)).chain((-2..=2).map(|y| Point::new(target.x + 3, y))).collect();
+        let scene = Scene { struck: vec![atglyph_bevy::Anchor::cell(target)], walls: walls.clone(), ..on_path(east(10)) };
+        let beat = LookBeat::new(id, Some(looks.get(id)), LookPhase::Impact, scene);
+        let mut tinted = 0;
+        for t in (0..1700).step_by(10).map(|ms| ms as f32 / 1000.0) {
+            for s in beat.frame(t, &fixed).iter().filter(|s| s.tint.is_some()) {
+                assert!(!walls.contains(&s.at), "no wall tinted at {t}: {s:?}");
+                let tint = s.tint.unwrap();
+                let (fg, bg) = (tint.fg.unwrap().1, tint.bg.unwrap().1);
+                assert!((fg - bg * 0.7).abs() < 1e-4, "the glyph at seven tenths: {fg} of {bg}");
+                tinted += 1;
+            }
+        }
+        assert!(tinted > 0, "and its rings tint the open cells");
     }
 
     /// Each listed cell plays its parts `delay` after the one before, and
@@ -306,5 +374,50 @@ mod tests {
         assert_eq!(drawn(0.4), ["", "", "", ""]);
         let before = on(&beat, 0.05, cells[1])[0];
         assert_eq!((before.color, before.bg, before.sighted), (Color::srgb_u8(100, 100, 100), Some(Color::srgb_u8(30, 30, 30)), true));
+    }
+
+    /// The strength of the one light at `at` from `beat` at `t`, from
+    /// nought to one or more.
+    fn lit(beat: &LookBeat, t: f32, at: Point, radius: u32) -> f32 {
+        let lights: Vec<f32> = beat.lights(t, &fixed).iter().filter(|l| l.at == at && l.radius == radius).map(|l| l.strength).collect();
+        assert_eq!(lights.len(), 1, "one light at {at:?} at {t}: {lights:?}");
+        (lights[0] * 1000.0).round() / 1000.0
+    }
+
+    /// The five looks' flashes light as their mockups do: lightning's
+    /// origin flat 1.2 for 60 ms, teleport's pop flat 0.9 for 60, blink's
+    /// origin rising from nothing to 0.6 over 160, blink's landing falling
+    /// from 0.8 to 0.32 over 220 then held to 260, and each tunnel cut
+    /// falling from 0.9 to nothing over 120.
+    #[test]
+    fn the_five_looks_flashes_light_as_their_mockups_do() {
+        let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+        let looks = super::super::tests::looks(five);
+        let play = |name: &str, phase: LookPhase, scene: Scene| {
+            let id = looks.expect(name);
+            LookBeat::new(id, Some(looks.get(id)), phase, scene)
+        };
+        let origin = Point::new(0, 0);
+        let lightning = play("lightning", LookPhase::Flight, on_path(east(10)));
+        assert_eq!((lit(&lightning, 0.0, origin, 30), lit(&lightning, 0.059, origin, 30)), (1.2, 1.2));
+        assert!(lightning.lights(0.061, &fixed).iter().all(|l| l.at != origin), "gone at 60");
+
+        let target = Point::new(5, 0);
+        let struck = Scene { struck: vec![atglyph_bevy::Anchor::cell(target)], ..on_path(east(5)) };
+        let teleport = play("teleport other", LookPhase::Impact, struck);
+        assert_eq!((lit(&teleport, 0.461, target, 30), lit(&teleport, 0.519, target, 30)), (0.9, 0.9));
+        assert!(teleport.lights(0.521, &fixed).iter().all(|l| l.radius != 30), "gone at 60");
+
+        let blink_out = play("blinking", LookPhase::Flight, on_path(east(5)));
+        assert_eq!([0.0, 0.08, 0.159].map(|t| (lit(&blink_out, t, origin, 20) * 100.0).round()), [0.0, 30.0, 60.0], "rising");
+        let blink_in = play("blinking", LookPhase::Impact, on_path(east(5)));
+        let stop = Point::new(5, 0);
+        let landing = [0.0, 0.11, 0.22, 0.259].map(|t| (lit(&blink_in, t, stop, 20) * 100.0).round());
+        assert_eq!(landing, [80.0, 56.0, 32.0, 32.0], "falling, then held");
+
+        let cut = Point::new(4, 0);
+        let tunnel = play("tunneling", LookPhase::Whole, Scene { cells: vec![cut], ..on_path(east(3)) });
+        // Arrived at 24.
+        assert_eq!([0.024, 0.084, 0.1439].map(|t| (lit(&tunnel, t, cut, 20) * 100.0).round()), [90.0, 45.0, 0.0], "falling to nothing");
     }
 }

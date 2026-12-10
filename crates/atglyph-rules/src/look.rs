@@ -26,12 +26,12 @@
 //!   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
 //!   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //!   Converge(count, radius, ms, glyphs, colors, light)
-//!   Ripple(count, interval, from, to, ms, fg, bg, percent)
+//!   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //!   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
-//!   Flash(glyph, fg, bg, ms, fade, light)
+//!   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
 //!   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
 //!   Steps(delay, before, parts)
-//!   Tint(fg, bg, percent, ms)
+//!   Tint(fg, bg, percent, fg_percent, ms)
 //!   Actor(hide, ghost)
 //!
 //! and every part also takes:
@@ -44,6 +44,8 @@
 //!   forks: (count, length, life, colors)
 //!   light on a Path: (every, color, radius, strength)
 //!   light elsewhere, head_light: (color, radius, strength)
+//!   crosses: All | Open | Walls, default All
+//!   fg_percent: the glyph's percent, absent the same as percent
 //!   before: (glyph, fg, bg)
 //!   hide: For(ms) | Throughout
 //!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
@@ -198,6 +200,11 @@ pub struct PathLight {
 /// reroll, so more crowd a trail into a smear; Delve's lightning has 4.
 pub const MAX_FORKS: u32 = 16;
 
+/// The farthest from where it plays, in cells, a part is drawn: what the
+/// renderer reads the walls round a look as far as, so a ring may grow to
+/// a cell short of it, its band reaching the last.
+pub const MAX_REACH: u32 = 8;
+
 /// The longest a fork may be, in cells: past that it is a second path
 /// rather than a branch, and it bounds the cells round a path the renderer
 /// reads for where a branch may go; Delve's lightning's are 2.
@@ -344,6 +351,9 @@ pub struct Ripple {
     pub to: u32,
     /// Milliseconds a ring takes to grow.
     pub ms: u32,
+    /// Which of the cells a ring passes it tints.
+    #[serde(default)]
+    pub crosses: Crosses,
     /// The foreground a ring tints toward; absent, left alone.
     #[serde(default)]
     pub fg: Option<Rgb>,
@@ -352,6 +362,22 @@ pub struct Ripple {
     pub bg: Option<Rgb>,
     /// Percent of the way toward them, fading as the ring grows.
     pub percent: u8,
+    /// Percent of the way toward `fg` for the glyph; absent, `percent`.
+    #[serde(default)]
+    pub fg_percent: Option<u8>,
+}
+
+/// Which cells a ring tints: the walls round where it plays, as the map
+/// stood when the look was cued, or the cells between them, or both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub enum Crosses {
+    /// Every cell it passes.
+    #[default]
+    All,
+    /// Only the cells a thrown thing passes, not the walls.
+    Open,
+    /// Only the walls.
+    Walls,
 }
 
 /// Particles appearing above where it plays and falling onto it.
@@ -410,8 +436,27 @@ pub struct Flash {
     pub fade: u32,
     /// Light round it while it shows.
     #[serde(default)]
-    pub light: Option<Shine>,
+    pub light: Option<Glare>,
 }
+
+/// A flash's light: a [`Shine`] whose strength runs down a ramp over the
+/// flash's time, its glyph shown and eased back alike.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Glare {
+    /// Its colour.
+    pub color: Rgb,
+    /// Tenths of a cell it reaches.
+    pub radius: u32,
+    /// Percent of its colour added at its centre, a ramp of stops spaced
+    /// evenly over the flash's time and mixed linearly between, at most
+    /// [`MAX_GLARE`]; one stop holds.
+    pub strength: Vec<u8>,
+}
+
+/// The most percent a flash's light may add: a light past full brightens
+/// a lit cell further, as the mockups' brightest flashes do.
+pub const MAX_GLARE: u8 = 200;
 
 /// A disc of nothing opening round where it plays, then closing.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -440,6 +485,14 @@ pub struct Void {
     /// Percent of the close after which whatever stands at its centre is
     /// no longer drawn, an actor or a ghost drawn there alike.
     pub hides_at: u8,
+}
+
+impl Void {
+    /// Milliseconds from its start whatever stands at its centre is no
+    /// longer drawn: `hides_at` percent through its close.
+    pub fn hides_ms(&self) -> u32 {
+        self.open + self.hold + self.close * u32::from(self.hides_at) / 100
+    }
 }
 
 /// What a step's cell is drawn as until its step comes.
@@ -493,6 +546,10 @@ pub struct Tint {
     pub bg: Option<Rgb>,
     /// Percent of the way toward them at first.
     pub percent: u8,
+    /// Percent of the way toward `fg` for the glyph at first; absent,
+    /// `percent`.
+    #[serde(default)]
+    pub fg_percent: Option<u8>,
     /// Milliseconds it takes to fade back.
     pub ms: u32,
 }
@@ -894,7 +951,14 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.fg.is_none() && p.bg.is_none() {
                 out.push("its rings tint neither fg nor bg, so they show nothing".to_string());
             }
+            let most = (MAX_REACH - 1) * 10;
+            if p.to > most {
+                out.push(format!("its rings grow to {} tenths of a cell, past the {most} a ring can reach", p.to));
+            }
             percent(out, "tint", p.percent);
+            if let Some(fg) = p.fg_percent {
+                percent(out, "glyph's tint", fg);
+            }
         }
         Part::Sink(p) => {
             if p.every == 0 {
@@ -913,8 +977,11 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.glyph.is_none() && p.fg.is_none() && p.bg.is_none() && p.light.is_none() {
                 out.push("it changes no glyph, fg or bg and sheds no light, so it shows nothing".to_string());
             }
-            if let Some(light) = p.light {
-                percent(out, "light's strength", light.strength);
+            if let Some(light) = &p.light {
+                ramp(out, "light's strength", light.strength.is_empty());
+                if let Some(over) = light.strength.iter().find(|s| **s > MAX_GLARE) {
+                    out.push(format!("its light's strength is {over} percent, above the {MAX_GLARE} a flash can add"));
+                }
                 reach(out, "light", light.radius);
             }
         }
@@ -932,6 +999,9 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
                 out.push("it tints neither fg nor bg, so it shows nothing".to_string());
             }
             percent(out, "tint", p.percent);
+            if let Some(fg) = p.fg_percent {
+                percent(out, "glyph's tint", fg);
+            }
         }
         Part::Actor(p) => {
             if !matches!(p.on, On::User | On::Struck) {
@@ -1070,7 +1140,7 @@ mod tests {
         let kinds: Vec<_> = lightning.parts.iter().map(Part::kind).collect();
         assert_eq!(kinds, ["Flash", "Path", "Flash", "Tint", "Spray"]);
         let Part::Flash(origin) = &lightning.parts[0] else { unreachable!() };
-        assert_eq!((origin.on, origin.glyph, origin.fg, origin.light.map(|l| l.radius)), (On::Origin, None, None, Some(30)), "a light alone");
+        assert_eq!((origin.on, origin.glyph, origin.fg, origin.light.as_ref().map(|l| l.radius)), (On::Origin, None, None, Some(30)), "a light alone");
         let Part::Path(path) = &lightning.parts[1] else { unreachable!() };
         assert_eq!((path.pace, path.glyphs.len(), path.by_age, path.reroll, path.head, path.life, path.flicker), (14, 8, false, 45, None, 460, 35));
         assert_eq!(path.forks.as_ref().map(|f| (f.count, f.length, f.life, f.colors.len())), Some((4, 2, 368, 2)));
@@ -1160,6 +1230,48 @@ mod tests {
         assert!(load(&path(r#"(count: 16, length: 8, life: 9, colors: [(r: 1, g: 2, b: 3)])"#), &Names::new()).is_ok(), "the bounds themselves load");
     }
 
+    /// A ring that would grow past what the renderer reads round a look,
+    /// and a flash's light past the most it may add, are refused, each
+    /// naming its bound; the bounds themselves load.
+    #[test]
+    fn a_ripple_past_its_reach_and_a_glare_past_its_most_are_refused() {
+        let ripple = |to: u32| {
+            format!(r#"[(name: "r", parts: [Ripple(on: Origin, count: 1, interval: 0, from: 10, to: {to}, ms: 50, bg: (r: 1, g: 2, b: 3), percent: 40)])]"#)
+        };
+        let flash = |strength: &str| {
+            format!(r#"[(name: "f", parts: [Flash(on: Origin, ms: 60, light: (color: (r: 1, g: 2, b: 3), radius: 10, strength: {strength}))])]"#)
+        };
+        let refused = |text: String| match load(&text, &Names::new()) {
+            Err(ContentError::Invalid(lines)) => lines,
+            other => panic!("refused: {other:?}"),
+        };
+        let far = refused(ripple(71));
+        assert!(far.len() == 1 && far[0].starts_with("r: part 1 (Ripple): ") && far[0].contains("71") && far[0].contains("70"), "{far:?}");
+        let bright = refused(flash("[100, 201]"));
+        assert!(bright.len() == 1 && bright[0].contains("201") && bright[0].contains("200"), "{bright:?}");
+        let dark = refused(flash("[]"));
+        assert!(dark.len() == 1 && dark[0].contains("empty"), "{dark:?}");
+        assert!(load(&ripple(70), &Names::new()).is_ok() && load(&flash("[0, 200]"), &Names::new()).is_ok(), "the bounds themselves load");
+    }
+
+    /// A void hides its centre `hides_at` percent through its close.
+    #[test]
+    fn a_void_hides_its_centre_its_percent_through_its_close() {
+        let void = Void {
+            start: Start::default(),
+            on: On::Stop,
+            radius: 26,
+            open: 160,
+            hold: 40,
+            close: 300,
+            bg: white(),
+            rim: '.',
+            rim_color: white(),
+            hides_at: 50,
+        };
+        assert_eq!(void.hides_ms(), 160 + 40 + 150);
+    }
+
     /// A light of no radius reaches no cell and is refused, wherever a
     /// light is written.
     #[test]
@@ -1167,7 +1279,7 @@ mod tests {
         let text = r#"[
             (name: "trail", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9, light: (every: 1, color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
             (name: "head", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9, head_light: (color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
-            (name: "flash", parts: [Flash(on: Origin, ms: 60, light: (color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
+            (name: "flash", parts: [Flash(on: Origin, ms: 60, light: (color: (r: 1, g: 2, b: 3), radius: 0, strength: [50]))]),
         ]"#;
         let Err(ContentError::Invalid(lines)) = load(text, &Names::new()) else { panic!("the file is refused") };
         assert_eq!(lines.len(), 3, "{lines:#?}");
@@ -1238,7 +1350,15 @@ mod tests {
 
         let at_origin_late = LookDef {
             name: "late".into(),
-            parts: vec![Part::Tint(Tint { start: Start { at: Moment::Arrived, after: 0 }, on: On::Origin, fg: Some(white()), bg: None, percent: 50, ms: 100 })],
+            parts: vec![Part::Tint(Tint {
+                start: Start { at: Moment::Arrived, after: 0 },
+                on: On::Origin,
+                fg: Some(white()),
+                bg: None,
+                percent: 50,
+                fg_percent: None,
+                ms: 100,
+            })],
         };
         assert_eq!(at_origin_late.phase_of(0), LookPhase::Flight, "the origin is behind the use once it lands");
     }
@@ -1283,14 +1403,15 @@ mod tests {
         let looks = five();
         let blinking = looks.get(looks.expect("blinking"));
         // The streak waits 160, crosses 5 cells at 7 and fades over 420;
-        // at the far end, the converge ends latest, 230 after the arrival.
+        // at the far end, the landing's light ends latest, 260 after the
+        // arrival, as its mockup holds it.
         assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 420);
-        assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 230, "counted from the arrival");
+        assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 260, "counted from the arrival");
         assert_eq!(blinking.phase_ms(LookPhase::Whole, 5, 0), blinking.duration_ms(5, 0));
         // The use lands as the motes arrive, after the 160 wait and 5 cells
-        // at 7, and the converge plays then, the streak fading beside it.
+        // at 7, and its landing plays then, the streak fading beside it.
         assert_eq!(blinking.hold_ms(LookPhase::Flight, 5, 0), 160 + 35, "held until the head arrives, not until its trail fades");
-        assert_eq!(blinking.hold_ms(LookPhase::Impact, 5, 0), 230);
+        assert_eq!(blinking.hold_ms(LookPhase::Impact, 5, 0), 260);
         assert!(blinking.plays_in(LookPhase::Flight) && blinking.plays_in(LookPhase::Impact) && blinking.plays_in(LookPhase::Whole));
 
         let lightning = looks.get(looks.expect("lightning"));
@@ -1300,7 +1421,7 @@ mod tests {
 
         let flash = LookDef {
             name: "flash".into(),
-            parts: vec![Part::Tint(Tint { start: Start::default(), on: On::Origin, fg: Some(white()), bg: None, percent: 50, ms: 100 })],
+            parts: vec![Part::Tint(Tint { start: Start::default(), on: On::Origin, fg: Some(white()), bg: None, percent: 50, fg_percent: None, ms: 100 })],
         };
         assert_eq!(flash.hold_ms(LookPhase::Flight, 0, 0), 100, "with no path, the flight holds until its parts end");
     }

@@ -750,8 +750,9 @@ impl WorldMap {
         self.tile(p).and_then(|t| self.tables.closes[t.index()])
     }
 
-    /// Whether `p` stops a projectile. Unloaded tiles do.
-    pub(crate) fn blocks_projectiles(&self, p: Point) -> bool {
+    /// Whether `p` stops a projectile, a thrown thing or a spark: a wall or
+    /// a shut door, but not deep water or a drop. Unloaded tiles do.
+    pub fn blocks_projectiles(&self, p: Point) -> bool {
         self.stack(p).is_none_or(|s| s.blocks_projectiles(&self.tables))
     }
 

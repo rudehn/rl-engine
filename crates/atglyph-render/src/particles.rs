@@ -370,16 +370,15 @@ pub(crate) struct Spark {
     pub tint: Option<Tinge>,
 }
 
-/// A cell's own colours mixed toward others: each colour given is reached
-/// at a share of one, and a colour not given is left as the cell has it.
+/// A cell's own colours mixed toward others, each by a share of its own
+/// from nought to one, where one reaches it; a colour not given is left as
+/// the cell has it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub(crate) struct Tinge {
-    /// The foreground mixed toward, if any.
-    pub fg: Option<Color>,
-    /// The background mixed toward, if any.
-    pub bg: Option<Color>,
-    /// How far, from nought to one.
-    pub share: f32,
+    /// The foreground mixed toward, and how far, if any.
+    pub fg: Option<(Color, f32)>,
+    /// The background mixed toward, and how far, if any.
+    pub bg: Option<(Color, f32)>,
 }
 
 /// Steps played one after another on one map.
@@ -724,7 +723,7 @@ impl Cues<'_, '_> {
                     ..Scene::default()
                 };
                 if let Some(def) = def {
-                    scene.read_walls(def, |p| !self.map.is_walkable(p));
+                    scene.read_walls(def, |p| self.map.blocks_projectiles(p));
                 }
                 Beat::Look(LookBeat::new(*look, def, *phase, scene))
             }
@@ -837,12 +836,11 @@ pub(crate) fn draw_particles(
             cell.glyph = spark.glyph;
         }
         if let Some(tint) = spark.tint {
-            let share = tint.share.clamp(0.0, 1.0);
-            if let Some(fg) = tint.fg {
-                cell.fg = cell.fg.mix(&fg, share);
+            if let Some((fg, share)) = tint.fg {
+                cell.fg = cell.fg.mix(&fg, share.clamp(0.0, 1.0));
             }
-            if let Some(bg) = tint.bg {
-                cell.bg = cell.bg.mix(&bg, share);
+            if let Some((bg, share)) = tint.bg {
+                cell.bg = cell.bg.mix(&bg, share.clamp(0.0, 1.0));
             }
             view.set(&mut terminal, spark.at, cell);
             continue;

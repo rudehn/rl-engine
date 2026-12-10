@@ -40,10 +40,15 @@ use super::{Resolve, Spark, Tinge};
 /// looks round there, as the mockups draw them.
 pub(crate) const ASPECT: f32 = 0.7;
 
-/// The farthest from where it plays, in cells, that a particle or a disc
-/// is followed and the walls round it are read: past it a particle is
-/// gone, so the walls read when a look is cued stay few.
-pub(crate) const REACH: i32 = 8;
+/// The farthest from where it plays, in cells, that a particle, a ring or
+/// a disc is followed and the walls round it are read: past it a particle
+/// is gone, so the walls read when a look is cued stay few. The loader
+/// bounds a ring within it.
+pub(crate) const REACH: i32 = atglyph_rules::look::MAX_REACH as i32;
+
+/// How near a cell must be to a ring's radius, in cells, to be crossed by
+/// it: as the mockups cross them.
+pub(crate) const BAND: f32 = 0.6;
 
 /// A named look, or one phase of it, as cued.
 ///
@@ -83,17 +88,18 @@ pub(crate) struct Scene {
     pub struck: Vec<Anchor>,
     /// The cells it covered.
     pub cells: Vec<Point>,
-    /// The cells near the path that nothing passes, as the map stood when
-    /// it was cued: what a branch off the path stops at. Read once, so a
-    /// frame stays a function of the time alone.
+    /// The cells near where it plays that stop a thrown thing, as the map
+    /// stood when it was cued: what a branch off the path and a particle
+    /// stop at, and what a ring tells its walls by. Read once, so a frame
+    /// stays a function of the time alone.
     pub walls: BTreeSet<Point>,
 }
 
 impl Scene {
     /// Reads into `walls` the cells near where `def` plays that `blocked`
-    /// says nothing passes: round the path as far as a branch off it
-    /// reaches, and round each cell a particle or a disc plays on as far as
-    /// it reaches, never past [`REACH`].
+    /// says stop a thrown thing: round the path as far as a branch off it
+    /// reaches, and round each cell a particle, a ring or a disc plays on
+    /// as far as it reaches, never past [`REACH`].
     pub(crate) fn read_walls(&mut self, def: &LookDef, blocked: impl Fn(Point) -> bool) {
         let mut round: Vec<(Point, i32)> = Vec::new();
         // Bounded as the loader bounds a fork, whatever the look says.
@@ -125,8 +131,8 @@ impl Scene {
 }
 
 /// How far from where it plays, in cells, `part` can draw where a wall
-/// stops it: the farthest a particle is thrown or drawn from, or a disc
-/// opens; nought for what draws on its own cell or tints what it crosses.
+/// matters to it: the farthest a particle is thrown or drawn from, a ring
+/// grows or a disc opens; nought for what draws on its own cell.
 fn reach(part: &Part) -> i32 {
     let cells = |tenths: f32| (tenths / 10.0).ceil() as i32;
     match part {
@@ -137,8 +143,9 @@ fn reach(part: &Part) -> i32 {
         Part::Converge(p) => cells(p.radius as f32),
         Part::Sink(p) => cells(p.height.max(p.spread) as f32) + 1,
         Part::Void(p) => cells(p.radius as f32 + 5.0),
+        Part::Ripple(p) => cells(p.to as f32 + BAND * 10.0),
         Part::Steps(p) => p.parts.iter().map(reach).max().unwrap_or(0),
-        Part::Path(_) | Part::Ripple(_) | Part::Flash(_) | Part::Tint(_) | Part::Actor(_) => 0,
+        Part::Path(_) | Part::Flash(_) | Part::Tint(_) | Part::Actor(_) => 0,
     }
 }
 
@@ -239,12 +246,16 @@ pub(crate) struct Stage<'a> {
     /// For a part of a run of steps, the step it plays at: its cell, and
     /// the millisecond of the look's clock it came.
     pub step: Option<(Point, f32)>,
+    /// For a part of a run of steps, every step's cell and when it comes:
+    /// a cell whose step has not come is still the wall it is drawn as,
+    /// and stops what is thrown at it.
+    pub pending: &'a [(Point, f32)],
 }
 
 impl<'a> Stage<'a> {
     /// The look staged, its anchors where `at` puts them, outside any step.
     pub(crate) fn new(staged: &'a Staged, at: &'a Resolve<'a>) -> Self {
-        Self { staged, at, step: None }
+        Self { staged, at, step: None, pending: &[] }
     }
     /// The cells a part on `on` plays on now: the user where it stands,
     /// or where it was cued once it is gone, since an anchor whose actor
@@ -282,10 +293,16 @@ impl<'a> Stage<'a> {
         moment + start.after as f32
     }
 
-    /// Whether what plays at `place` cannot be at `cell`: a wall read when
-    /// the look was cued, or past [`REACH`], where no wall was read.
-    pub(crate) fn blocked(&self, place: Point, cell: Point) -> bool {
-        chebyshev(place, cell) > REACH || self.staged.scene.walls.contains(&cell)
+    /// Whether what plays at `place` cannot be at `cell` at `ms` of the
+    /// look's clock: a wall read when the look was cued, a step's cell
+    /// whose step has not come, or past [`REACH`], where no wall was read.
+    pub(crate) fn blocked(&self, place: Point, cell: Point, ms: f32) -> bool {
+        chebyshev(place, cell) > REACH || self.is_wall(cell) || self.pending.iter().any(|(c, came)| *c == cell && ms < *came)
+    }
+
+    /// Whether `cell` was a wall when the look was cued.
+    pub(crate) fn is_wall(&self, cell: Point) -> bool {
+        self.staged.scene.walls.contains(&cell)
     }
 
     /// The way the path runs, from where the user stood to its last cell,
@@ -328,11 +345,12 @@ pub(crate) fn cell_at(place: Point, x: f32, y: f32) -> Point {
     place.offset((x + 0.5).floor() as i32, (y + 0.5).floor() as i32)
 }
 
-/// A tint of a cell's own colours toward `fg` and `bg` by `share`, drawn
-/// only where the player sees, the glyph left alone unless given.
-pub(crate) fn tinted(at: Point, glyph: Option<char>, fg: Option<Rgb>, bg: Option<Rgb>, share: f32) -> Spark {
-    let color = |c: Rgb| Color::srgb_u8(c.r, c.g, c.b);
-    let tint = Tinge { fg: fg.map(color), bg: bg.map(color), share };
+/// A tint of a cell's own colours toward `fg` and `bg`, each by its own
+/// share, drawn only where the player sees, the glyph left alone unless
+/// given.
+pub(crate) fn tinted(at: Point, glyph: Option<char>, fg: Option<(Rgb, f32)>, bg: Option<(Rgb, f32)>) -> Spark {
+    let color = |(c, share): (Rgb, f32)| (Color::srgb_u8(c.r, c.g, c.b), share);
+    let tint = Tinge { fg: fg.map(color), bg: bg.map(color) };
     Spark { at, glyph: glyph.unwrap_or(' '), keep: glyph.is_none(), sighted: true, tint: Some(tint), ..Spark::default() }
 }
 
@@ -349,6 +367,20 @@ pub(crate) fn ramp_color(colors: &[Rgb], f: f32) -> Color {
             let (a, b, u) = (colors[i], colors[i + 1], x - i as f32);
             let ch = |a: u8, b: u8| a as f32 + (b as f32 - a as f32) * u;
             srgb(ch(a.r, b.r), ch(a.g, b.g), ch(a.b, b.b))
+        }
+    }
+}
+
+/// The value `f` of the way along a ramp of numbers: its stops spaced
+/// evenly over it, mixed linearly between two; nought for none.
+pub(crate) fn ramp_value(stops: &[u8], f: f32) -> f32 {
+    match stops {
+        [] => 0.0,
+        [one] => *one as f32,
+        _ => {
+            let x = f.clamp(0.0, 1.0) * (stops.len() - 1) as f32;
+            let i = (x.floor() as usize).min(stops.len() - 2);
+            stops[i] as f32 + (stops[i + 1] as f32 - stops[i] as f32) * (x - i as f32)
         }
     }
 }
@@ -464,17 +496,50 @@ pub(crate) mod tests {
         let registered = looks(text);
         let look = registered.iter().next().unwrap().0;
         app.world_mut().get_resource_or_init::<atglyph_bevy::Registries>().looks = registered;
-        let start = atglyph_bevy::testing::ground(&mut app);
-        let tiles = atglyph_grid::TileRegistry::standard();
+        let start = atglyph_bevy::testing::ground_with(&mut app, tiles());
+        let tiles = tiles();
         let mut appearance = crate::map_view::TileAppearance::new();
         appearance.set(tiles.expect("wall"), Cell::new('#', Color::WHITE));
         appearance.set(tiles.expect("floor"), Cell::new('.', Color::srgb(0.3, 0.3, 0.3)).on(Color::srgb(0.1, 0.1, 0.1)));
+        appearance.set(tiles.expect("deep"), Cell::new('~', Color::srgb(0.2, 0.3, 0.9)).on(Color::srgb(0.0, 0.0, 0.2)));
         app.insert_resource(appearance);
         let me = app.world_mut().spawn((Actor, Player, Position(start), Viewshed::new(sight), RevealsMap)).id();
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
         app.update();
         (app, start, me, look)
+    }
+
+    /// The standard tiles and deep water, which nobody walks on and
+    /// nothing thrown is stopped by.
+    fn tiles() -> atglyph_grid::TileRegistry {
+        let mut tiles = atglyph_grid::TileRegistry::standard();
+        tiles.register(atglyph_grid::TileProps::named("deep").footing(atglyph_grid::Footing::Deep)).expect("a fresh name");
+        tiles
+    }
+
+    /// Through the plugin: a spark flies on over deep water, which nobody
+    /// can walk on but which stops nothing thrown, as a wall would.
+    #[test]
+    fn a_spark_flies_over_deep_water() {
+        let text = r#"[(name: "s", parts: [Path(pace: 1, glyphs: ['-'], colors: [(r: 255, g: 255, b: 255)], life: 1),
+            Spray(on: Origin, count: 12, spread: 20, speed: (100, 100), life: (900, 900), glyphs: ['*'], colors: [(r: 255, g: 255, b: 255)])])]"#;
+        let (mut app, start, me, look) = playing(text, 10, false);
+        let deep = tiles().expect("deep");
+        let pool: Vec<Point> = (1..=6).flat_map(|dx| (-2..=2).map(move |dy| start.offset(dx, dy))).collect();
+        for p in &pool {
+            app.world_mut().resource_mut::<WorldMap>().set_tile(*p, deep);
+        }
+        app.update();
+        assert!(!app.world().resource::<WorldMap>().is_walkable(pool[0]), "nobody walks on the pool");
+        app.world_mut().write_message(cue(look, me, start, (1..=8).map(|x| start.offset(x, 0)).collect()));
+        let mut over = 0;
+        for _ in 0..80 {
+            app.update();
+            over += pool.iter().filter(|p| drawn_at(&app, **p).glyph == '*').count();
+        }
+        assert!(over > 0, "the sparks are drawn over the water");
+        assert!(pool.iter().all(|p| drawn_at(&app, *p).glyph == '~'), "and gone once they have lived");
     }
 
     /// What the map draws at the world tile `p`.

@@ -6,12 +6,12 @@
 //   Path(pace, glyphs, by_age, reroll, head, colors, flicker, life, forks, light, head_light)
 //   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //   Converge(count, radius, ms, glyphs, colors, light)
-//   Ripple(count, interval, from, to, ms, fg, bg, percent)
+//   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
 //   Sink(every, lasting, height, spread, speed, life, glyphs, colors)
-//   Flash(glyph, fg, bg, ms, fade, light)
+//   Flash(glyph, fg, bg, ms, fade, light: (color, radius, strength: [percent, ...]))
 //   Void(radius, open, hold, close, bg, rim, rim_color, hides_at)
 //   Steps(delay, before, parts)
-//   Tint(fg, bg, percent, ms)
+//   Tint(fg, bg, percent, fg_percent, ms)
 //   Actor(hide, ghost)
 //
 // and every part also takes:
@@ -24,13 +24,16 @@
 //   forks: (count, length, life, colors)
 //   light on a Path: (every, color, radius, strength)
 //   light elsewhere, head_light: (color, radius, strength)
+//   crosses: All | Open | Walls, default All
+//   fg_percent: the glyph's percent, absent the same as percent
 //   before: (glyph, fg, bg)
 //   hide: For(ms) | Throughout
 //   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
 //
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
 // second), strengths and percents 0 to 100, colours (r:, g:, b:). A glyph
-// ramp steps evenly; a colour ramp glides between evenly spaced stops.
+// ramp steps evenly; a colour ramp glides between evenly spaced stops, and
+// so does a flash's light's strength, up to 200.
 // Parts draw in the order written, a later one over an earlier, and each
 // part of a Steps over every step's cell before the next part.
 //
@@ -41,7 +44,7 @@
     (
         name: "lightning",
         parts: [
-            Flash(on: Origin, ms: 60, light: (color: (r: 255, g: 255, b: 255), radius: 30, strength: 100)),
+            Flash(on: Origin, ms: 60, light: (color: (r: 255, g: 255, b: 255), radius: 30, strength: [120])),
             Path(
                 pace: 14,
                 glyphs: ['/', '\\', '|', '-', '~', '≈', '¬', '⌐'],
@@ -71,7 +74,7 @@
         name: "blinking",
         parts: [
             Actor(on: User, hide: Throughout, ghost: (at: Origin, until: 160, glyphs: [Own, Glyph('∙')], colors: [Own, Rgb(r: 130, g: 240, b: 255)])),
-            Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: 60)),
+            Flash(on: Origin, ms: 160, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [0, 60])),
             Spray(
                 on: Origin,
                 count: 10,
@@ -101,7 +104,8 @@
                 light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: 50),
             ),
             Actor(start: (at: Arrived), on: User, hide: For(220), ghost: (at: Stop, until: 220, glyphs: [Glyph('∙'), Own], colors: [Rgb(r: 130, g: 240, b: 255), Own])),
-            Flash(start: (at: Arrived), on: Stop, ms: 220, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: 80)),
+            // Falling from 80 to 32 over 220 ms, then held to 260: a stop every 20.
+            Flash(start: (at: Arrived), on: Stop, ms: 260, light: (color: (r: 130, g: 240, b: 255), radius: 20, strength: [80, 76, 71, 67, 63, 58, 54, 49, 45, 41, 36, 32, 32, 32])),
         ],
     ),
     (
@@ -114,9 +118,9 @@
                 delay: 28,
                 before: (glyph: '#', fg: (r: 120, g: 110, b: 100), bg: (r: 40, g: 36, b: 34)),
                 parts: [
-                    Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, bg: (r: 90, g: 70, b: 50), percent: 100),
+                    Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, crosses: Walls, bg: (r: 90, g: 70, b: 50), percent: 100),
                     Tint(on: Cells, bg: (r: 70, g: 64, b: 58), percent: 100, ms: 1400),
-                    Flash(on: Cells, glyph: '*', fg: (r: 255, g: 230, b: 170), bg: (r: 120, g: 90, b: 50), ms: 120, light: (color: (r: 255, g: 170, b: 80), radius: 20, strength: 90)),
+                    Flash(on: Cells, glyph: '*', fg: (r: 255, g: 230, b: 170), bg: (r: 120, g: 90, b: 50), ms: 120, light: (color: (r: 255, g: 170, b: 80), radius: 20, strength: [90, 0])),
                     Spray(
                         on: Cells,
                         count: 5,
@@ -143,7 +147,7 @@
                 life: 300,
                 light: (every: 1, color: (r: 150, g: 210, b: 90), radius: 10, strength: 30),
             ),
-            Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, fg: (r: 150, g: 210, b: 90), bg: (r: 40, g: 70, b: 30), percent: 100),
+            Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, crosses: Open, fg: (r: 150, g: 210, b: 90), bg: (r: 40, g: 70, b: 30), percent: 100, fg_percent: 70),
             Sink(
                 start: (at: Arrived),
                 on: Struck,
@@ -177,7 +181,7 @@
                 fg: (r: 230, g: 200, b: 255),
                 bg: (r: 110, g: 60, b: 170),
                 ms: 60,
-                light: (color: (r: 195, g: 115, b: 255), radius: 30, strength: 90),
+                light: (color: (r: 195, g: 115, b: 255), radius: 30, strength: [90]),
             ),
             Spray(
                 start: (at: Arrived, after: 460),
