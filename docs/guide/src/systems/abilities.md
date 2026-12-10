@@ -24,7 +24,7 @@
             crates/atglyph-bevy/src/turn.rs
             crates/atglyph-rules/src/ai/valuation.rs
             crates/atglyph-rules/src/ai/brain.rs
-     fingerprint: a1a48efb -->
+     fingerprint: 956044d3 -->
 
 # Abilities
 
@@ -42,7 +42,8 @@ It takes the `ReflectRng` stream and adds `offer_abilities` in `DecideSet::Offer
 `weigh_self_abilities` chained ahead of `predict_abilities` in `PerceiveSet::Weigh` is scheduled once by whichever of `AbilitiesPlugin` and `ItemsPlugin` is added first, so a game with things to carry and no abilities still foresees what its minds carry.
 `EffectsPlugin` registers `ApplyStatus`, `RemoveStatus`, `DamageEvent` and `Heal`: `EffectWorld` writes all four, a writer for an unregistered message fails its system at startup, and a game with abilities should not have to add the status and combat plugins to find that out.
 Every `Actor` is given an empty `Known`, `Pools` and `Cooldowns` as it is spawned, so an actor carrying nothing but `Grants` can use what it was granted.
-The `Player` is given a `Hotbar` the same way, kept filled from `Known` in `Update` before `EngineSet::Input`; any other actor that should arrange its own abilities is given one by the game.
+The `Player` is given a `Hotbar` the same way, kept filled from `Known` and from what it carries in `Update` before `EngineSet::Input`; any other actor that should arrange its own is given one by the game.
+`keep_hotbars` registers that keeping once however many plugins ask, and `HotbarViewPlugin` asks too, so a game with things on a bar and no abilities still has a dropped staff leave its slot.
 The engine's own effects are registered separately, by `add_engine_effects()` for the seven that need no subsystem and by `FirePlugin`, `GasPlugin` and `NoisePlugin` for the three that do, so an ability file naming `Ignite`, `Emit` or `Noise` loads exactly when the game has fire, gas or hearing.
 `ThrowingPlugin` is its own opt-in and depends on items and combat both, because a throw is an item leaving a bag and a blow down the damage pipeline, and neither of those plugins has to know the other exists; it registers `Throw`, the `Fired` a landing reports, the `FiredStruck` beside it and `Launched`.
 
@@ -93,8 +94,13 @@ The effects module holds `Effects` and ten effects: `add_engine_effects()` regis
 `UsableAbilities` is the turn-holder's abilities sorted into usable and refused once a pass by the gate the resolver uses, read through `why_for`, which answers only for the actor it was worked out for.
 `perceive_abilities` puts each usable ability at the front of `Snapshot::uses`, ahead of what the mind carries, as a `UseView { key, targeting, mends }` built by `UseView::ability`, and writes the mind's `CastWeights` into its view of itself; `predict_abilities` adds what each use would do, below.
 A `UseView` is one shape for an ability and a carried thing's use, `UseView::thing`, keyed `UseKey::Ability` or `UseKey::Item`, so a tactic weighs a rod as it weighs an ability: `pointing()` says how it is pointed and `decision(at)` what making it is, an ability aimed there, a thing used where its user stands, or a thing used at a cell.
-A `Hotbar([Option<AbilityId>; 9])` keeps where an actor's abilities sit: a newly known ability takes the first empty slot and a forgotten one leaves its slot, so a game never moves an ability onto the bar by hand, and `slot(ability, at)` swaps it with whatever was at `at`.
-Nothing on it is a rule: using a slot is the same `AimAt` a menu row writes, so a cooldown or a cost refuses it in its own words.
+A `Hotbar([Option<Slotted>; 9])` keeps where an actor's abilities and things sit, each slot a `Slotted::Ability` the actor knows or a `Slotted::Thing` it carries.
+A newly known ability takes the first empty slot and a forgotten one leaves its slot, so a game never moves an ability onto the bar by hand, and `slot(what, at)` swaps it with whatever was at `at`.
+A carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept` such as a staff or a wand, takes the first empty slot when it comes into the bag, and any thing leaves its slot when it leaves the bag; one slotted by hand stays where it was put while it is carried.
+A thing not yet known fills the bar like any other, so a game whose reusable and single-use things share a look gives the difference away by which of them took a slot.
+A game that wants the bar left to the player sets `HotbarRules { fill_with_kept_uses: false }`.
+Nothing on it is a rule: using an ability's slot is the same `AimAt` a menu row writes, so a cooldown or a cost refuses it in its own words, and using a thing's slot is the same `AimUse` a bag row writes, refused in the words [Uses and charges](uses.md) gives.
+A slotted thing stays the thing's own: its use is its own `use` trigger, and it is never in `Known`, so the abilities screen never lists it.
 Throwing is the smaller half: `Throwable::new(range, strike)` is an item made to be thrown, with an optional `effective` range a hit model reads, `Throw { item, at }` its action, and `flight` the one answer to where it goes, shared with the cursor that previews it.
 Its `range` is an `Option`: a thing that names one flies that far whoever throws it, and one with `None` flies as far as its thrower reaches, `CombatRules::reach(base, stat)`, a `ThrowReach` of `base` cells plus the thrower's value of `stat` when one is named; with no reach set, a thing with no range of its own cannot be thrown at all.
 How far a thing flies therefore depends on who throws it, so `Throws::of(thrower, item)` is the one answer, a `ThrowAs` of its range, its effective range, its own or a third of how far it flies, its strike, whether it is `aimed`, rolled to hit and met by a shield, what launches it, and the penetration, scaling stat, accuracy and level scale it strikes with, as [Combat](combat.md) says, or `None` when that thrower cannot throw it, and the throw, its odds, the aiming cursor, the pack's rows and every mind weighing a missile read it rather than the item's `Throwable`; `ThrowRules::by(thrower, item, worn)` is the same answer for a system already holding what is worn.
@@ -189,10 +195,6 @@ A self-aimed one is weighed once more before that, by `weigh_self_abilities`, wh
 How far a throw flies and the shot a worn launcher makes of it are the engine's to work out, once, for the throw and everything that forecasts it; what each thing's range is, or that it has none, what a thrower's reach is built from, and which tag a launcher is for are the game's content.
 An ability is never rolled to hit: it lands unconditionally, where a blow and a shot are rolled by `HitRules`, as [Combat](combat.md) says.
 Ability trees, schools, levelling, spell failure and casting interrupted by a blow are each a game's rule over this data, and the engine should not guess which of them a game wants.
-A `Hotbar` is nine slots, and a slot is a `Slotted`: an `Ability` the actor knows, or a `Thing` it carries.
-A slotted thing is used by its own `use` trigger, through the same `AimUse` a bag row answers, and it is never in `Known`, so the abilities screen never lists it.
-The bar is kept filled: a carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept` such as a staff or a wand, takes the first empty slot when it comes into the bag, and any thing leaves its slot when it leaves the bag.
-A game that wants the bar left to the player sets `HotbarRules { fill_with_kept_uses: false }`.
 Saving is the engine's: `EngineSave` writes each actor's pools and cooldowns, so a game that saves keeps a cooling ability cooling without writing a line for it.
 It writes the hotbar too, since the arrangement is the player's and nothing else can rebuild it.
 A load marks a restored bar `HotbarLoaded`, which keeps it as saved until the first rebuild of its actor's `Known`, since until then `Known` says nothing.

@@ -26,7 +26,7 @@
             crates/atglyph-ui/src/player_keys.rs
             crates/atglyph-ui/src/narrate.rs
             crates/atglyph-ui/src/layout.rs
-     fingerprint: 0115a980 -->
+     fingerprint: 3fcbf93b -->
 
 # Items and equipment
 
@@ -93,6 +93,7 @@ A `Trader` is told of nothing to throw and of nothing to use but what it wears, 
 Every number on a row is the item's own component, the one `Loadout` reads, so an item spawned to fight is described for free and a game says nothing twice; an unknown thing's row keeps its name, its look, its count and where it goes, and what the bag's keys act on, and drops the rest, whether it is empty among them, so its use key stays.
 `used` is what its triggers say of themselves in the registries' names, one line per effect led by its moment, `use: mends 5` or `on landing: 3 kinetic in a burst of 1`, a use led by the thing's `UseWord` where it has one, `drink: mends 5`, with a `use` and a `land` that say the same lines said once under `use or thrown`, or `drink or thrown`, each described with the item's own `EffectBonus` added so a thing its game made stronger says what it does as it is.
 `InventoryPanel::new(list, detail)` is a modal the engine runs end to end, lettered `a)` to `z)` and in two steps, so no key means two things on it: a letter, a direction key or the cursors' confirm opens a row, only an opened row takes `InventoryKeys`' wear, drop, use and throw, confirm on an opened row uses it, and the close key goes back to the list and then puts the bag away.
+A hotbar key on an opened row, with no count prompt up, puts the thing on that slot of the player's `Hotbar`, or says `The knife has no use to put on the bar.` of one with no use, and the list draws a slotted thing's key at its row's right edge, after the slot it is worn in, from `ItemRow::hotbar_slot`.
 While a row is opened the direction keys walk on through the rows, held as well as pressed, the row walked to opened in turn and acted on by the action keys at once.
 It is drawn as two framed boxes, each only as tall as it needs within the rectangle it is given from its top left corner: the list, whose foot offers its letters, and beside it, only while a row is opened or the bag is choosing, the detail box, which names the thing, describes it and offers its actions as buttons along its last row, `[e] wear`, only those that do something to it, none that would take off a worn thing that is stuck, in the words of `PackWords` and the thing's `UseWord`.
 `RailScreen::pack(list_width, detail_width, height)` gives the two rectangles, the list a cell in from the map's top right corner and the detail box flush to its left, and while the bag is up every map cell is dimmed towards the surface, glyphs kept.

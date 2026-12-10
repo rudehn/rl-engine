@@ -16,7 +16,7 @@
             crates/atglyph-ui/src/panel/inventory.rs
             crates/atglyph-ui/src/narrate.rs
             crates/atglyph-rules/src/ai/snapshot.rs
-     fingerprint: 80bdfbeb -->
+     fingerprint: 94a11f56 -->
 
 # Uses and charges
 
@@ -46,8 +46,11 @@ Whoever its user spares, by `CombatRules::spares`, it flies past and lands on on
 A use that lands on a body carrying `Reflects` is turned back by the same rule an ability is, as often as its percent says: left standing alone where it was aimed, the whole of it lands on its user instead, as [Abilities](abilities.md) describes.
 A thing not yet known, `Unknown`, is refused for none of what its targeting says: `may_use` takes whether it is unknown and lets it be used empty, the landing lands no `use` of a thing with nothing left, and `UseItemAt` makes it where it may still be pointed, by `atglyph::rules::ability::made_at`, the farthest cell its user sees on the line when it wants its cell seen, so it lands by its true targeting where its flight stops.
 Its aim is previewed as a plain line to the cursor and the cursor's cell, `TargetView::unknown`, with no footprint, reach, refusal or target, and cycles as `Aim::Anyone` would.
-`AimUse { user, item }` opens the targeting cursor on a thing whose use is aimed, as on an ability aimed the same way, and confirming writes the `UseItemAt` while putting it away spends nothing and passes no turn; a thing whose use lands on its user is used at once and opens nothing, one that asks opens the bag choosing for it, and one that cannot be used now opens nothing at all.
+`AimUse { user, item }` opens the targeting cursor on a thing whose use is aimed, as on an ability aimed the same way, and confirming writes the `UseItemAt` while putting it away spends nothing and passes no turn; a thing whose use lands on its user is used at once and opens nothing, and one that asks opens the bag choosing for it.
+One that cannot be used now opens nothing, spends no turn and says why in the log, so a key that did nothing is not mistaken for one that did not register: `The wand is empty.` for one its user knows is spent, `You cannot use the wand now.` otherwise, and `You have nothing to use the polish on.` for one that asks when nothing carried fits.
+Those are the words of every key that uses a thing, the bag's own use key, a hotbar key and a game's own key writing `AimUse` alike.
 The bag's use key writes `AimUse` for an aimed thing, turns the bag to choosing for one that asks, `InventoryMenu::choosing` holding a `Choosing` of a `ChoosingFor`, titled with the use's prompt and listing only what it may be made on, and otherwise uses the thing where the player stands.
+A thing with a use may sit on the player's hotbar, and one whose use keeps it fills the bar by itself; its key writes `AimUse` as the bag's row does, as [Abilities](abilities.md) says.
 Choosing, confirm writes `UseOn` for the thing picked out and puts every screen away, and putting the bag away spends nothing.
 A mind is told what it could use in `Snapshot::uses`, after the abilities it knows, each carried thing a `UseView::thing` of the thing, its `targeting` and whether it `mends`, by `may_use` as one that knows what it carries: a thing with no `use` trigger, or one that asks for another thing, is not told of, and a `Trader` is told only of what it wears, since the rest is its stock.
 A tactic tells a carried use from an ability by `UseView::item`, and `UseView::decision(at)` says what making it is, so it rarely needs to.
@@ -94,7 +97,3 @@ A save taken while an aimed use is in the air keeps the charge it spent and lose
 `atglyph-bevy` is tier 2: the use and its refusals are the items resolver's, because a use is an item action and one turn spends one of them, the landing is the effects subsystem's, shared with props and abilities, and the aiming is `Bystanders::land`, the ability resolver's, so a thing and an ability are pointed by one rule.
 `consumable.rs` is beside items rather than inside it because a bag that works is not a bag that costs anything, and a game may want the first without the second; what the two share is one message, `Fired`.
 `atglyph-ui` does the asking: the targeting cursor answers `AimUse` for an aimed use and the bag answers it by choosing, each through the rule the resolver refuses by, `may_use` and `may_use_on`, public in `atglyph-bevy` for exactly that, so a screen never offers what the turn would refuse.
-
-A carried thing whose use keeps it, a `use` trigger and a `Consumable` that is `WhenEmpty::Kept`, takes the first empty slot of the player's hotbar by itself, and the bar's key uses it through `AimUse` as the bag's row does, refusing in the same words.
-The thing stays the thing's own: it is never in `Known`, and the bar shows its name and its charges.
-The pack slots any carried thing with a use on a hotbar key by hand, and a save keeps the slot, as [Abilities](abilities.md) says.

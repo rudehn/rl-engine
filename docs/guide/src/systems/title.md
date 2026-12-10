@@ -6,7 +6,7 @@
             crates/atglyph-save/src/run.rs
             crates/atglyph-save/src/unload.rs
             crates/atglyph-ui/src/game_menu.rs
-     fingerprint: ccfbba41 -->
+     fingerprint: a3e20d01 -->
 
 # The title screen
 

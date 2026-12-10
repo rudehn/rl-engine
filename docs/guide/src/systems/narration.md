@@ -15,7 +15,7 @@
             crates/atglyph-bevy/src/ability.rs
             crates/atglyph-bevy/src/lighting.rs
             crates/atglyph-rules/src/damage.rs
-     fingerprint: 6edc2d23 -->
+     fingerprint: 6432f0e2 -->
 
 # Narration
 

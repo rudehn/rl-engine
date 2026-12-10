@@ -7,7 +7,7 @@
             crates/atglyph-bevy/src/noise.rs
             crates/atglyph-rules/src/ai/snapshot.rs
             crates/atglyph-save/src/run.rs
-     fingerprint: a4f4a9d2 -->
+     fingerprint: ecfe511c -->
 
 # Remains
 
