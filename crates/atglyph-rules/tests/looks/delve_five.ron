@@ -30,7 +30,7 @@
 //   fg_percent: the glyph's percent, absent the same as percent
 //   before: (glyph, fg, bg)
 //   hide: For(ms) | Throughout
-//   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
+//   ghost: (at: Origin | Stop | Struck | Itself, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
 //   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone;
 //     inside a Steps, (after:) past its step
 //
@@ -74,8 +74,9 @@
                 light: (every: 2, color: (r: 120, g: 160, b: 255), radius: 30, strength: 90),
             ),
             Flash(start: (at: Reached), on: Struck, fg: (r: 255, g: 255, b: 255), bg: (r: 200, g: 220, b: 255), ms: 140),
-            // Then near white deepening to cyan, and its own colour again at 460.
-            Actor(start: (at: Reached), on: Struck, ghost: (at: Struck, from: 140, until: 460, colors: [Rgb(r: 223, g: 247, b: 255), Rgb(r: 150, g: 230, b: 255)])),
+            // Then near white deepening to cyan over itself, wherever it is
+            // now, and its own colour again at 460.
+            Actor(start: (at: Reached), on: Struck, ghost: (at: Itself, from: 140, until: 460, colors: [Rgb(r: 223, g: 247, b: 255), Rgb(r: 150, g: 230, b: 255)])),
             Spray(
                 start: (at: Reached),
                 on: Struck,

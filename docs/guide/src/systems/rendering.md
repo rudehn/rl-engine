@@ -24,7 +24,7 @@
             crates/atglyph-bevy/src/cue.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph/src/lib.rs
-     fingerprint: dd61b46b -->
+     fingerprint: b0e0cd72 -->
 
 # Rendering
 
@@ -112,7 +112,7 @@ Both are timed over `look::Anchors`, what the cue gave the look, so a part on wh
 A game's own effect cues a look `LookPhase::Whole`, with cells of its own, and it holds the turns until it ends.
 A frame of a look is worked out from the cue's anchors and the time alone, its variety a `position_hash` salted by the look's name, the part's place in it and a time quantum, so a late frame shows a later moment and a look never draws from a generator.
 What it draws lands only on cells the player sees now, never on terrain under a void, and its light is added to the cells round it on the screen alone, after its sparks and as Delve's mockups add theirs rather than as a flare's is, its colour times `strength * (1 - d / (r + 1/2))` in sRGB out to its radius, a row counting 1.1 of a column, summed on a cell and added to the glyph whole and the background at 0.55, and never to `Lighting`; with no player `Viewshed` it draws nothing.
-An actor a look hides is listed in `map_view::Hiding`, refilled each frame, and the map leaves it out by who it is wherever it stands, so a creature already carried off is not seen where it went until the look lets it be; its ghost is a spark, drawn through ramps whose `Own` is the actor's glyph or colour as the look was cued.
+An actor a look hides is listed in `map_view::Hiding`, refilled each frame, and the map leaves it out by who it is wherever it stands, so a creature already carried off is not seen where it went until the look lets it be; its ghost is a spark, drawn through ramps whose `Own` is the actor's glyph or colour as the look was cued, at a cell the cue names or, `at: Itself`, over the actor wherever it is drawn now and not once it is gone.
 A look the game never registered plays nothing and holds nothing, and so does every look under `ParticleStyle::instant()`.
 It keeps the loop stopped exactly while something waited on is playing and the player does not already hold a turn, and `skip_on_key` lets a key pressed during the wait drop everything waited on, run the turns on, and still be read with the player's turn in hand.
 `CapturePlugin` reads `ATGLYPH_CAPTURE` for the path, `ATGLYPH_CAPTURE_KEYS` for keys to press first, `ATGLYPH_CAPTURE_FRAMES` for the earliest frame, and `ATGLYPH_CAPTURE_AT=hold` to shoot a tenth of a second into the first hold rather than after it.

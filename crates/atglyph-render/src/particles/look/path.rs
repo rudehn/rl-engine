@@ -444,7 +444,9 @@ mod tests {
         let who = bevy::prelude::Entity::from_raw_u32(7).unwrap();
         let own = vec![super::super::Own { who, glyph: 'g', color: atglyph_grid::Rgb::new(90, 200, 90) }];
         let beat = flight_of("lightning", Scene { struck: vec![Anchor::on(who, goblin)], own, ..on_path(east(10)) });
-        let drawn = |ms: f32| beat.frame(ms / 1000.0, &fixed).into_iter().rfind(|s| s.at == goblin && s.glyph == 'g');
+        // It stands where it was struck, followed there.
+        let standing = |a: &Anchor| if a.follow == Some(who) { goblin } else { a.at };
+        let drawn = |ms: f32| beat.frame(ms / 1000.0, &standing).into_iter().rfind(|s| s.at == goblin && s.glyph == 'g');
         // Reached at 5 × 14.
         for age in [141.0, 300.0, 459.0] {
             let s = drawn(70.0 + age).unwrap_or_else(|| panic!("drawn at {age}"));

@@ -12,7 +12,7 @@
 use atglyph_bevy::Anchor;
 use atglyph_core::Point;
 use atglyph_grid::Rgb;
-use atglyph_rules::look::{ActorPart, Face, Hide, Hue, On, Part, Void};
+use atglyph_rules::look::{ActorPart, Face, GhostAt, Hide, Hue, Part, Void};
 use bevy::prelude::Entity;
 
 use super::{Shown, Stage, ramp_color, ramp_glyph};
@@ -103,13 +103,14 @@ fn is_taken(stage: &Stage<'_>, cell: Point, ms: f32) -> bool {
 }
 
 /// The cell a ghost `at` is drawn on for `who`: where the user stood,
-/// where the use stopped, or where `who` was struck.
-pub(super) fn ghost_cell(at: On, who: &Anchor, stage: &Stage<'_>) -> Option<Point> {
+/// where the use stopped, where `who` was struck, or where `who` is drawn
+/// now, none once it is gone.
+pub(super) fn ghost_cell(at: GhostAt, who: &Anchor, stage: &Stage<'_>) -> Option<Point> {
     match at {
-        On::Origin => Some(stage.staged.scene.origin),
-        On::Stop => stage.staged.scene.stop,
-        On::Struck => Some(who.at),
-        On::User | On::Cells | On::Path => None,
+        GhostAt::Origin => Some(stage.staged.scene.origin),
+        GhostAt::Stop => stage.staged.scene.stop,
+        GhostAt::Struck => Some(who.at),
+        GhostAt::Itself => stage.now(who),
     }
 }
 
@@ -252,6 +253,71 @@ mod tests {
         assert!(hidden[..46].iter().all(|h| *h) && !hidden[46..].iter().any(|h| *h), "hidden until the pop: {hidden:?}");
         assert!(!there[..46].iter().any(|g| *g) && there[46..].iter().all(|g| *g), "not seen where it went until the pop, and seen from it on: {there:?}");
         assert!((97..=100).contains(&frames), "the look over at 980 ms: {frames}");
+    }
+
+    /// Through the plugin: a creature lightning strikes that steps away
+    /// while the look plays is drawn once, where it is now, recoloured from
+    /// near white to cyan over its own glyph, and never again where it was
+    /// struck; and itself again once its time is up. Out of a branch's
+    /// reach, so only a thrown spark now and then covers it.
+    #[test]
+    fn a_struck_creature_that_moves_is_drawn_once_where_it_is_ramped() {
+        let (mut app, start, me, _) = playing(FIVE, 10, false);
+        let look = named(&app, "lightning");
+        let path: Vec<Point> = (1..=5).map(|x| start.offset(x, 0)).collect();
+        let (struck_at, stepped_to) = (path[4], path[4].offset(0, 3));
+        let goblin = app.world_mut().spawn((Actor, Position(struck_at), Glyph::new('g', GOBLIN))).id();
+        app.update();
+        app.world_mut().write_message(cue(look, LookPhase::Flight, (me, start), path, vec![Anchor::on(goblin, struck_at)], Vec::new()));
+        let (mut drawn, mut ramped) = (0, 0);
+        // 10 ms a frame: reached at 70, its own glyph recoloured from 210 to 530.
+        for frame in 0..60 {
+            if frame == 15 {
+                app.world_mut().get_mut::<Position>(goblin).unwrap().0 = stepped_to;
+            }
+            app.update();
+            let (old, new) = (drawn_at(&app, struck_at), drawn_at(&app, stepped_to));
+            if frame < 15 {
+                continue;
+            }
+            assert_ne!(old.glyph, 'g', "never where it was struck once it has stepped away, at frame {frame}");
+            if new.glyph != 'g' {
+                continue;
+            }
+            drawn += 1;
+            if (23..51).contains(&frame) {
+                let fg = new.fg.to_srgba();
+                assert!(fg.blue > 0.9 && fg.red > 0.55, "near white to cyan, not its green, at frame {frame}: {fg:?}");
+                ramped += 1;
+            }
+        }
+        assert!(drawn >= 30 && ramped >= 20, "drawn where it is but under a passing spark, ramped: {drawn} and {ramped} frames");
+        for _ in 0..30 {
+            app.update();
+        }
+        assert_eq!(drawn_at(&app, stepped_to).fg.to_srgba(), GOBLIN.to_srgba(), "and itself once its time is up");
+    }
+
+    /// Through the plugin: a creature lightning strikes that dies while
+    /// the look plays leaves no ghost of itself where it stood.
+    #[test]
+    fn a_struck_creature_that_dies_leaves_no_ghost() {
+        let (mut app, start, me, _) = playing(FIVE, 10, false);
+        let look = named(&app, "lightning");
+        let path: Vec<Point> = (1..=5).map(|x| start.offset(x, 0)).collect();
+        let struck_at = path[4];
+        let goblin = app.world_mut().spawn((Actor, Position(struck_at), Glyph::new('g', GOBLIN))).id();
+        app.update();
+        app.world_mut().write_message(cue(look, LookPhase::Flight, (me, start), path, vec![Anchor::on(goblin, struck_at)], Vec::new()));
+        for frame in 0..70 {
+            if frame == 12 {
+                app.world_mut().despawn(goblin);
+            }
+            app.update();
+            if frame >= 12 {
+                assert_ne!(drawn_at(&app, struck_at).glyph, 'g', "no ghost where it died, at frame {frame}");
+            }
+        }
     }
 
     /// Through the plugin, as the rules play it: a blink's user is not

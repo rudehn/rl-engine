@@ -53,7 +53,7 @@
 //!   fg_percent: the glyph's percent, absent the same as percent
 //!   before: (glyph, fg, bg)
 //!   hide: For(ms) | Throughout
-//!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
+//!   ghost: (at: Origin | Stop | Struck | Itself, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)], ends)
 //!   ends, on a Path, a Flash or a ghost: (at:, after:) as a start is, the moment it is gone;
 //!     inside a Steps, (after:) past its step
 //! ```
@@ -680,12 +680,13 @@ pub enum Hide {
     Throughout,
 }
 
-/// An actor drawn at a cell it is not on, changing as it goes.
+/// An actor drawn at a cell it is not on, or recoloured where it stands,
+/// changing as it goes.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ghost {
-    /// Where: `Origin`, `Stop` or `Struck`, the cell it was struck on.
-    pub at: On,
+    /// Where it is drawn.
+    pub at: GhostAt,
     /// Milliseconds from the part's start it appears.
     #[serde(default)]
     pub from: u32,
@@ -702,6 +703,35 @@ pub struct Ghost {
     /// arrives, however long the path; absent, it plays out its time.
     #[serde(default)]
     pub ends: Option<Start>,
+}
+
+/// Where a ghost is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum GhostAt {
+    /// The cell the user stood on when the look started.
+    Origin,
+    /// Where the path came to rest.
+    Stop,
+    /// The cell the actor stood on when it was struck, as cued: for one
+    /// the use has carried off, whose body is no longer there.
+    Struck,
+    /// Over the actor itself, wherever the map draws it now, following it
+    /// as it moves; nothing once it is gone. For one the use leaves where
+    /// it is, so a creature that steps away is not drawn twice and one
+    /// killed leaves no ghost over its remains.
+    Itself,
+}
+
+impl GhostAt {
+    /// What a part on `on` with this ghost needs of a cue to draw it.
+    pub fn needs(self, on: On) -> On {
+        match self {
+            GhostAt::Origin => On::Origin,
+            GhostAt::Stop => On::Stop,
+            GhostAt::Struck => On::Struck,
+            GhostAt::Itself => on,
+        }
+    }
 }
 
 fn own_glyph() -> Vec<Face> {
@@ -838,7 +868,7 @@ impl Part {
                     Some(Hide::For(ms)) => ms,
                     Some(Hide::Throughout) | None => 0,
                 };
-                let ghost = p.ghost.as_ref().filter(|g| anchors.has(g.at)).map_or(begins, |g| cut(begins.saturating_add(g.until)));
+                let ghost = p.ghost.as_ref().filter(|g| anchors.has(g.at.needs(p.on))).map_or(begins, |g| cut(begins.saturating_add(g.until)));
                 begins.saturating_add(hidden).max(ghost)
             }
             Part::Steps(p) => {
@@ -1280,10 +1310,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
                 time(out, "hide", ms);
             }
             if let Some(ghost) = &p.ghost {
-                if !matches!(ghost.at, On::Origin | On::Stop | On::Struck) {
-                    out.push(format!("its ghost is at Origin, Stop or Struck, not {:?}", ghost.at));
-                }
-                if ghost.at == On::Struck && p.on != On::Struck {
+                if ghost.at == GhostAt::Struck && p.on != On::Struck {
                     out.push("its ghost is where it was struck, and the user is not struck".to_string());
                 }
                 if ghost.until <= ghost.from {
@@ -1438,7 +1465,7 @@ mod tests {
         let ghost = after.ghost.as_ref().expect("its own glyph, near white to cyan");
         assert_eq!(
             (after.start.at, ghost.at, ghost.from, ghost.until, ghost.glyphs.as_slice()),
-            (Moment::Reached, On::Struck, 140, 460, [Face::Own].as_slice())
+            (Moment::Reached, GhostAt::Itself, 140, 460, [Face::Own].as_slice())
         );
         let Part::Spray(sparks) = &lightning.parts[4] else { unreachable!() };
         assert_eq!((sparks.count, sparks.speed, sparks.light.is_some(), sparks.glyphs.len()), (12, (80, 220), true, 4));
@@ -1449,7 +1476,7 @@ mod tests {
         let Part::Actor(leaving) = &blinking.parts[0] else { unreachable!() };
         let ghost = leaving.ghost.as_ref().expect("a ghost where it stood");
         assert_eq!(leaving.hide, Some(Hide::Throughout), "not seen until it lands");
-        assert_eq!((ghost.at, ghost.until, ghost.glyphs[0], ghost.glyphs[3], ghost.colors[0]), (On::Origin, 107, Face::Own, Face::Glyph('∙'), Hue::Own));
+        assert_eq!((ghost.at, ghost.until, ghost.glyphs[0], ghost.glyphs[3], ghost.colors[0]), (GhostAt::Origin, 107, Face::Own, Face::Glyph('∙'), Hue::Own));
         let Part::Actor(mote) = &blinking.parts[1] else { unreachable!() };
         assert_eq!(mote.ghost.as_ref().map(|g| (g.from, g.until)), Some((107, 160)), "then a mote until the streak leaves");
         let Part::Actor(left) = &blinking.parts[2] else { unreachable!() };

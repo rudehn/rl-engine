@@ -39,7 +39,7 @@ use atglyph_core::Point;
 use atglyph_core::geometry::chebyshev;
 use atglyph_core::seed::{mix64, position_hash};
 use atglyph_grid::Rgb;
-use atglyph_rules::look::{Anchors, MAX_FORK_LENGTH, Moment, On, Part, Start};
+use atglyph_rules::look::{Anchors, GhostAt, MAX_FORK_LENGTH, Moment, On, Part, Start};
 use atglyph_rules::{LookDef, LookId, LookPhase};
 use bevy::prelude::{Color, Entity};
 
@@ -361,6 +361,15 @@ impl<'a> Stage<'a> {
         }
     }
 
+    /// Where `who` is drawn now, or `None` once the actor it follows is
+    /// gone: asked of the resolver with a cell no actor can stand on, which
+    /// it hands back only when it has nobody to follow.
+    pub(crate) fn now(&self, who: &Anchor) -> Option<Point> {
+        who.follow?;
+        let nowhere = Point::new(i32::MIN, i32::MIN);
+        Some((self.at)(&Anchor { at: nowhere, ..*who })).filter(|p| *p != nowhere)
+    }
+
     /// The glyph and colour `who` was drawn with when the look was cued.
     pub(crate) fn own(&self, who: &Anchor) -> Option<Own> {
         let who = who.follow?;
@@ -371,14 +380,14 @@ impl<'a> Stage<'a> {
     /// stopped, in either phase: the path leaves them to it, glyph and
     /// light alike, so a body forming where the path ends is not covered by
     /// the path's last mote once it has formed. A ghost where someone was
-    /// struck is on a struck cell, which the path already leaves to what
-    /// plays there and still lights.
+    /// struck, or over an actor itself, is on a cell the path already
+    /// leaves to what plays there and still lights.
     pub(crate) fn ghosted(&self) -> Vec<Point> {
         let mut cells = Vec::new();
         for part in &self.staged.def.parts {
             if let Part::Actor(p) = part
                 && let Some(ghost) = &p.ghost
-                && ghost.at != On::Struck
+                && matches!(ghost.at, GhostAt::Origin | GhostAt::Stop)
             {
                 for who in self.whose(p.on) {
                     cells.extend(actor::ghost_cell(ghost.at, &who, self));

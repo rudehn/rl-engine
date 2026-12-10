@@ -92,6 +92,7 @@ By where was the first idea and the wrong one: the impact plays after the use ha
 A `Void` on an actor takes whoever stands at its centre from `Void::hides_ms`, partway through its close.
 
 A ghost is the actor's glyph drawn as a spark at the cell it left, where it stopped or where it was struck, through ramps whose `Own` is its own glyph or colour as the look was cued, since by the time a ghost plays its actor may have moved, died or been taken off the map.
+A ghost `at: Itself` is drawn over the actor wherever the map draws it now instead, and not at all once it is gone, for an actor the use leaves where it is: a cell taken as cued would draw a creature that stepped away twice, and one killed as a ghost over its remains.
 A path leaves a cell the look draws a ghost on where the user stood or the use stopped to the ghost, unlit, as the mockups leave the cell a jump lands on.
 A ghost where someone was struck is on a struck cell, which a path leaves to what plays there and still lights, as the forked bolt's mockup lights the creature it strikes.
 
