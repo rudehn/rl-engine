@@ -7,7 +7,7 @@
             crates/atglyph-rules/src/items.rs
             crates/atglyph-ui/src/view/trade.rs
             crates/atglyph-ui/src/panel/trade.rs
-     fingerprint: 42414cd3 -->
+     fingerprint: 2efc51f6 -->
 
 # Trade
 
@@ -31,6 +31,7 @@ A trader is an actor carrying `Trader` and offering the `TRADE` verb through its
 `Trader` is `buys`, the tags of what it buys, empty for one that only sells, and `pays_pct`, the share of a thing's worth it pays, in hundredths.
 What it sells is what it carries: its `Inventory` is its stock, saved with the run as any actor's pack is, and restocking is the game filling it.
 A mind that is a `Trader` is told of nothing it carries to throw and of nothing to use but what it wears, so a keeper fights with what it wields and never throws or eats what it sells.
+Nor is it told that anything lying about is a use it could make, so a keeper never walks off to pick up a thing to use; what it picks up is stock.
 `Worth(pub u32)` is what one of a thing is worth in the currency, the game's, kept current on each item and not saved, so a continued run has it back from the game's own pass; a thing without one is neither sold nor bought.
 `Currency(pub TagId)` names the tag, `is` says whether a thing is a piece of it, and `count` is how much a bag holds, a stack counting its count.
 Taking up the offer opens a trade the player's screen reads from `Trading`, whose `open` gives the `Parties`, the `customer` and the `trader`, and whose `close` ends it.
@@ -47,6 +48,7 @@ A payee with no pack is given one, a payee that is gone is paid nothing, and `pa
 The wares are what the trader carries with a price and not worn, so its own gear is never offered; the pack is what the customer carries but its currency, priced at what the trader would pay.
 A `TradeRow` is a shared `Row`, the `count`, the price of one as `each` and the `refused` reason, with `price` for the whole row and `open` saying whether one could change hands now.
 Each `TradeRow` also carries `described`, the thing as the customer's bag describes it, an `ItemRow` with its `replacing` weighed against what the customer wears, and `items`, every thing the row stands for.
+So the pane says what the bag says: a thing's use led by its `UseWord`, `drink: mends 5`, and armor with dice in it as its dice, a swap weighed by the means, `armor 1d3 -> 1d8 (+2.5 avg)`.
 Rows of one name are listed together, where the first of them stands, and otherwise in the bag's order, so a thing sold goes in beside the trader's own of its name.
 Things alike and not stacked, alike in everything the row and its description show, are one counted row priced for one, `3 daggers`, and a thing with `MassNoun` is counted as written, `2 leather leggings`.
 They are counted in `ViewSet::Settle`, after the game annotates, so a thing the game notes stays a row of its own.

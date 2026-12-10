@@ -11,7 +11,11 @@
             crates/atglyph-mapgen/src/secrets.rs
             crates/atglyph-core/src/seed.rs
             crates/atglyph-mapgen/src/place.rs
-     fingerprint: f1caca1d -->
+            crates/atglyph-mapgen/src/finish.rs
+            crates/atglyph-mapgen/src/liquids.rs
+            crates/atglyph-mapgen/src/patches.rs
+            crates/atglyph-mapgen/src/ruins.rs
+     fingerprint: 113f259a -->
 
 # Map generation
 
@@ -24,7 +28,7 @@ What a pass has to tell the rest of generation, a room it carved, a start it cho
 
 There is no plugin and no system: `atglyph-mapgen` is tier 1, has no Bevy in it, and nothing in it runs unless a game calls `Chain::run`.
 A game builds a `BaseContext` over a blank terrain, assembles a `Chain` with `then`, and runs it with a `PlaceSeed` or a `RunSeed`.
-Where that happens is the game's business, and in practice it is inside the `PlaceRules::build` the engine calls the first time a place is entered, handing it that place's own `PlaceSeed`, or the `build_chunk` it calls for each chunk of a streamed place as the chunk comes into reach, and again only for a chunk let go long enough ago that the place no longer keeps it whole.
+Where that happens is the game's business, and in practice it is inside the `PlaceRules::build` the engine calls the first time a place is entered, handing it that place's own `PlaceSeed`, whose `shared()` is the run's `SharedSeed`, the same in every place, for a draw two places must make alike, or the `build_chunk` it calls for each chunk of a streamed place as the chunk comes into reach, and again only for a chunk let go long enough ago that the place no longer keeps it whole.
 `Chain::run` stops at the first failure and hands back the `BuildError` naming the pass, so a caller that asked for six rooms on a map with space for four retries rather than shipping a map its game does not expect.
 `Chain::run_retrying` is that retry: it takes a function that makes a fresh `BaseContext`, since a pass that fails may already have written part of its work, as `Rooms` does, and runs the chain again from the next attempt until one succeeds or the attempts are spent.
 
@@ -34,8 +38,8 @@ Where that happens is the game's business, and in practice it is inside the `Pla
 `Phase` is six variants in pipeline order: `Ground`, `Growth`, `Structures`, `Connect`, `Exits`, `Finish`.
 `Chain::then` asserts the new pass's phase is not before the last one's and that its name is fresh, so a chain that would have run its doors before its rooms fails where it was written instead of in a screenshot.
 `Chain::run` installs `seed.rng(SeedDomain::new(name), 0)` on the context before each `apply`, then takes a snapshot, and `names` and `len` let a caller report what a chain is; an attempt of `run_retrying` is the same with the attempt's number in place of the nought.
-`BaseContext` is the one context every pass works on: `terrain` and `terrain_mut`, `tiles`, `rng` and `set_rng`, `emit`, `outputs` and `outputs_mut`, so a game's own pass is written against the same struct as the engine's, and what it needs beyond a terrain arrives as an output an earlier pass emitted.
-`BaseContext` is a terrain, a `TileRegistry`, a stream once one is installed, `Outputs` and optional snapshots; `with_snapshots` records the terrain after every pass, for a tool that wants to watch a map being built, and `finish` takes the terrain and the outputs apart.
+`BaseContext` is the one context every pass works on: `terrain` and `terrain_mut`, `surface` and `surface_mut`, `tiles`, `rng` and `set_rng`, `emit`, `outputs` and `outputs_mut`, so a game's own pass is written against the same struct as the engine's, and what it needs beyond a terrain arrives as an output an earlier pass emitted.
+`BaseContext` is a terrain, a `SurfaceLayer` of what lies on it, which `PlaceBuild::from_context` carries to the place, a `TileRegistry`, a stream once one is installed, `Outputs` and optional snapshots; `with_snapshots` records the terrain after every pass, for a tool that wants to watch a map being built, and `finish` takes the terrain and the outputs apart.
 `Outputs` is typed rather than keyed: `emit` pushes any `Any + Send` value, and `iter::<T>` and `first::<T>` read back only the ones of that type, so two passes publishing different things never collide.
 `passes` holds what needs nothing but a terrain and a registry: `Fill` and `Border` in `Ground`, `Scatter` and `ScatterBy` in the phase their `phase` field names, `CellularCave` in `Ground`, `KeepLargestRegion` in `Connect`, and `CentralStart` in `Exits`.
 `Scatter` and `ScatterBy` carry their own `name` field because two scatters in one chain must draw different streams, and `ScatterBy` takes a `ChanceFn`, a chance read off the `&BaseContext` and the cell, so it can follow anything the context carries rather than being one number.
@@ -47,6 +51,9 @@ A place grown piece by piece, `Accrete` and the passes that survey it and hold i
 `dungeon` holds the bounded-map passes: `Rooms` and `Bsp` in `Structures`, `Doors` behind them, and `RandomStart` and `FarthestExit` in `Exits`.
 `Rooms` scatters non-overlapping rectangles and joins each to the one before it with an L-shaped corridor, failing below `min_rooms`; `Bsp` splits the map into a tree of leaves, carves a room per leaf and joins siblings, so the layout fills the map evenly.
 Both publish a `Room` per room in placement order, which is what lets `Doors` find the ring around each one and a prefab ask for a room to sit in.
+`WallStairs` in `Exits` lays the ways in and out as Brogue lays its stairs, each a `stair` tile set into a wall nearest the `entry` and `exit` points it is given, the floor in front of it the landing and the two cells beside it along the wall its `flank`, the entry kept `apart` from the exit.
+A wall qualifies only beside a straight wall, by `passable_arc_count`, Brogue's count of the runs of passable cells round a cell, and clear of every hidden cell, stamp, painted piece, lock and what lies behind one; where none does, the stair is the nearest floor beside a straight wall and its own landing, and with none of that either the place fails for `run_retrying` to grow again.
+It publishes the `StartPoint` and `ExitPoint` at the stairs, so a `Ladder` lays its stairs there, and a `StairLanding` for each, which `PlaceBuild::landings` carries so an arrival by a stair set into a wall stands in front of it.
 `RandomStart` and `CentralStart` publish a `StartPoint`, and `FarthestExit` walks from it and publishes the cell furthest away as an `ExitPoint`.
 It walks through a shut door as a walker who opens doors does, since a passable door joins the rooms either side of it, and it never picks the door itself, only a cell to stand on, breaking a tie toward the lower `Point` so a seed always picks the same one.
 `RandomStart.clear_of_stamps(n)` is the same start kept at least `n` cells, Chebyshev, from every `Stamped` a pass emitted before it, drawn from the first room with a cell that clear, so a piece holding a guard never stands it beside the arrival.
@@ -66,7 +73,19 @@ A dressing's `Thing` lays a `density_pct` of the cells its `Spread` offers, or a
 Three spreads furnish a house: `Beside` a glyph an earlier rule laid, `Across` the room square to the way in with a `gap` left open, as a shop's counter, and `OutsideDoor`, a cell flanking an opening outside the area that never cuts the ground there.
 Whatever a dressing asks, nothing stands on or beside an opening or the way in or down, and nothing is laid that cuts an area or shuts a slot in.
 `dress_room` dresses one room's cells and openings on a terrain by the same rules with no chain, for a game that lays its own buildings, and returns the slots it laid.
-`Lakes` grows water over the floor in `Structures`, `Bridges` joins what it parted or would make a long detour of in `Connect`, and `HideOpenings` walls over dead-end doors and loop openings in `Finish`, publishing each as a `SecretCell` only where the route and every cell stay reachable once it is found.
+`Lakes` grows a pond inside one area in `Structures`, or with `cut` a body that may part the floor, and takes the floor it makes impassable out of its area and its `Room`, a room covered whole dropped, which renumbers the rooms after it.
+`Bridges` lays straight crossings over a liquid in `Connect`, each from `shortest` to `longest` cells of it, wherever the crossing is `worth` one, and fails a place it leaves in parts.
+`BridgeWorth::Detour` bridges a walk round of at least `detour` steps, what a lake parted first and then the longest walk round; `BridgeWorth::Ratio { across, down }` is Brogue's rule, a walk round more than a ratio, drawn each round from the range for its direction, of the crossing's length, the game naming the ranges for the depth it builds.
+`flanks` is `BridgeFlanks::Liquid`, the liquid on both sides of every cell a bridge spans, or `LiquidOrSolid`, a wall allowed beside some of it but never all, as Brogue bridges a chasm cut into rock.
+`Liquids` is Brogue's own plan for liquids, in `Structures`: blobs of a cellular automaton, the largest of its `canvases` first, tried at random over the whole map and kept only where all the dry floor stays as joined as before, blobs within four cells of each other one body that rolls its `LiquidKind` by weight, a tile and an edge laid on the floor round it, so one pass lays water, chasms and lava.
+Its `over` is `LiquidsOver::Floor`, eating only the wall between floor it covers, or `Anything`, Brogue's rule, a blob laid whole over rock and openings that may drown a room whole, the area kept at its index with no cells and its room dropped; `edge_opens_doors` lays the edge over a door it reaches and publishes that opening as a `Join::Arch`.
+`Veins` walks across the map from edge to edge dropping blobs of one liquid, kept by the same test, so what is refused leaves fords; every body of either is published as a `Lake`.
+`Ruins` builds derelict buildings in `Connect`, up to `share_pct` of the open floor, of `RuinSize`s by weight, put `embedded` in rock, `freestanding` or in a paved `cluster` by `RuinPlacing`, of `RuinTiles`, and eroded, its lost wall left as whatever stood there first and a breach in it sometimes spilling `rubble` onto the surface; one that would part the dry floor is not laid, and each kept is a `Ruin`.
+`Patches` lays clusters of a tile in `Finish`, moss, rubble or bones, where its `PatchOn` admits them, `Open` ground, a `Tile`'s own cells, `Beside` a tile, `Lying` where one lies on the surface, or `Corners` and along walls; a surface tile is laid on the surface over the ground, and every form keeps off the ways in and out by `clear` steps and off the bridges and openings, and all but `Tile` off the liquids and their shores, a `KeepOff` read from the outputs.
+`Patches::grow` is the one way a patch grows, over any `PatchGround`, which the live `WorldMap` is too, so a game grows in play what a floor grew in generation, draw for draw, and `DepthCurve` is how many of something a floor at a depth gets, by Brogue's line in the depth and a bonus roll repeated until it fails.
+`finish` holds Brogue's clean-up: `ExposeWalls` faces rock with wall beside open ground and turns wall with none back to rock, its `phase` a field since it runs twice; `OpenDiagonals` and `MergeLiquids`, in `Structures`, open every corner two passable cells touch at alone and dissolve the one-cell walls inside a body of one of its `liquids`.
+`FinishDoors`, in `Connect`, opens a `door` that guards nothing, keeps the rest at `keep_pct` and hides a kept one as `wall` at `secret_pct`, publishing it as a `SecretCell` that may be the only way on, since Brogue promises nothing either; it leaves a stamp's doors and a lock or seal laid as a door alone.
+`HideOpenings` walls over dead-end doors and loop openings in `Finish`, publishing each as a `SecretCell` only where the route and every cell stay reachable once it is found, so a place that must be walkable without finding a secret hides with it alone; every pass that hides numbers its groups after those published before it, so no two passes share one.
 
 ## Using it
 

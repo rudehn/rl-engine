@@ -19,7 +19,7 @@
             crates/atglyph-rules/src/events/quest.rs
             crates/atglyph-ui/src/facet.rs
             crates/atglyph-ui/src/narrate.rs
-     fingerprint: c72be7fa -->
+     fingerprint: eb4a5eb1 -->
 
 # Statuses
 
@@ -30,7 +30,8 @@ Facts are the other end of the same idea: an outcome as data, tallied into count
 
 ## Turning it on
 
-Statuses are part of `CorePlugin`: a game that registers none has nothing to tick, and without `Registries` at all nobody is afflicted. A tick's damage goes down the pipeline a sword's does, so it lands only in a game with `CombatPlugin`.
+Statuses are part of `CorePlugin`: a game that registers none has nothing to tick, and without `Registries` at all nobody is afflicted.
+A tick's damage goes down the pipeline a sword's does, so it lands only in a game with `CombatPlugin`.
 It registers `ApplyStatus`, `RemoveStatus` and `StatusEvent`, and applies, removes and ticks statuses in that order in `ResolveSet::Effects`, which runs before `ResolveSet::Damage` so a tick lands in the pass that produced it.
 It takes the turns of a holder whose status skips them in `DecideSet::Sense`, where work claims a worker's turns, before any mind or player is asked, and turns a stumbling holder's chosen step in `DecideSet::Statuses`, after every mind and the game have decided and before anything resolves.
 It wakes a sleeper to harm in `ReactSet::Settle`, and to a foe it notices in `DecideSet::Notice`, and keeps what a status lends its holder, its side, its resistances and its kind's changes while it holds one, in `ReactSet::Statuses`, read off the statuses every pass so a status a save put back does it all again with nothing else saved.
@@ -43,7 +44,7 @@ A game that inserted neither has nothing listening and is told so, loudly, the m
 
 ## The model
 
-`StatusDef` is a `name`, a `stacking` rule, a `max` it stacks to, a list of `modifiers`, an optional `tick_damage` as a kind and a `DiceRoll` or a `tick_mend` as a `DiceRoll`, whether it is `lasting`, the `tiers` it is shown by, the statuses it `lifts`, an optional `badge` of one character a panel may draw, the `resists` its holder has while it lasts, the `side` it fights for, the percent of its steps that `stumbles`, the percent of its turns that it `falters`, and four flags, each false unless a status file writes it `true` or its builder sets it: `unseen`, `boon`, `skips_turns` and `sleeps`.
+`StatusDef` is a `name`, a `stacking` rule, a `max` it stacks to, a list of `modifiers`, an optional `tick_damage` as a kind and a `DiceRoll` or a `tick_mend` as a `DiceRoll`, whether it is `lasting`, the `tiers` it is shown by, the statuses it `lifts`, an optional `badge` of one character a panel may draw, the `resists` its holder has while it lasts, the `side` it fights for, the percent of its steps that `stumbles`, the percent of its turns that it `falters`, and five flags, each false unless a status file writes it `true` or its builder sets it: `unseen`, `boon`, `skips_turns`, `sleeps` and `deep`.
 A status that skips turns takes its holder's turns while it lasts: the engine claims the decision of an actor holding the turn while `Statuses::taking_turns` names a status on it, and spends the turn as a wait costs, so paralysis and a snare are each one line of a game's statuses.
 Its mind is not asked what to do, though its sight is still recast and its noticing rolled; a held player's keys come to nothing, since the turn is spent before any intent resolves; and a worker caught at its work loses those turns rather than working them.
 It ends when the status does, by its time or by a cure, so a status a blow breaks is the game's `RemoveStatus` on the blow.
@@ -54,8 +55,13 @@ The engine's narrator tells nothing of `Faltered`: a game that wants a lost turn
 A status that sleeps takes its holder's turns the same way, written `sleeps: true`, and ends itself the moment it is woken rather than waiting for the game's own `RemoveStatus`: `Sleepers::asleep` answers who is asleep by reading `Statuses::sleeping` off its current statuses, and `Statuses::wake` cures every one that sleeps and reports each with `StatusEvent::Cured`.
 A sleeper senses less than a held actor still does: its sight is recast and its noticing rolled, and under stealth's per-observer rule only within `SLEEPER_REACH`, two cells, and only by its chance there, never by its certain radius, so a hider can stand over one without waking it; under the by-range rule it notices by the subject's range as it would awake.
 Harm wakes whoever it landed on this pass, armor stopped at nothing included, since it was felt; the blow that woke it was rolled on it as on the unaware.
+Two harms wake nobody, by `status::wakes_from_harm`: a sleeping status's own tick, and harm landing in the pass the sleep was put on, since a dart that wounds and sends to sleep is one landing.
 On the sleeper's own turn, after noticing runs, sight wakes it to what it notices, by the same roll stealth's own noticing uses: a foe within that reach under the per-observer rule, and by range anything it noticed, a neutral as surely as a foe, since it noticed it within that one's own range; a sleeper that notices by no rule, as the player, wakes on sight alone to a foe within the reach, whichever rule runs.
-`NoisePlugin` adds a third, in `TurnSet::Listen`, which wakes whoever heard a noise this pass with its `Hearing` threshold left on it, so a sleeper with no hearing sleeps through any noise and a game with statuses and no noise has nothing to wake one from it.
+That is `SleeperSight::Stirs`, the resource `CorePlugin` puts in; a game that inserts `SleeperSight::Shut` has sleepers whose eyes are shut, which notice nobody, forget what they knew as they would out of sight, and wake to nothing they see, with or without stealth, so only harm and a sound wake them.
+`NoisePlugin` adds a third, in `TurnSet::Listen`, for whoever heard a noise this pass with its `Hearing` threshold left on it, so a sleeper with no hearing sleeps through any noise and a game with statuses and no noise has nothing to wake one from it.
+It wakes on `NoiseRules::wake_pct` a turn, rolled once a whole turn of the clock however many sounds and passes the turn held, on a stream of its own, `atglyph.noise.wake`, which draws nothing at a hundred; one that sleeps on forgets what it heard, since it is not on its way to look.
+A sleep written `deep: true`, or built with `.deep()`, is too deep for any noise: its holder rolls nothing to wake, so it moves no other sleeper's rolls, while harm still wakes it and it wears off as any status does.
+`deep` is refused at load on a status that does not sleep, and a holder of a deep sleep and an ordinary one is cured of the ordinary one by a noise that wakes it and stays asleep under the deep, `Statuses::rouse` beside `Statuses::wake`, with `Statuses::sleeping_lightly` saying whether a noise may wake it at all.
 An unseen status hides whoever holds it from every mind while it lasts and ends when its holder attacks, which `StealthPlugin` decides and the statuses know nothing of; without stealth the flag is carried and read by nobody.
 A status naming a `side` turns its holder to that side when it comes on and puts it back the pass the last such status ends, keeping the side to go back to as `SideWas`, which is saved; one that `resists` is kept as the holder's `StatusResists`, added to its own and its gear's where a blow is weighed; and one that `stumbles` turns that percent of its holder's steps and bumps a random open way, drawn from a stream of its own.
 `WhileHolding`, put on from `ActorParts::while_holding`, is what an actor's own kind changes about its stats while it holds a status, under `ModifierSource::Holding`, so burning halts one kind's mending and nobody else's.
@@ -89,6 +95,8 @@ A status that mends says `mends`, its `tick_mend`, and its tick becomes a `Heal`
 Either may be written as a number or as dice, `ticks: ("fire", "1d3")` or `mends: "1d2+1"`, and dice that could deal less than nothing, or mend less than one, are refused at load naming the status.
 `StatBlock` is the `Stats` underneath: a per-actor base for whichever stats the game overrode, and a flat list of `Modifier`s each carrying a `ModifierSource`.
 `Stats::value` is base plus every `Add`, then every `MulPct` compounded, then `AtLeast` and `AtMost`, then the definition's own `min` and `max`.
+`Stats::value_adding(stat, defs, extra)` is that value were `extra` one more add, for a panel showing what a viewer believes, so a stat held at a cap or a floor still reads inside it.
+`Stats::change` reads a stat as a change to a number kept elsewhere, a `StatChange` of what it adds and the percent its multipliers compound to, so a status with `MulPct(50)` on a pace stat halves the pace it meets rather than a base of nought, as [The turn loop](turn-loop.md) says of the paces.
 A `StatDef` written `lower_is_better`, or built with `.lower_is_better()`, is one less of which is better, a load or a noise made, so a screen weighing gear tells a fall in it as a gain; the rules never read it.
 The `ModifierSource` is a tagged value rather than an opaque number because several systems fold modifiers into one `Stats` without knowing about each other: statuses remove theirs one instance at a time, the gear fold strips every item's and puts the worn ones back, a kind's changes while holding sit under `Holding`, and a game's own sit under `ModifierSource::Game` where nothing in the engine touches them.
 A `Fact` is a registered `FactKind`, an optional subject, an optional object and an amount that is one unless the fact is about a quantity, all of it in the game's own numbering.

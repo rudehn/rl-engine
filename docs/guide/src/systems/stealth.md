@@ -19,7 +19,8 @@
             crates/atglyph-grid/src/light.rs
             crates/atglyph-ui/src/view/nearby.rs
             crates/atglyph-ui/src/view/vitals.rs
-     fingerprint: 48ea2f9a -->
+            crates/atglyph-grid/src/surface.rs
+     fingerprint: 8620685f -->
 
 # Stealth
 
@@ -65,11 +66,13 @@ An alert observer holds whatever it can see, and forgets after its own `memory`.
 It judges only what it is at odds with, so a neutral costs it no roll.
 
 By range, `StealthRange(i32)` is the subject's: the distance within which an observer may notice it, the same for every observer.
-`RangeRules` is the game's, one set for the whole game: `base`, the range in the open; `dark_divisor` and `cover_divisor`, dividing it down in the dark and in cover; `still_divisor`, dividing it, rounding up, while the subject stands still; `attack_multiplier`, on the turn it attacks; `floor`, below which it never falls; `chance_pct`, the chance a turn of being spotted within it; `hold`, the times the range within which an alert observer keeps hold of it in view; and `memory`, the turns an observer keeps looking after losing hold.
+`RangeRules` is the game's, one set for the whole game: `base`, the range in the open; `shadow_divisor`, `dark_divisor` and `cover_divisor`, dividing it down, rounding down, in shadow, in the dark and in cover; `still_divisor`, dividing it, rounding up, while the subject stands still; `attack_multiplier`, on the turn it attacks; `floor`, below which it never falls; `chance_pct`, the chance a turn of being spotted within it; `hold`, the times the range within which an alert observer keeps hold of it in view; and `memory`, the turns an observer keeps looking after losing hold.
 Each divisor is at least one and each multiplier, `attack_multiplier` and `hold`, at least nought: `RangeRules::check` names any that are not, `StealthPlugin::by_range` refuses rules that fail it, naming every one, and a multiplier too large for a range saturates rather than overflowing.
 `range_of` works a range out from them and a `Standing`, in that order of steps.
 The engine keeps each actor's range current itself: `LastDeed`, brought by `StealthRange`, is what the actor did last, `Deed::Waited` when its action was a wait, `Deed::Attacked` when it struck, missed, had its attack turned aside by a shield or threw at someone, and `Deed::Acted` for any other action.
-At the head of every pass, before the roll, the range of each actor on the current map that moved or finished an action since the last pass is worked out afresh from its `LastDeed` and where it stands, and of every actor when the light or the map changed under them: the dark band alone is dark, so a lit tile or a lamp's dim ring is not, and a tile is cover when the tile tables say so.
+At the head of every pass, before the roll, the range of each actor on the current map that moved or finished an action since the last pass is worked out afresh from its `LastDeed` and where it stands, and of every actor when the light or the map changed under them: the dark band alone is dark, so a lit tile or a lamp's dim ring is not, and a cell is cover when the tile tables say so of its ground or of whatever lies on its surface.
+Shadow is `Lighting::in_shadow`, which [Sight and lighting](sight.md) describes: no light reaches the subject but one its carrier keeps as its own with `KeepsShadow`, so a subject lit by its own marked lantern may be out of the dark and still in shadow, and where both hold the two divisors stack; with no lighting neither is anywhere.
+A shadow lifted or fallen is always a light recast, so it reaches an actor standing still.
 So a range a game gives an actor at spawn lasts only until the first turn, and a game changes ranges by changing its `RangeRules`, its tiles and its light.
 An unaware observer spots a subject within its range by the chance alone, never beyond it however long it looks, and never for certain however near.
 It judges everything it is not allied with, a neutral included, so a deer must notice the player before it steps away; a subject with no `StealthRange`, such as a body left where an actor fell, is never spotted.
@@ -89,7 +92,7 @@ Whoever takes a blow from something that hides is woken and pointed at the attac
 Whether stealth is running is asked of the rule the plugin inserts rather than of the components, because `Notice` brings an `Aware` with it and a game that authored observers without the plugin would otherwise have monsters that notice nothing forever; `Watchers::running` answers it.
 `Watchers` answers who is watching whom by the rule the minds act on: an observer that keeps an `Aware` watches what it knows about, one that does not watches whatever its own sight reaches, and neither watches anything it is not at odds with or anything unseen.
 `Watchers::remembers` answers whether an observer still has a subject in mind, watching it or not, and the two part only for the unseen.
-`Watchers::unaware` answers whether an observer has not noticed a subject at all, which combat asks before a blow by the subject lands harder for it, and a shield before it turns that blow aside, since a bearer caught unaware raises none: only while the plugin runs, for an observer keeping an `Aware`, at odds with a subject that hides, that remembers nothing of it, so one searching where it lost the trail is not caught unaware and the player never is.
+`Watchers::unaware` answers whether an observer has not noticed a subject at all, which combat asks before a blow by the subject lands harder for it, before a game's `CombatRules::unaware_cannot_dodge` takes the target's evasion away, and a shield before it turns that blow aside, since a bearer caught unaware raises none: only while the plugin runs, for an observer keeping an `Aware`, at odds with a subject that hides, that remembers nothing of it, so one searching where it lost the trail is not caught unaware and the player never is.
 `StatusDef::unseen`, `unseen: true` in a status file, is a status whose holder nothing sees while it lasts, and `Unseen` is the marker the engine keeps on whoever holds one.
 It is kept from `Changed<ActiveStatuses>` after the statuses are applied, ticked and cured, so it lasts exactly as long as the status, a continued run gets it back from the statuses it saved, and the pass a status goes on is the pass the next mind to decide cannot see its holder.
 An unseen status a worn thing holds ends by the items plugin's `RemoveStatus`, written in the same stage before the statuses resolve, so the marker comes off in the pass the thing does and the next mind to decide sees its wearer.
@@ -100,6 +103,7 @@ Nobody is woken to an attacker still unseen, which is harm from something reveal
 A status that sleeps (`docs/guide/src/systems/statuses.md`) leans on the same answers this page gives: `Watchers::unaware` says yes for a sleeper to whoever strikes it, stealth running or not, so the blow that wakes one lands as on the unaware first; and a sleeper's own noticing is the ordinary roll, run only on its turn, so stealth's roll and sleep's wake are one mechanism asked twice rather than two.
 Per observer, a sleeper notices only within `SLEEPER_REACH`, by its chance alone, and wakes to a foe it notices there; by range it notices by the subject's range as it would awake, and wakes to anything it notices.
 A sleeper that notices by neither rule, the player or one with no mind, wakes on sight to a foe within `SLEEPER_REACH`, whichever rule runs.
+All of that is `SleeperSight::Stirs`, the resource `CorePlugin` puts in; a game that inserts `SleeperSight::Shut` shuts every sleeper's eyes, so under either rule it has nobody in view, rolls nothing, forgets what it knew as it would out of sight, and is woken by harm and noise alone.
 
 ## Using it
 
@@ -164,6 +168,7 @@ The unseen departs on purpose from the floor of one: that floor is about `Stealt
 Being hurt does not end it, and hearing is untouched, so a mind that hears the unseen still goes to look and finds nothing there to see.
 A `Perception` is still the hard cap on how far an actor notices anything at all, and a rule is only the curve inside it, which is how a game gives a guard long sight and poor attention.
 `notices` takes a `lit` flag rather than a `Lighting`, so it stays pure and a game is free to decide exposure means standing in water, or on open ground, or having shouted a moment ago.
+Shadow is the by-range rule's alone, and a `shadow_divisor` of one leaves it out; whose lantern keeps its bearer in shadow is the game's, a `KeepsShadow` it puts on or leaves off.
 Light is the one exposure term the per-observer rule ships, and it is one number, so a creature with `lit_bonus: 0` is one that hunts by something other than the eye without the engine learning a word for it.
 Hearing is a separate lever that this never reads: it brings a monster close, and close is where the roll is likely to land.
 What the player reads off it is `Alert::Hunting` on a nearby row, unless the game named what the monster is doing, which outranks it, and hunting outranks searching, since something that has seen you is not still wondering about a noise.

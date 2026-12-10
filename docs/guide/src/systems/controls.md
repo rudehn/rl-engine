@@ -1,6 +1,7 @@
 <!-- documents:
      plugins: ControlsPanel, GameMenuPanel, KeyScriptPlugin, PlayerKeysPlugin, ReplayPlugin
      files: crates/atglyph-ui/src/lib.rs
+            crates/atglyph-ui/src/app.rs
             crates/atglyph-ui/src/controls.rs
             crates/atglyph-ui/src/player_keys.rs
             crates/atglyph-ui/src/keys.rs
@@ -13,7 +14,7 @@
             crates/atglyph-bevy/src/replay.rs
             crates/atglyph-bevy/src/seed.rs
             crates/atglyph-bevy/src/testing.rs
-     fingerprint: 778c810c -->
+     fingerprint: 065574f2 -->
 
 # Controls, modals and cursors
 
@@ -41,7 +42,7 @@ The interact key is `UiPlugin`'s in a game with props: its `finish` adds it when
 
 `Chord` is a key with Shift held or not, matched exactly, so `L` and `l` mean different things without either system checking for the other, and `label` writes it the way a player reads a keycap.
 `Keys` is what asks for a control: `Chords` for a list matched in order, `Directions { shift }` for every key `DirectionKeys` binds, `Engine` for one of the engine's own bindings, or `Any` for any key at all, which is what stops the player's work.
-`EngineKey` names a binding rather than copying a key, and the chord is read out of `CursorKeys`, `ControlsKeys`, `MenuKeys` or a panel's own resource every time it is listed, so a game that rebinds a cursor key sees the new key on the screen without telling anyone.
+`EngineKey` names a binding rather than copying a key, and the chord is read out of `CursorKeys`, `ControlsKeys`, `MenuKeys` or a panel's own resource every time it is listed, `UseSlot` the hotbar's `HotbarKeys` when a game has a hotbar and nothing when it has none, so a game that rebinds a cursor key sees the new key on the screen without telling anyone.
 A `Control` is a `group`, an `action` in the game's words and its `keys`; `Controls::add` hands back a `ControlId` and gives the same id to an identical declaration, so two plugins reading one cursor key list it once.
 The registry keeps declaration order, which is the order the screen lists in, with a group placed where its first control was declared, and two controls of one group on the same keys listed as one row.
 `find`, `rename` and `regroup` are for a game rewording or moving one the engine declared, and `App::add_control` is the same thing while the app is built.
@@ -52,14 +53,17 @@ The registry keeps declaration order, which is the order the screen lists in, wi
 A repeat also asks `CueWait` for a skip, since the skipper reads a fresh press and a repeat is not one; without that, walking with a key down would wait out every cue in sight.
 `Bindings` borrows the binding resources together and turns a `Keys` into chords or into a label, writing the direction keys as the families they come in so a walk is one row rather than eight.
 `Modals` is the stack of open screens, innermost last: `declare` interns a name, `open` raises one already on the stack rather than listing it twice, `close` returns to the one under it, `close_one` takes one out of the middle, and `close_all` is what an action that ends a turn does.
+A modal declared held, with `Modals::declare_held` or `app.add_held_modal(name)`, is one the close key passes over: a choice that must be made once it is up, which the game closes itself when it is made, and the screen under it stays up with it until then.
+Held is never undone, so a name declared held and then plainly again, as a plugin listed twice declares it, stays held, and `is_held` asks.
 `any_open` is true while anything is open *and* for the rest of the frame a screen closed on, because the key that closed it is still down and the world must not read it as its own.
 `modal_is` gates a screen's keys on being the one on top, `modal_open` on being open at all, and `no_modal` is the one gate a game puts on its own input.
 `CursorKeys` is one set for both cursors, a key to look, one to step to the next thing in sight, one to close and two to confirm, because a player reaching for Enter and a player reaching for Space are both right.
 `steer` is the one reading of a frame's keys onto a cursor, answering `Steer::Close`, `Confirm`, `Moved` or `Stay`: close wins over confirm and both over moving, so a frame with several keys down never acts and moves at once.
 It takes the candidates as a closure and asks for them only when the cursor moves, since working out what is in sight is the expensive part and most frames press nothing.
 Stepping stops at the edge of the window rather than sliding along it, which would read as the cursor moving on its own, and every step or cycle drags the shared focus with it so the row a panel highlights is what the cursor is on.
-`CursorStyle` is `Glow` or `Ticks`, each taking a `ToneId` and an optional second tone to breathe toward, and `mark` is the one drawing of them, so the two cannot drift apart.
+`CursorStyle` is `Glow` or `Ticks`, each taking a `ToneId` and an optional second tone to breathe toward, `Ticks` its four marks besides, and `mark` is the one drawing of them, so the two cannot drift apart; [Panels](panels.md) says which panel draws which by default.
 A glow washes every cell of the tile it marks; the ticks stand on the four tiles round it, each put down as the tile's own glyph is, so on a map of tiles wider than a cell they are centred on their tiles and stand as far off on every side.
+A tick is never put on a tile where the map drew someone, most often the player looking at what stands beside them, so that side goes unmarked, and with someone on every side the tile is washed as a glow would wash it rather than left with no mark at all.
 `ControlsScreen` is which page is showing and `ControlsLayout` is where the screen and its one hand-typed hint are drawn.
 The menu's rows are resume, a new run, the same seed again, settings, the main menu and quit, chosen by whether the run is in play, whether there is a settings screen and whether there is a title.
 Resume is offered only while playing, `Settings` only when a `SettingsPanel` has a setting to list, which it opens over the menu, and `MainMenu` only when a `TitlePanel` was added; each of the rest is one message, a `Restart`, a `LeaveRun` or an `AppExit`, and nothing in the menu knows how a game starts.

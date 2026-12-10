@@ -11,7 +11,9 @@
             crates/atglyph-bevy/src/plugin.rs
             crates/atglyph-bevy/src/knowledge.rs
             crates/atglyph-bevy/src/minds.rs
-     fingerprint: c077edc9 -->
+            crates/atglyph-bevy/src/falling.rs
+            crates/atglyph-core/src/seed.rs
+     fingerprint: ff69a1f4 -->
 
 # Places
 
@@ -30,22 +32,27 @@ A run whose start makes no `WorldMap` gets one built over `PlaceRules::tiles`, a
 `MapId` is a `u32`, and a game numbers its places however it likes; `MapId::FIRST` is map one, and `MapId::ZERO` is where an entity with no `OnMap` stands.
 `OnMap` is the component saying which; it is missing until something first gains a position, and `tag_new_positions` fills it in with the current map.
 `WorldMap` is the resource every reader reads: `tile`, `set_tile`, `is_walkable`, `opens`, `closes` and `is_loaded` all answer for the current map, and `None` or impassable for a cell outside it.
+`tile` is a cell's own tile; what lies on its ground is `surface`, both together are `stack`, and what a body finds underfoot is `footing`, or `footing_on` for another map, as [Grids and tiles](grids.md) tells.
 `current`, `window_tiles`, `to_world` and `to_local` say which map and what it covers; `view` and `opening_view` hand a `WindowView` to a grid algorithm, the second costing a closed door as the turn spent opening it plus the step onto what it opens into, so a flood routes through a door when that is shorter.
 Three counters the engine keeps tell its readers when to recompute without anyone asking them: one moves when the map changes, one when an edit changes what blocks sight, and one when an edit changes where an actor may walk or what a step costs.
 A streamed place's window moving moves the first and neither of the others, since no tile changed: a viewshed whose sight lies in what the window holds before and after is kept, and a mind's flow field is kept wherever it provably leads as one flooded over the new window would.
 A veil is the fourth case, a set of cells that hide what is behind them for a reason other than their tile, as thick gas does, rewritten each turn by whatever makes it and lifted whenever the map under it changes.
 `lock` says what is shut on a cell and `unlock` takes a lock or a seal off, `secrets` lists what a place still hides and `find_secret` lays the real tiles of a found secret's whole group, and `is_peaceful` says whether a map's builder made it a place where nobody is harmed.
-The place model is `atglyph::mapgen::place`, tier 1: `PlaceRules::build` takes a `MapId` and the place's own `PlaceSeed`, derived from the run's seed and the map's number alone, and returns a `PlaceBuild`: a `Terrain`, an `entry`, an optional `exit`, a `Vec<Spot>` of points of interest tagged in the game's own numbering, the `locks` and `secrets` its chain laid, its `ambient` light and whether it is `peaceful`.
+The place model is `atglyph::mapgen::place`, tier 1: `PlaceRules::build` takes a `MapId` and the place's own `PlaceSeed`, derived from the run's seed and the map's number alone, and returns a `PlaceBuild`: a `Terrain`, the `surface` laid on it, an `entry`, an optional `exit`, the `landings` of any stairs set into walls, a `Vec<Spot>` of points of interest tagged in the game's own numbering, the `locks` and `secrets` its chain laid, its `ambient` light and whether it is `peaceful`.
+A `PlaceSeed` also carries the run's `SharedSeed`, from `PlaceSeed::shared()`, the same in every place of a run and different in every run, whose `rng(domain, index)` is for what two places must agree on, such as where the stairs of neighbouring floors meet; a place's own streams are not drawn from it.
 `PlaceRules::tiles` names the tile tables places are built of, and `ladder` is `None` unless the game's places are floors one under another.
-`PlaceBuild::from_context` is the usual way to make one from a finished chain, taking the chain's `StartPoint` as the entry, its `ExitPoint` as the exit, and every prefab mark as a `Spot` tagged with its character.
+`PlaceBuild::from_context` is the usual way to make one from a finished chain, taking the chain's `StartPoint` as the entry, its `ExitPoint` as the exit, what the chain laid on the ground as the surface, every `StairLanding` as a stair and the cell an arrival by it stands on, and every prefab mark as a `Spot` tagged with its character.
 A mark inside the bounds of a stamp emitted after its own is dropped, keyed or not, because the piece drawn on top owns its cells.
 A `Spot` from a keyed piece carries its `prefab`, the key set on the `Prefab` that stamped it, so the game can trace it back to what defined it; `None` for a spot a game made itself or a mark of an unkeyed piece.
-`Transition` is a component on an entity standing on a cell, holding the `Destination` it leads to: a place with an `Arrive` of its entry, its exit or a named cell.
+`Transition` is a component on an entity standing on a cell, holding the `Destination` it leads to: a place with an `Arrive` of its entry, its exit, a named cell, or `Near` a cell, the open cell nearest it.
+An arrival by the entry or the exit stands on it, or, where `WallStairs` set that stair into a wall, on the landing in front of it, `PlaceMap::landing`.
 `GoThrough` is the action that takes an actor through the one it is standing on, refused at no cost off one, and `WarpRequest::new(actor, to)` does the same from anywhere for a portal or a first arrival, resolved without charging a turn so the game charges what it likes.
 The player always may go through; anyone else is refused unless its `Intelligence` has `Wits::FLEES_THROUGH`, which no preset has, while a `WarpRequest` moves anyone, since that is the game doing the moving.
 A mind that `FOLLOWS_THROUGH`, stood beside an actor as it went through, and was after it or beside it on its own last turn goes through behind it in the same pass, nearest first by `atglyph_rules::travel::followers`; a warp is never followed, though one may name whom it goes `after`, so a party a game warps behind its leader is told as following and is skipped when the leader was refused.
-An arrival on a taken cell lands on the nearest free one that can be walked to from it, by `atglyph_grid::landing`, so a follower stands beside whom it followed.
-A warp that lands on a map nobody has built calls the rules and installs the result with `install_place`, whoever arrived; `PlaceEntered` is written for the player alone, with `first` true on the player's first arrival, which is the one arrival on which a game populates a floor.
+An arrival on a taken cell lands on the nearest free one that can be walked to from it, by `atglyph_grid::landing`, so a follower stands beside whom it followed, and never on a stair round it, `PlaceMap::is_stair` being a place's entry, its exit or a stair set into a wall; an arrival that asked for a stair's own cell still stands on it.
+A body on a cell whose footing is `Drop` when a pass's moves are done falls to the floor below on the game's `Ladder`, `Ladder::below`, warped there with `Arrive::Near` the cell it fell from: the nearest free cell that is no stair and is floor, or deep water for a swimmer that can reach dry ground from it, searched through solid rock by `atglyph_grid::landing::nearest`.
+`Fell` says where it came down, for the game to hurt it by its own rule, and a floor with nothing below it holds a body up.
+A warp that lands on a map nobody has built calls the rules and installs the result with `install_place`, whoever arrived; `PlaceEntered` is written for the player alone, with `first` true on the player's first arrival, which is the one arrival on which a game populates a floor, and `arrived` the cell the player came to.
 `MapChanged` is written when the player changes map and `Travelled` when anyone does, naming the cell it left and whom it went after.
 An actor that changes map loses its `Moves` unless it is `Wander`, since a held cell or a roamed area is cells of the map it left.
 The player's warp also switches the per-map indexes with the map: `Occupancy` swaps its `SpatialGrid` for the arriving map's and stashes the one it had, `Knowledge` does the same with explored tiles and the still things last seen on them, and `FlowFields` is invalidated so the next mind rebuilds.

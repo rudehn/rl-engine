@@ -42,6 +42,7 @@
   - [Sight and lighting](systems/sight.md)
   - [Noise](systems/noise.md)
   - [Stealth](systems/stealth.md)
+  - [Searching](systems/search.md)
 - [What it leaves behind]()
   - [Fire and gas](systems/fields.md)
   - [Remains](systems/remains.md)

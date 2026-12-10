@@ -11,7 +11,7 @@
             crates/atglyph-ui/src/panel/inspect.rs
             crates/atglyph-save/src/run.rs
             crates/atglyph-ui/src/controls.rs
-     fingerprint: 5d9f4641 -->
+     fingerprint: c8234f31 -->
 
 # Work
 
@@ -36,6 +36,7 @@ A mind begins work by deciding `Decision::Work(work)`, which becomes a `BeginWor
 Either way the turn it is begun on is its first, `WorkBegan` is sent, and the actor carries `Working` until it is done; work of one turn is done at once and leaves nothing working.
 On every turn after, the engine claims the actor's decision before any mind is asked, which keeps its perceive stage shut, and spends the turn on the work as a wait costs.
 A status that holds its holder's turns, or sleeps it, takes a worker's as well, spending each before its `Toil` is resolved, so the work waits out the hold with nothing done and nothing broken.
+A status that `falters` takes its share of a worker's turns the same way, each lost turn told as `StatusEvent::Faltered` and none of them worked.
 On the last turn `Working` comes off and `WorkDone { actor, kind, target }` is sent.
 Work is broken off with `WorkBroken { actor, kind, target, done, reason }`, the gravest `BreakReason` first: `Died` on a `DeathEvent`, `Hurt` on any `DamageDealt` for the worker that dealt anything, even a hit healed in the same pass, `DoneByAnother` when another worker's `WorkDone` names the same target, and `OutOfReach` when the target is gone or out of reach.
 `Works::leave_off` breaks it as `LeftOff`, the actor leaving it of its own accord, which is what a key pressed while the player works comes to; `Works::stop`, or a `StopWork` message answered at the head of the next pass, breaks it as `Stopped`, a rule of the game's own.

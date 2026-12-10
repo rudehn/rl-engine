@@ -19,7 +19,7 @@
             crates/atglyph-save/src/engine.rs
             crates/atglyph-bevy/src/lighting.rs
             crates/atglyph-bevy/src/app.rs
-     fingerprint: 3f0a8577 -->
+     fingerprint: 05a76667 -->
 
 # Props
 
@@ -88,7 +88,7 @@ A neutral of a side `BumpRules` lets give way is swapped with rather than dealt 
 What a bump cannot reach, a body underfoot or a plate already found, is `UiPlugin`'s interact key, its binding in `InteractKeys`, which takes the one offer in reach and takes none where two are offered.
 `OffersPanel` and `ContainerPanel`, in `atglyph-ui`, are where that question and that rummaging are drawn, and a game with neither gets nothing rather than a guess.
 A verb whose answer takes several turns is the game's to begin: an offer taken up is `Interacted` at once, and a game that wants the taking to cost more than its offer's `time` begins a `Works` on the target itself, which the engine's multi-turn work already carries to done or broken without asking the player again.
-A prop that blocks sight is not here: field of view reads the map's tiles and the veil gas writes into, so a sight-blocking prop is a second mechanism and the veil is where it goes on the day something needs it.
+A prop that blocks sight is not here: field of view reads the map's tiles, what lies on their ground, and the veil gas writes into, so a sight-blocking prop is a second mechanism; a thicket that hides what is behind it is a tile laid on the surface, and the veil is where anything else goes on the day something needs it.
 Doors stay tiles, because a door has no state of its own to remember and props are for things that remember something.
 Scenery is a prop rather than a tile because it stands in the way and can be looked at by name, and it stays out of what is listed in sight, the nearby rail and the Tab cycle, because a room of machinery would otherwise bury its one crate; the map draws it and the look cursor names it, and a game that hangs a behaviour of its own on one takes `Scenery` off.
 A prop with no `Name` is reported once and loudly: nothing can list it or look at it, which is a spawn bug every time and never a choice.

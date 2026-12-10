@@ -7,7 +7,7 @@
             crates/atglyph-bevy/src/noise.rs
             crates/atglyph-rules/src/ai/snapshot.rs
             crates/atglyph-save/src/run.rs
-     fingerprint: d55ee9dc -->
+     fingerprint: a4f4a9d2 -->
 
 # Remains
 
@@ -35,6 +35,7 @@ Those are the two things the engine already knew at the moment of death, and nei
 The engine reads the same `DeathEvent` first, in the pass the actor dies and before anything answers it, and copies the whole actor onto a twin carrying Bevy's `Disabled`, linked from the body by `RevivalTwin`.
 Every component is copied and none is named; one that is not `Clone` cannot be, and is named in an error at the moment of death.
 `RevivalTwin` despawns the twin when it comes off the body or the body is despawned, and `Remains` takes `RevivalTwin` with it when it comes off, so no twin outlives its body.
+A killing hit that an `Undying` charge refuses writes `Endured` in place of a `DeathEvent`, so the actor it holds up is copied to no twin and leaves nothing.
 Laying the body down reads `DeathEvent`, skips the player and skips anything unmarked, and on the rest puts `Position` back and calls `lay_down`, which takes off what made it living and inserts `Prop` and `Remains`.
 The position is put back because the death pass took it off with the turn and the cell in the index, and remains lie where the actor fell rather than where a game would have to remember it fell.
 One list says what an actor stops being: `Dead`, `Actor`, `Blocks`, `Health`, `Mind`, `Perception`, `Viewshed`, `Notice`, `Aware`, `StealthRange`, `LastDeed`, `Hearing`, `Heard`, `Moves`, `Ground`, `Herd`, `Offers` and `Triggers`.

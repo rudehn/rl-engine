@@ -2,6 +2,7 @@
      plugins: PrefabPlugin
      files: crates/atglyph-mapgen/src/prefab.rs
             crates/atglyph-mapgen/src/dungeon.rs
+            crates/atglyph-mapgen/src/finish.rs
             crates/atglyph-rules/src/prefab.rs
             crates/atglyph-rules/src/role.rs
             crates/atglyph-rules/src/prop.rs
@@ -16,7 +17,7 @@
             crates/atglyph-mapgen/src/place.rs
             crates/atglyph-rules/src/dressing.rs
             crates/atglyph-bevy/src/seed.rs
-     fingerprint: 1e46b7e3 -->
+     fingerprint: ba3bf2a3 -->
 
 # Prefabs
 
@@ -50,7 +51,7 @@ A rule lays its glyph at a `density_pct` share of the cells or an exact `count`,
 `PlaceBuild::from_context`, in `atglyph::mapgen::place`, turns each stamped mark into a `Spot` carrying its piece's key, and drops a mark inside the bounds of any stamp emitted after its own: the piece drawn on top owns its cells.
 `ActorMaker` is the game's side for monsters: `make` spawns one at a cell on a map with the slot's stream and returns it, calling `make_at` unless the game rolls something on a monster; `make_at` makes one with nothing rolled, as a save restores it; `id_of` and `name_of` find a definition by the name a save writes; `table` is the spawn table a role draws from; and `band` says how deep a map is.
 The fill reads each first `PlaceEntered`, walks the place's keyed spots in the order they were recorded, and draws each slot from the place's own `PlaceSeed` in the `atglyph.prefabs.content` domain, indexed by its cell, so what one slot holds never depends on another.
-It draws before it decides: on the arrival cell, on a cell no longer walkable, or on one already filled that arrival, a slot spawns nothing, and nothing anywhere else moves because of it.
+It draws before it decides: on the arrival cell, on a cell no longer walkable, its own tile and whatever lies on its ground read together, or on one already filled that arrival, a slot spawns nothing, and nothing anywhere else moves because of it.
 An item slot whose count rolls nought lays nothing, so a maker is never asked to make none.
 A prop is spawned as any prop is, items are made through `ItemMaker` as `Provenance { found: Found::Placed, band }` at the slot's own band and laid on the cell, and a monster is made through `ActorMaker::make` and given `Moves(Movement::Hold(cell))` on its cell.
 A `Mark`, and every spot of an unkeyed piece, is the game's, found among the place's spots by its glyph.
@@ -71,6 +72,7 @@ A band is the game's number, answered by each maker for itself, and a slot's off
 Which pieces a place gets is the chain's, through `StampPrefab`, `StampOneOf` and `StampEachRoom`, which furnishes every room nothing else took; the engine owns what a piece holds, not how often it appears.
 So is how far the arrival stands from a piece's guards: a slot on the arrival cell is skipped, and one beside it is not, so a chain whose pieces hold monsters draws its start with `RandomStart.clear_of_stamps(n)`.
 Whether a role's members fight side by side is the game's too, since who fights whom is its idea: a role whose members are of two sides draws a post whose guards shoot each other the moment either wakes.
+Passes that finish a place keep off a stamped piece: `WallStairs` sets no stair in or beside a `Stamped` piece's bounds, and `FinishDoors` leaves a door inside them as it was drawn.
 
 ## Where it lives
 

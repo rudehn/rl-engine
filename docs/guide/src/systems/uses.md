@@ -15,7 +15,8 @@
             crates/atglyph-ui/src/view/target.rs
             crates/atglyph-ui/src/panel/inventory.rs
             crates/atglyph-ui/src/narrate.rs
-     fingerprint: dd32f9d8 -->
+            crates/atglyph-rules/src/ai/snapshot.rs
+     fingerprint: 80bdfbeb -->
 
 # Uses and charges
 
@@ -33,6 +34,8 @@ A game's own use key writes `AimUse` for any thing, which the targeting cursor a
 ## The model
 
 `Triggers` is what a thing does at each `TriggerKind`, the component a prop carries too: `use` when it is used, `land` where a throw comes down, `fire` and `hit` when a worn weapon shoots and strikes, and `pulse` while it is worn, each over its `Area`, which [Effects](effects.md) describes.
+A `land` trigger with `struck: true` lands only on whoever the throw struck, as `FiredStruck` names them beside the `land`, and on nobody when it missed or a shield turned it aside, while what it gives off still comes from where it came to rest; `struck` on any other trigger kind is refused by the trigger's kind.
+Such a throw is rolled to hit and met by a shield even when the thing has no strike of its own (`Triggers::lands_on_struck`), as [Combat](combat.md) rolls any throw, and a strikeless throw without one is never rolled.
 A `use` trigger may carry a `targeting`, a `Targeting` written in an ability's words, `targeting: (mode: Bolt(range: 7), aim: Ground, sight: false)`, and then the thing is used at a cell with `UseItemAt { item, at }`, refused as an ability's aim is, by `Bystanders::land`, the call the targeting cursor previews it by, so a use the cursor shows as legal is one the resolver takes.
 Or it may carry an `asks`, `asks: (prompt: "Hone which?", tag: "edge")`, and then the thing is used on another with `UseOn { item, on }`, which takes a thing carried, not the one used, and carrying the tag when one is named, worn or not, by `may_use_on`, the rule the bag offers its choices by.
 A thing with neither is used where its user stands with `UseItem`, and each of the three refuses the others' kind for nothing, so a bolt is never spent on its user's feet.
@@ -46,9 +49,13 @@ Its aim is previewed as a plain line to the cursor and the cursor's cell, `Targe
 `AimUse { user, item }` opens the targeting cursor on a thing whose use is aimed, as on an ability aimed the same way, and confirming writes the `UseItemAt` while putting it away spends nothing and passes no turn; a thing whose use lands on its user is used at once and opens nothing, one that asks opens the bag choosing for it, and one that cannot be used now opens nothing at all.
 The bag's use key writes `AimUse` for an aimed thing, turns the bag to choosing for one that asks, `InventoryMenu::choosing` holding a `Choosing` of a `ChoosingFor`, titled with the use's prompt and listing only what it may be made on, and otherwise uses the thing where the player stands.
 Choosing, confirm writes `UseOn` for the thing picked out and puts every screen away, and putting the bag away spends nothing.
-A mind is told what it could use as `Snapshot::carried`, each a `Carried` of the thing, its `targeting` and whether it `mends`, by `may_use` as one that knows what it carries: a thing with no `use` trigger, or one that asks for another thing, is not told of, and a `Trader` is told only of what it wears, since the rest is its stock.
+A mind is told what it could use in `Snapshot::uses`, after the abilities it knows, each carried thing a `UseView::thing` of the thing, its `targeting` and whether it `mends`, by `may_use` as one that knows what it carries: a thing with no `use` trigger, or one that asks for another thing, is not told of, and a `Trader` is told only of what it wears, since the rest is its stock.
+A tactic tells a carried use from an ability by `UseView::item`, and `UseView::decision(at)` says what making it is, so it rarely needs to.
 The `UseCarried` tactic weighs a carried use by its footprint and by `mends`, and leaves one aimed at anyone or at the ground alone.
+A mind with `Wits::USES` and `Wits::PICKS_UP` is also told which things lying in reach it could use once it carried them, `ItemView::usable`, by the same rule, and a `Scavenge` with `uses` set walks to them and picks them up, as [Minds](minds.md) says.
+`LeftAlone` on a thing keeps it out of every mind's hands: no mind goes for it, picks it up or throws it, while the player takes it as any other.
 What effects foresee of themselves is read for carried uses too, wherever `ItemsPlugin` runs, as a `Prediction` keyed `UseKey::Item(thing)` with the thing's own `EffectBonus`, and a mind built with `UseAbility::with_carried` weighs a carried use by it beside its abilities, as [Abilities](abilities.md) says.
+`UseWord("drink")` on a thing is what the pack's footer offers in place of `use`, `ItemRow::use_word`, and what leads the lines of its use on its row, `drink: mends 5`.
 `ItemRow::usable` says whether the use key does anything to a row, read off the `use` trigger, the charges, the wearing and, for one that asks, whether there is anything to choose, rather than off the description, so a terse effect does not lose the key that uses it; `targeting` and `asks` say how a row's use is pointed and what it may be made on, an `Asking` of the prompt and the choices.
 A status a worn thing's trigger put on with `while_worn` is held by the thing, and the items plugin cures it in the pass its holder is no longer wearing that thing, taken off, dropped, displaced from its slot, spent or despawned alike, since it asks only whether the thing is worn.
 `WornTimer` is a worn thing's own clock, written when the thing is spawned from its `pulse` trigger's `every` with its level applied, or by `WornTimer::every`: the `pulse` trigger kind is reported every `every` hundredths it is worn, on the wearer's cell and only on the current map, and the clock starts from nothing each time the thing is put on.
@@ -76,7 +83,7 @@ A game drew the line the hard way: its stims were abilities for a day, which put
 A use made on a thing carries the thing to its effects and no further, since the engine's own effects never read it: what makes a thing better, known or free is the game's, written as an effect of its own.
 A trigger with no list of its own lands the item's shared `effects`, so a draught drunk and a draught thrown are one list delivered two ways, and the bag says them once.
 A thing not yet known is used, aimed and refused by nothing only what it is would explain, since a refusal for nothing or a footprint drawn before it is used tells the player its kind as surely as its name would; what is refused still is what does not depend on it, not carried and worn to be used and not worn, and a game that tells a use that came to nothing says so of one made empty as of one that caught nobody.
-A use of an item with a `use` trigger is said by the narrator, `You use a stim.`; an item with no trigger reports `ItemEvent::Used` and the game answers it, in its own words, which is the escape hatch and is meant to be one: the bag cannot know that a crust of bread mends, and a use that did nothing would still have spent a turn.
+A use of an item with a `use` trigger is said by the narrator, `You use a stim.`, or in the thing's own word when it carries a `UseWord`, `You drink the flask.` and `The rat drinks the flask.`; an item with no trigger reports `ItemEvent::Used` and the game answers it, in its own words, which is the escape hatch and is meant to be one: the bag cannot know that a crust of bread mends, and a use that did nothing would still have spent a turn.
 What wearing a thing is worth while it stays on is `Armor`, `Resists`, an attack and `Bestows`, standing states that go through no effects, and what it does when a trigger comes, a pulse or a use, is a list that lands once and is done, bridged to the wearing only by a status the thing holds, which the engine ends when the thing comes off so a game never writes the unwinding.
 Charges are not a use's own: a thing with triggers and no `Consumable` costs nothing, and spending reads `Fired` after the triggers land, so what the last charge did lands before the thing is gone.
 A save taken while an aimed use is in the air keeps the charge it spent and loses what it would have landed, since what is in the air belongs to the run and is emptied when the run ends.

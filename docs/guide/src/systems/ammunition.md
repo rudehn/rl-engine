@@ -5,7 +5,8 @@
             crates/atglyph-bevy/src/items.rs
             crates/atglyph-ui/src/view/gear.rs
             crates/atglyph-bevy/src/throwing.rs
-     fingerprint: ee7d8e01 -->
+            crates/atglyph-bevy/src/plugin.rs
+     fingerprint: 4599fe87 -->
 
 # Ammunition
 
@@ -16,7 +17,8 @@ Whether a weapon is dry is never kept in step with the events that touch a bag; 
 ## Turning it on
 
 `AmmoPlugin` is opt-in, since most of a game's weapons never run on ammunition, and a game with none pays nothing for the idea.
-It registers `AmmoChanged`, configures `AmmoSet::Resolve` inside `TurnSet::React`, and runs `spend_ammo` then `sync_ammo` in it, chained, so a shot's unit comes off its bag before every bag is read for what it can still feed.
+It registers `AmmoChanged`, configures `AmmoSet::Resolve` inside `TurnSet::React` and after `ReactSet::Settle`, and runs `spend_ammo` then `sync_ammo` in it, chained, so a shot's unit comes off its bag before every bag is read for what it can still feed.
+After `ReactSet::Settle`, so whatever the pass settles is settled before a bag is read for what it has left, and the order does not move when another system is put in `React`.
 Its `finish` declares `depends_on::<CombatPlugin>`, for the `Struck` a shot writes, and `depends_on::<ItemsPlugin>`, for the bag both systems read.
 A game that wants its own reaction to a shot or to a bag settled first orders against `AmmoSet::Resolve`, never after either function.
 
@@ -24,8 +26,8 @@ A game that wants its own reaction to a shot or to a bag settled first orders ag
 
 `Ammo { tag }` on an item makes it fed: the tag, registered as every tag is, is what one shot spends, and a weapon carries it beside its `RangedAttack`.
 What it spends is any carried thing with that tag in its `Tagged` and a `Stack`, so a quiver is a stack of arrows and its count is what is left.
-`spend_ammo` reads every ranged `Struck` whose item is fed and takes one off the first stack in the attacker's bag with the tag and something left in it, despawning the stack at nought; a blow, a `Struck` naming no item and an attacker with no bag are passed over.
-A `Struck` is written for every shot fired, before it is rolled, so a shot that misses or that a shield turns aside has spent its unit, and an attack refused because the shooter's side spares its target is never fired and spends nothing.
+`spend_ammo` reads every ranged `Struck` whose item is fed and takes one off the first stack in the attacker's bag with the tag and something left in it, despawning the stack at nought; a blow, a free strike among them, a `Struck` naming no item and an attacker with no bag are passed over.
+A `Struck` is written for every shot fired, before its shield or its hit is rolled in either order `CombatRules::dodge_first` allows, so a shot that misses or that a shield turns aside has spent its unit, and an attack refused because the shooter's side spares its target is never fired and spends nothing.
 `sync_ammo` then reads every fed item in every `Inventory`, worn or not, and sets it dry or loaded from that bag alone: with no unit of its tag left it takes the `RangedAttack` off, puts it by as `BenchedAttack::Ranged` and marks the item `Dry`, and with one back it puts the attack back and takes both off.
 Only a change writes `AmmoChanged { item, dry }`, so a game that tells its player a weapon has run dry or loaded again reads that rather than watching components come and go.
 `BenchedAttack` is combat's holder for an attack a worn thing cannot make right now, and a game benching a weapon for a reason of its own, heat among them, puts it in the same holder; `Dry` marks the ones ammunition put there, so `sync_ammo` restores only what it put by and a game's own reason, querying its own cause, never sees one ammunition benched.

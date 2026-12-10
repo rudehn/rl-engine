@@ -5,7 +5,7 @@
             crates/atglyph-bevy/src/loot.rs
             crates/atglyph-bevy/src/props.rs
             crates/atglyph-bevy/src/parts.rs
-     fingerprint: 9ecf074b -->
+     fingerprint: 4f83a38e -->
 
 # Loot
 

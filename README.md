@@ -17,7 +17,7 @@ The quickest start is the template, one file that plays from the first build:
 
 ```sh
 cargo install cargo-generate
-cargo generate --git https://github.com/rudehn/rl-engine --tag v0.6.0 templates/starter --name my-game
+cargo generate --git https://github.com/rudehn/rl-engine --tag v0.7.0 templates/starter --name my-game
 cd my-game
 cargo run
 ```
@@ -35,7 +35,7 @@ To try the engine first, the guide's first six steps run in the browser with not
 - **Places grown by accretion**: rooms, halls and passages attached piece by piece so they share walls, districts that differ across one map, loops cut through the longest detours, a landmark laid first with the floor grown out from it, caves, lakes and islands joined by bridges, barriers growth goes round, openings walled over to be found, a survey of every area (dead end, chokepoint, junction, how far off the direct route), and recipes in RON that a place is held to and rebuilt until it meets.
 - **Field of view**: symmetric shadowcasting over any `OpacitySource`, plus line of fire and targeting shapes for bolts, balls, beams and cones.
 - **Pathfinding**: A* with reusable scratch buffers, region-bounded Dijkstra maps, flee maps and flow fields per movement profile.
-- **Places that are kept, or streamed**: a floor, a level or a map built the first time something enters it, from a seed of its own so the floors may be entered in any order, and kept whole after; or a surface too large for that, an open world built a chunk at a time round the player, only what was changed on a chunk kept once it is out of reach; the stairs between a ladder of floors laid by the engine; and each place with its own ambient light, peace where nothing is harmed, and the cells it hid until someone finds them.
+- **Places that are kept, or streamed**: a floor, a level or a map built the first time something enters it, from a seed of its own so the floors may be entered in any order, and kept whole after; or a surface too large for that, an open world built a chunk at a time round the player, only what was changed on a chunk kept once it is out of reach; the stairs between a ladder of floors laid by the engine; and each place with its own ambient light, peace where nothing is harmed, and the cells it hid until someone searches them out.
 - **Monster AI**: tactic-priority brains with hunt, melee, flee-when-hurt, idling by wander, hold or roam, using what is carried, following a leader, exploring and stepping round a trap anyone can see, built from a standard chain a game switches parts of on and off or written tactic by tactic, reading snapshots of what each actor can see; a monster can answer its own moments too, a bite that poisons, a death that bursts, an aura that spares its bearer; and a walker can pass through rock or shut doors, its mind's ways flooded straight through them.
 - **Work across many turns**: an actor rebuilding, charging or digging over turns it spends one at a time, the player's long actions among them, broken off when it is hurt, dies or loses its reach, with its row saying what it is doing and how long it has left, so a busy actor never reads as a stuck one.
 - **A turn loop the engine owns**: an integer-clock energy scheduler, speed-scaled action costs and every due turn resolved inside one frame.
@@ -49,7 +49,7 @@ To try the engine first, the guide's first six steps run in the browser with not
 - **Casting by what a use would do**: each effect says what it would do to whoever it lands on and to its user, through the same damage stages and resistances it lands through, and a monster weighs every aim of every ready ability by a valuation a game may give each brain its own of, so a bolt that would heal its target is never loosed and one aimed at anyone goes where it does most good.
 - **Stealth and awareness**: a roll to notice by sight and light, memory of who has noticed whom, waking on a blow, and minds that act only on what they have noticed and search where they last saw it, statuses that make their holder unseen until it strikes, and actors the player cannot make out outside the light.
 - **Noise and hearing**: every engine action makes its own sound, loudness spent walking through what a tile is made of, and a listener that hears a place rather than who made it and walks to it as a trail.
-- **Fire and gas**: a value per tile stepped a turn at a time, gas whose kinds are a game's content and fire whose rules are the engine's, both writing into what stops sight and light.
+- **Fire, gas and changing ground**: a value per tile stepped a turn at a time, gas whose kinds are a game's content, vented by the tiles that give it off, and fire whose rules are the engine's, both writing into what stops sight and light; and tiles that change, grass trampled flat under a body and growing back by chance.
 - **Props and remains**: a crate, a lever or a console as content rather than a component and an action in every game, containers with a screen the engine runs end to end, an actor that offers a verb too, a captive to free or someone to talk to, and the dead left where they fell as the entity that died, which a game can stand back up as it was.
 - **Names from syllables**: a file of name sets, pools of syllables and weighted patterns, every drawn name checked against libtcod's rejections and drawn again a bounded number of times, and never one a run has already given.
 - **Data-driven content**: tiles, monsters, items, statuses and quests are registries loaded from RON files, with weighted spawn tables by depth band.
@@ -57,7 +57,7 @@ To try the engine first, the guide's first six steps run in the browser with not
 - **Companions and trade**: followers who come through a way after their leader and a rail that lists them, and two actors trading over a screen of each side's goods, with a price on any offer and a purse on either side.
 - **Save and load**: file, memory and browser storage backends, a versioned save schema and entity remapping, a saved run continued by the engine, and each user's saves kept apart on a shared server.
 - **Lighting**: point sources cast through the same shadows as sight, one component for props, actors and items, tiles and props that shed the light their definitions say, fuel that burns down, dark sight, a viewshed cut to what is lit, and three bands, dark, dim and lit, that stealth and the to-hit roll read; opt-in per game, with each place's ambient set where it is built.
-- **Glyphs or pictures**: a diffed glyph grid renderer, drawn in a font the game ships so it looks the same on every platform and in a browser, and a tileset that draws a picture in place of any glyph it names with nothing else changing, so one game is letters or sprites at the flick of a setting; a map view where every cell is its own shade of its tile, light colours the background as well as the glyph, flames flicker and water shimmers, and memory, the stairs and things last seen as well as the ground, fades to a cold blue; animations played from what the turns cued, flights, bursts and beams with a pulse running along them, with the turns held so a bolt is seen to arrive before it hurts; which cell and which map tile the mouse is over, in a window of any size; and a capture tool that plays keys and photographs the window.
+- **Glyphs or pictures**: a diffed glyph grid renderer, drawn in a font the game ships so it looks the same on every platform and in a browser, and a tileset that draws a picture in place of any glyph it names with nothing else changing, so one game is letters or sprites at the flick of a setting; a map view where every cell is its own shade of its tile, light colours the background as well as the glyph, flames flicker, water shimmers and lava and deep water dance, and memory, the stairs and things last seen as well as the ground, fades to a cold blue; animations played from what the turns cued, flights, bursts and beams with a pulse running along them, with the turns held so a bolt is seen to arrive before it hurts; which cell and which map tile the mouse is over, in a window of any size; and a capture tool that plays keys and photographs the window.
 - **UI you can take apart**: nineteen panels, each a view of plain data, a collector that refills it and a presenter you may replace or drop, with colours named as roles in a palette rather than written into a widget, a narrator that says what a turn did through a phrasebook a game rewords, a controls screen built from the registry every key is declared in, the keys every roguelike reads alike declared once and named in the game's words, and the usual play screen, a map, a log and a rail, cut from a few numbers.
 - **A window or a text terminal**: the same game and the same panels in a window, in a browser, or in the text terminal it was started in, locally or over SSH.
 - **Tests without a window**: the test kit the engine uses itself, a headless game, keys played through the real input, and helpers that stand someone where a test needs them and read the screen and the log back.
@@ -124,7 +124,7 @@ The `atglyph` crate is the facade that re-exports every other crate, and `atglyp
 
 ```toml
 [dependencies]
-atglyph = { git = "https://github.com/rudehn/rl-engine", tag = "v0.6.0" }
+atglyph = { git = "https://github.com/rudehn/rl-engine", tag = "v0.7.0" }
 bevy = "0.19"
 ```
 
@@ -153,9 +153,9 @@ The sample below uses three.
 
 ```toml
 [dependencies]
-atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.6.0" }
-atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.6.0" }
-atglyph-mapgen = { git = "https://github.com/rudehn/rl-engine", tag = "v0.6.0" }
+atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.7.0" }
+atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.7.0" }
+atglyph-mapgen = { git = "https://github.com/rudehn/rl-engine", tag = "v0.7.0" }
 ```
 
 This builds a dungeon floor from a seed, computes what is visible from the start, and finds the path to the exit, all without Bevy.

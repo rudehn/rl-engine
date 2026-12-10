@@ -8,14 +8,14 @@
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-ui/src/player_keys.rs
-     fingerprint: e867e519 -->
+     fingerprint: 4d4064de -->
 
 # The turn loop
 
 A turn is dealt to one actor at a time, from a queue keyed by an integer clock.
 One pass of the `Turn` schedule deals that turn, lets a mind decide what to do with it, resolves the decision, and puts the actor back at the reading it is next due at.
 The loop runs the pass again and again inside one frame until the player holds a turn or nothing moved, to a ceiling of 512 passes, so a player's step costs one frame however many monsters are awake between.
-A run nobody plays has no player to stop for, and is dealt at a `Pace` instead: so much game time for each second it is watched.
+A run nobody plays has no player to stop for, and is dealt at the loop's watch pace instead, which runs as fast as the loop does.
 What a turn caused is answered inside the same pass, and what is worth watching can stop the loop until it has been seen.
 
 ## Turning it on
@@ -23,7 +23,7 @@ What a turn caused is answered inside the same pass, and what is worth watching 
 `CorePlugin` is the loop, and it is the one plugin every game adds.
 It creates the `Turn` schedule and the run's own, `PrepareRun`, `NewRun`, `ContinueSaved`, `RunResumed` and `EndRun`, chains `EngineSet` across `Update` and `TurnSet` across a pass, and runs the passes in `EngineSet::Turns`.
 It begins the first run at startup unless a title holds it, through the same `begin_run` a title and a restart use, and play begins there once the run stands in a world, so no game's start sets the engine playing.
-It registers the actions that need nothing else: `Step`, `Wait`, `Bump`, a swap with an ally, `GoThrough`, `Open` and `Close`.
+It registers the actions that need nothing else: `Step`, `Wait`, `Bump`, a swap with an ally, `GoThrough`, `Open`, `Close`, and `Leap` and `Flounder`, a step over a chasm's edge on purpose and a step out of a liquid by a body that cannot stand in it.
 Statuses and work are part of it rather than plugins of their own, since a game that registers no status and declares no kind of work has nothing to tick or do.
 It sets `Turn` to run on one thread, because a pass is dozens of small systems dealt once per actor turn rather than once per frame, and the multi-threaded executor's per-system handoff cost more than the systems it was handing off.
 It declares `needs::<WorldMap>`, so a game that sets play going with no map is told so, by name, rather than by an empty screen; a run whose start builds no map does not begin play, and is not yet reported.
@@ -51,7 +51,8 @@ An ability's use is a `Pace::Cast`: with `TurnRules::casting(bounds)` it is the 
 A beam lands nothing, since what it shows has already happened, and holds the turns as any cue does: a drain is seen to flow from whom it takes to whom it gives.
 A `Cue::Slide { who, path }` is an actor moved across cells it did not step, a shove or a pull, every cell from where it stood to where it landed, so it is seen to travel them rather than vanish from one and appear on the other.
 It lands nothing either, since the actor already stands where it landed, and it plays in the moved one's own animation, so two shoves on it in one pass are seen one after the other.
-`Pace` is how fast the turns run while nobody is waited on: `Pace::unpaced()`, the default, `Pace::per_second(hundredths)` of game time for each second of the wall clock, or `Pace::stopped()`.
+The watch pace is how fast the turns run while nobody is waited on, so much game time for each second of the wall clock.
+It is the engine's own, `WatchPace`, crate-private, and outside the engine's tests it is always unpaced: a game cannot yet slow a run it only watches.
 A frame's share is earned once a frame, capped at a quarter of a second, and spent as the clock advances, so a pass that moves no time is free and one that jumps the clock is paid off over the frames after.
 Once it is gone nobody is dealt a turn, and the pass that finds it so changes nothing and ends the loop: a turn already dealt is always resolved, a player's intent is answered in its own frame at any pace, and a warp asked for while the turns are stopped is still answered.
 A `Player` that is no `Actor` is an onlooker: never admitted to the queue, so never dealt a turn, while the map being read, the view and everything that asks what the player sees still follow it.
@@ -89,6 +90,7 @@ The pace is the game's number and its alone: it decides how many passes a frame 
 What a walker passes is the game's content and where it may then stand is the engine's one answer, `Passes::through`, asked alike by a step, a swap and a mind's ways, so a walker through rock is never led somewhere its own step would be refused.
 The engine owns who is dealt a turn, when, and what is done with an action that nobody resolved; the game owns what actions exist beyond the few above, what each costs, and who is allowed to try it.
 A game orders its systems into `TurnSet` and `ResolveSet`, never after another crate's system function.
+`ResolveSet` runs `FollowUp`, `Redirect`, `Travel`, `Act`, `Triggers`, `Fields`, `Effects` and `Damage` in that order; `FollowUp` is first so a `FreeStrike` the last pass's reactions asked for lands, with its damage, before anyone moves, in the round of the blow it follows.
 
 ## Where it lives
 

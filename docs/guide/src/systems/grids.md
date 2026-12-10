@@ -1,10 +1,11 @@
 <!-- documents:
-     plugins: none
+     plugins: TileChangePlugin
      files: crates/atglyph-core/src/point.rs
             crates/atglyph-core/src/grid.rs
             crates/atglyph-core/src/direction.rs
             crates/atglyph-core/src/geometry.rs
             crates/atglyph-grid/src/tile.rs
+            crates/atglyph-grid/src/surface.rs
             crates/atglyph-grid/src/terrain.rs
             crates/atglyph-grid/src/bitgrid.rs
             crates/atglyph-grid/src/spatial.rs
@@ -12,7 +13,10 @@
             crates/atglyph-grid/src/dijkstra.rs
             crates/atglyph-grid/src/region.rs
             crates/atglyph-grid/src/targeting.rs
-     fingerprint: 45ba2edf -->
+            crates/atglyph-bevy/src/tile_change.rs
+            crates/atglyph-bevy/src/world.rs
+            crates/atglyph-bevy/src/doors.rs
+     fingerprint: 622322d1 -->
 
 # Grids and tiles
 
@@ -23,11 +27,12 @@ This is the vocabulary every other system's page is written in.
 
 ## Turning it on
 
-There is no plugin here and no system, because there is nothing to run: `atglyph-core` and `atglyph-grid` are tier 1 and below, with no Bevy in them at all.
+The vocabulary has no plugin and no system, because there is nothing to run: `atglyph-core` and `atglyph-grid` are tier 1 and below, with no Bevy in them at all.
 A game turns them on by building a `TileRegistry`, calling `tables()` on it once, and handing the `TileTables` to whatever holds the map.
 `TileRegistry::standard` is the conventional starting set, `void`, `wall`, `floor`, `door_closed` and `door_open`, with `void` at id 0 so an unwritten cell is solid rather than an open field; `TileRegistry::new` is an empty one for a game that wants none of those names.
-A registration is refused with `RegisterError::Duplicate` if the name is taken, and `tables()` panics naming the tile if one opens, closes or burns into a name nobody registered.
+A registration is refused with `RegisterError::Duplicate` if the name is taken, and `tables()` panics naming the tile if one opens, closes, burns, tramples or becomes into a name nobody registered, or breaks a rule of the two layers that `TileRegistry::layer_problems` lists.
 Names are resolved there rather than at registration, which is what lets a door be registered before the tile it opens into.
+The one plugin is `TileChangePlugin`, opt-in, for a game whose surface tiles trample or change by chance; it declares `needs::<Seed>` for its rolls and `depends_on::<CorePlugin>`, and a game whose tiles do neither reads nothing for it.
 
 ## The model
 
@@ -38,8 +43,26 @@ Names are resolved there rather than at registration, which is what lets a door 
 `Steps` picks four neighbours or eight, and `Grid<T>` is the dense row-major container every layer uses; a layer per grid rather than one grid of fat structs, so a sweep over one layer stays in cache.
 `geometry` is the pure shape arithmetic over plain points: `chebyshev`, `euclidean_sq`, `octile_milli` as an integer heuristic scaled by a thousand, `line` by Bresenham, and `square`, `disc` and `cone` as iterators so a caller that only tests membership allocates nothing.
 `TileId` is a `u16` index; `TileProps` is the record behind it, carrying `walkable`, `passable`, `opaque`, `blocks_projectiles`, `cover`, `move_cost`, `opens_to`, `closes_to`, an optional `Burn`, an optional `Glow`, the light it sheds, and an optional `TileLook`, the glyph and colours it is drawn in, which no rule reads; its `glyph` is a `TileGlyphs`, one glyph or several, each cell drawing the one `at` picks by its position, so a field of grass is `"` and `,` rather than one character repeated.
+A look may also `dance`, a `TileDance` of a `DanceRange` for the glyph and one for the fill, drifting each colour channel as lava and deep water do, and a tile may carry a second look, its `warning`, which a cycle it runs on shows while it warns and through its on phase.
+`TileProps` says as well what a body finds underfoot, its `footing`: `Footing::Ground`, or one of the liquids, `Deep` to swim, `Drop` to fall through and `Molten` that no body steps onto.
+A liquid is refused unless it is a cell's own tile that nobody walks and that sight and shots cross, so everything that asks where someone can stand keeps out of it by asking that alone.
+`douses` marks a tile that puts out whoever burns on it and on which nothing catches, and `shuts`, only on a tile with `closes_to`, an open door that `CorePlugin` closes by itself once the last thing standing or lying in it has left, judged once a pass on the current map and written as no `DoorEvent`, since nobody closed it.
 `walkable` against `passable` is the load-bearing pair: a closed door is not walkable this turn but a corridor through it still connects two rooms, and a connectivity pass that confused the two would wall off half a map.
-`TileTables` is what the hot loops actually read, a `Vec` per flag indexed by id, with `opens` and `closes` resolved to ids, `burns` resolved to a `Kindling`, and `lights`.
+`TileTables` is what the hot loops actually read, a `Vec` per flag indexed by id, with `opens` and `closes` resolved to ids, `burns` resolved to a `Kindling`, `trample` and `becomes` resolved to ids, and `lights`.
+
+A cell may hold a second tile on its ground as well as its own: a tile with `surface: true` in a tiles file, or `TileProps::on_surface`, lies in a `SurfaceLayer`, grass, debris or a stain that can come and go and leave the same ground under it.
+The layer is dense over only the rectangle anything has been laid in, grown as needed, so a place with nothing on its ground holds nothing.
+A `TileStack` is the one reading of a cell's two tiles, so that sight, movement, cover and fire cannot disagree about what a cell is: it blocks sight, a shot or a body if either tile does, a step onto it costs the dearer of the two, it is cover if either is, its footing is the ground's, and what lies on top burns first.
+Only a tile on the surface may burn away to nothing, `TileProps::burns_away` or a `Burn` that leaves its `leaves` out, since there is ground under it to leave; a cell's own tile must still name the tile it burns into, and nothing on the surface opens or closes.
+Each tile has a `rank`, `DEFAULT_RANK` (100) when it sets none, lower being stronger: `WorldMap::lay_surface` lays a tile only where nothing lies or what lies there is no stronger, where `WorldMap::set_surface` lays it regardless, and a cell is drawn and named as the stronger of its ground and what lies on it, a tie going to what lies there (`TileStack::drawn`), so a ground with the lower rank shows through whatever is laid on it while every rule still reads both.
+`WorldMap::surface`, `stack`, `footing`, `footing_on` and `douses` read the current map, and `set_surface` panics naming a tile that does not lie on the surface.
+
+A surface tile may change into another: `trample: "flat"` in a tiles file, or `TileProps::tramples_to`, is what a body on it flattens it to, and `becomes: (chance: 100, to: "tall")`, or `TileProps::becomes`, is what it turns into by chance each whole turn, the chance out of `CHANCE_IN`, ten thousand.
+Both must be a tile on the surface turning into another one, and a chance of none or past `CHANCE_IN` is refused by the tile's name.
+`TileChangePlugin` makes both happen, once a pass in `TurnSet::React`, after `PrefabSet::Fill` and `LootSet::Scatter` and before `ReactSet::Settle`, so whoever the pass put down is standing there already: every change the pass calls for is decided first, into one list, and then made, so no change feeds another in the same turn.
+Trampling is judged by where actors stand, not by `Stepped`, so a shove, a warp or a swap tramples as a step does, and things lying about trample nothing.
+A change by chance rolls once for every whole turn the pass ended, for each cell of the tile, hashed from the run's seed, the turn and the cell, as fire's rolls are, so it keeps nothing of its own in a save; a cell trampled this pass does not also roll, and a change into a tile that tramples waits while a body stands on the cell.
+Only the map the player is on changes.
 `Terrain` is a `Grid<TileId>` and nothing else, and `Terrain::view(&registry)` makes a `TerrainView` that answers the two questions from the tables.
 Those two questions are the traits `OpacitySource` and `CostSource`, both supertraits of `Grid2D`, and both answer for an out-of-bounds cell without being asked: off the grid is opaque and impassable, so a scan stops at the edge rather than checking twice.
 `CostSource` answers a third question, `lets_diagonal_past(p)`, which a search asks of both cells a diagonal step squeezes between: `is_passable(p)` unless a source says otherwise, so a cell may be priced enterable, a closed door at the cost of opening it, while still letting no diagonal cut past its corner while it is shut.
@@ -49,7 +72,8 @@ A newtype over a view that overrides one method is how smoke, a hazard or a swim
 `PathRules` says whether diagonals are allowed and whether one may cut a corner between two blocked orthogonals, off by default, and a diagonal costs 1414 to an orthogonal's 1000.
 With `cut_corners` off, `step_cost`, which `AStar` and `DijkstraMap` both step through, refuses a diagonal unless `lets_diagonal_past` answers yes of both cells it squeezes between, so the one rule reaches a search and the move resolver alike and a mover never plans a step the resolver would refuse.
 `region::flood` marks what is reachable into a `BitGrid` and `region::label_regions` numbers every connected component at once, both taking passability as a closure over flat indices so they run on anything.
-`targeting::footprint` resolves a `TargetMode`, own cell, adjacent, bolt, ball, beam or cone, into the `Footprint` of cells it covers and the path a projectile took, with blocking passed in as two closures because what blocks is the caller's to say: what stops a projectile, walls and whoever stands in the way, and what stops a burst, walls alone.
+`targeting::footprint` resolves a `TargetMode`, own cell, adjacent, bolt, ball, beam, ray or cone, into the `Footprint` of cells it covers and the path a projectile took, with blocking passed in as two closures because what blocks is the caller's to say: what stops a projectile, walls and whoever stands in the way, and what stops a burst, walls alone.
+A `Ray { range }` is a line struck through everyone on it, stopped by a wall and by nothing else, which covers the cells up to the wall and never the wall, and comes to rest in front of it.
 `targeting::burst` is the burst on its own, every cell in the radius a straight line from the centre reaches without crossing a wall, which a ball bursts with where it lands and a thrown thing's trigger with where it comes down; a ball that hits a wall bursts on the near side of it.
 
 ## Using it
@@ -96,7 +120,8 @@ The game decides how each tile looks, and the look rides on its `TileProps` as p
 ## Where it lives
 
 `atglyph-core` is tier 0: points, rectangles, directions, the `Grid2D` contract and the geometry, with no dependency on anything above it and none on Bevy, so the row-major arithmetic and the shape iterators are tested by value and proved by property over a range of inputs rather than by looking at a screenshot.
-`atglyph-grid` is tier 1 and adds what runs over a grid: tiles, terrain, the two source traits, the bit grid, the spatial index, the two pathfinders, regions and targeting shapes.
+`atglyph-grid` is tier 1 and adds what runs over a grid: tiles, terrain, the surface layer and the stack that reads it, the two source traits, the bit grid, the spatial index, the two pathfinders, regions and targeting shapes.
 Both build for `wasm32-unknown-unknown`, which `scripts/check-tiers.sh --wasm` checks, so nothing in them may reach for `std::time::Instant`.
+A tile only says what it becomes; when, and what stands there, is `atglyph-bevy`'s to judge, tier 2: `tile_change.rs` is `TileChangePlugin`, `doors.rs` shuts a door that shuts, and `world.rs` is the `WorldMap` that lays and reads a surface on the current map.
 The split that matters is the one between `Terrain` and `TileRegistry`: identity in the grid, meaning in the registry, joined only by a `TerrainView`.
 That is what lets the same terrain be read under a swimmer's costs, a smoke overlay or a viewer's knowledge at the same time, and what keeps a pathfinder from ever needing to know what a door is.

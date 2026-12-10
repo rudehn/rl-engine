@@ -3,10 +3,12 @@
      files: crates/atglyph-render/src/lib.rs
             crates/atglyph-render/src/fit_screen.rs
             crates/atglyph-render/src/terminal.rs
+            crates/atglyph-render/src/cell_art.rs
             crates/atglyph-render/src/layout.rs
             crates/atglyph-render/src/pointer.rs
             crates/atglyph-render/src/tileset.rs
             crates/atglyph-render/src/map_view.rs
+            crates/atglyph-render/src/flare.rs
             crates/atglyph-render/src/fields.rs
             crates/atglyph-render/src/shade.rs
             crates/atglyph-render/src/looks.rs
@@ -15,7 +17,7 @@
             crates/atglyph-bevy/src/cue.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph/src/lib.rs
-     fingerprint: 94dde3f8 -->
+     fingerprint: 3fe24bae -->
 
 # Rendering
 
@@ -33,9 +35,9 @@ Bytes rather than an asset path, because an asset arrives after the first frames
 Without one, glyphs come from the system's monospace family, which needs Bevy's `system_font_discovery` feature and is another face on every platform, a glyph it lacks drawn as an empty box; a browser has no font database to search, so on wasm they come from the font Bevy embeds, which covers printable ASCII and nothing else.
 `MapViewPlugin` takes the `GridRect` it draws in, the way every panel does, so a game has no `MapView` of its own to insert and cannot forget one.
 Its `finish` declares `depends_on::<CorePlugin>` and `depends_on::<FovPlugin>`: without field of view no tile is ever seen or remembered, and the map would draw as nothing at all.
-In `PresentSet::Map` it gives the standard tiles of a newly added world the standard look where the game gave them none, then follows the player, tracks the fields, remembers still things and draws, in that order.
+In `PresentSet::Map` it gives the standard tiles of a newly added world the standard look where the game gave them none, then follows the player, tracks the fields, remembers still things, draws, and lays any flares over what it drew, in that order.
 It dresses props, emptied containers and the stairs the engine laid in plain `Update` rather than in a play-only set, because a prop is put down while a place is built and `Added` matches for one frame only, and between `EngineSet::Turns` and `EngineSet::Present`, so a prop put down in a turn is never drawn or remembered bare.
-`ParticlesPlugin` declares `depends_on::<MapViewPlugin>` and draws after the map, so a burst shows through a targeting cursor and under a menu.
+`ParticlesPlugin` declares `depends_on::<MapViewPlugin>` and draws after the map and its flares, so a burst keeps its own colour under a flare, shows through a targeting cursor and is drawn under a menu.
 It reads cues in `PresentSet::Narrate` and watches the turns' `CueWait` on entering `Playing`, but only if the style takes time, so a headless test with an instant style is never made to wait a frame for a fade.
 `CapturePlugin` does nothing unless `ATGLYPH_CAPTURE` names a file, which is why it can sit in the group a game adds without asking.
 
@@ -43,6 +45,8 @@ It reads cues in `PresentSet::Narrate` and watches the turns' `CueWait` on enter
 
 `Cell` is one character position: a `glyph`, a foreground `fg` and a fill `bg`, with `new`, `on` and `dimmed` to build one.
 `Terminal` is the back buffer, a resource, so any crate's presenter writes into it: `set`, `set_wide`, `set_bg`, `put`, `print`, `print_on`, `fill` and `clear` write, `get` and `span` read back, and every write outside the grid is dropped rather than wrapping or panicking.
+Every box-drawing and block character, U+2500 to U+259F, is drawn by the terminal itself as a shape that fills its cell, at the cell's size in the display's own pixels, as a terminal emulator draws them, so a frame is one unbroken line, a bar is solid with no seams, and a font that lacks them, as the one Bevy embeds for the browser does, does not matter.
+A shade, `░`, `▒` or `▓`, is a dot pattern that carries on from one cell into the next, not a tint, and on a tile drawn across a run of cells a line keeps one cell's weight and runs edge to edge so it meets the next tile's.
 `Fit` is how the grid sits in a window, a cell and a margin in physical pixels, and `layout::fit` works it out: the largest zoom that fits, each cell floored to whole pixels so no seam shows between two backgrounds, and the grid centred.
 `FitScreenPlugin::new(cols, rows, cell)` takes the grid as `TerminalPlugin` declares it and opens the primary window at the largest size that keeps the grid's shape and fits what the system leaves to windows, less a gap all round and a title bar, centred there, and `layout::fit` then draws the grid larger to fill it.
 What the system keeps is read from the platform on macOS, the menu bar and the dock from the screen's visible frame, and taken elsewhere as 32 logical pixels along the top and 48 along the bottom.
@@ -58,6 +62,10 @@ The camera never scales; the glyphs take a font size scaled with the cell and ar
 `TileAppearance` is what each tile looks like in full light, indexed by `TileId`: `set` and `set_varied` fill it, `lit` reads it back, a tile with several glyphs draws in each cell the one its world position picks, in sight and in memory alike, and an id the game never described draws as a magenta question mark so the gap is visible rather than blank.
 `seen` is that look jittered for the cell and the moment, `remembered` is it jittered as it was seen and then faded, and `under` colours both of a cell's colours by the light landing there.
 The map fills `Knowledge` once a frame with the topmost glyph on every tile in sight of anything that is not an `Actor` and not `Hidden`, or nothing, and `recalled` draws it over the tile once it is out of sight, in its own colour faded by the same `Memory`, so the stairs behind the player read as remembered and stay legible.
+A tile `Knowledge::reveal` made known before it was seen is drawn in a memory of its own, `TileAppearance::revealed`, `Memory::REVEALED` by default, as dim as memory and tinted a cool green rather than its blue, with the still thing the game put on it, until the first sight of it makes it an ordinary remembered tile.
+An actor `Sensed` beyond sight is drawn where it stands, over whatever its cell draws, its glyph in `TileAppearance::sensed`, `Memory::SENSED` by default, brighter than memory and tinted magenta so it is never taken for a creature seen; it is drawn by `PlayerSight::senses` and never by the question of sight, so a cursor's ticks never stand round it, and in sight a sensed actor is drawn as anyone seen is.
+Of a cell's ground and what lies on its surface, the one of stronger `rank` is drawn, a tie going to what lies there, by `TileStack::drawn`; a surface look that writes no background is laid on the ground's fill, so the ground shows through round its glyph.
+A tile with a `warning` look, a vent whose `Cycle` is about to come on, is drawn in it while in sight from the turns its cycle at that cell warns through its on phase, read from `TileCycles` for the turn about to be spent so the screen before an on phase always warns; `TileAppearance::warning(id)` reads the look back, a remembered tile is drawn in its own look, and without `TileCycles`, as without the gas plugin, nothing warns.
 `TileAppearance::from_tiles` builds the table from the `TileLook` each tile in a `TileRegistry` carries, written in code or read with the tile from a file by `atglyph_rules::tiles::load`, and names at once every tile without one, so a gap is reported at startup rather than found on the map.
 `Vary` is how a tile strays from cell to cell and over time, a `brightness` spread, a `hue` spread per channel, a `shimmer` that drifts in brightness on a noise neighbouring cells share, and a `dance`, a `TileDance` of a `DanceRange` for the glyph and one for the fill, as Brogue's lava and deep water have, which adds to each side's colour, after the jitter and before the light, a drift in each channel up to its range and one shared by all three up to `all`, each cell, each channel and each side gliding on values of its own, so the hue wanders and no cell moves with its neighbour; memory draws a shimmer still and a dance frozen as it stood at the first moment, a lift within the range held still, as Brogue holds a fresh one it rolls for a remembered cell, but the same every time; `Memory` is the brightness, saturation and cool `tint` a remembered tile keeps; `Shading` is how light becomes colour, with the level a tile shows its authored colour at, what an unlit but seen tile keeps, and the speeds a flicker, a shimmer and a dance move at.
 `CellBrightness::new(|map, p| ...)` is how bright a game draws each cell of a map, as a share of its tile's colours, 1 as authored, more brighter and less darker, high ground brighter than low, since a tile cannot say it when the same tile stands in a valley and on a ridge.
@@ -67,6 +75,9 @@ All of it is cosmetic, and the only clock is the frame's, so a replayed seed pla
 What the map draws of fire and gas is `ShownFields`, not the fields as they stand: when a cell's fields change it blends from what it showed to what they hold over `BLEND_SECS`, so a cloud rolls on a turn rather than jumping, and a player who acts mid-blend sees it pick up from where it had got to.
 A blend starts when the last `Wavefront` still playing reaches the cell, which is how the smoke and fire a blast left show behind its front rather than before it has gone off.
 `churn` stirs how thick a cloud looks, in patches that swell and thin with the wall clock, so smoke hanging between turns still moves, and a cloud in sight is drawn whole over the ground the player knows through `ShownFields::clouds_in_sight`, since a cloud that hides its own far side would otherwise read as a wall.
+`Flare { at, color, radius, millis }` is a flash of light round a cell for a moment, written by a game's rule as a message, as Brogue flares a secret door white the moment it is found: `color` is added to every cell within `radius` of `at` by straight-line distance, most at `at` and less each cell out, fading to nothing over `millis` of real time.
+Flares on one cell add up and a channel never goes past full; one lights only cells the map drew as seen or remembered, so a cell never seen stays blank, and it is forgotten once its time is up or the map being read changes.
+It is the screen's alone: it never enters `Lighting`, so nothing is seen, spotted or hidden by it, it holds no turn, and `CorePlugin` registers the message, so a headless game writes one and it is forgotten.
 `MapView` is a `viewport` of terminal cells and the world `origin` drawn at its top-left, with `center_on`, `clamp_to`, `to_screen` and `to_world`.
 `clamp_to` is why the view never shows void past the edge of a map barely larger than it, and a map smaller than the viewport is centred in it instead, since there is nothing to scroll.
 `LightOverlay` draws each visible tile's light as a digit, and only where there is a `Lighting` to read: a game with no lighting plugin sees the map drawn as it always is, since a world with no light to measure has nothing to put in the digit.
@@ -129,7 +140,7 @@ So the boundary falls between a thing and a word about a thing: the map and the 
 A prop is described twice for the same reason, and the second half is here: the engine spawns it with its kind and no glyph, and the map view gives it the one its definition asks for, so nothing below this crate names a `Color`.
 A prop a game dressed itself keeps what it was given, since the query asks only for those with no glyph.
 Memory is what was seen, not what is true, and which things it keeps is the engine's: an item, a prop or a way through is remembered where it was last seen until its tile is seen again, and a creature never is, since where one stood says nothing of where it is; a game decides only which places are known by heart, by `Knowledge::learn`.
-Fire and gas are drawn on tiles in sight and on the rest of a cloud in sight over known ground, and nowhere else, because memory holds no smoke and a cloud must not show the shape of a room nobody has seen; what hides behind a haze is decided by the map's opacity rather than by the renderer's taste.
+Fire and gas are drawn on tiles in sight and on the rest of a cloud in sight over known ground, and nowhere else, a haze passed through the light of the cell it is on so a gas that takes the light never lights the cell it darkens, because memory holds no smoke and a cloud must not show the shape of a room nobody has seen; what hides behind a haze is decided by the map's opacity rather than by the renderer's taste.
 The blending and the waiting are the drawing's alone: what the fields hold, what hides whom and what a turn does never wait for a blast to reach a cell, so a headless game plays the same turns.
 The engine will not animate a game's own action: a resolver says what is worth seeing by writing a `Cued`, and what plays it is a plugin that may not be there.
 Without a watcher the cues are written and forgotten and the loop runs as if there were none, which is what a headless game gets and why the same rules run with and without a window.
