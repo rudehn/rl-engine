@@ -88,9 +88,9 @@ pub(crate) struct Glow(BTreeMap<Point, [f32; 3]>);
 
 impl Glow {
     /// Adds `share` of `color` to `p`; nothing for a share of nought or
-    /// less.
+    /// less, or no number at all.
     pub(crate) fn add(&mut self, p: Point, color: Rgb, share: f32) {
-        if share <= 0.0 {
+        if share.is_nan() || share <= 0.0 {
             return;
         }
         let c = Color::srgb_u8(color.r, color.g, color.b).to_linear();
@@ -113,6 +113,7 @@ impl Glow {
     }
 }
 
+#[cfg(test)]
 impl std::ops::Index<&Point> for Glow {
     type Output = [f32; 3];
 

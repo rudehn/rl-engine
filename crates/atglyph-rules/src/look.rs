@@ -49,6 +49,10 @@
 //!   ghost: (at: Origin | Stop | Struck, from, until, glyphs: [Own | Glyph(c)], colors: [Own | Rgb(r:, g:, b:)])
 //! ```
 //!
+//! Parts draw in the order written, a later one over an earlier, and each
+//! part of a `Steps` over every step's cell before the next part, so a
+//! look lays a haze under a flash by writing the haze first.
+//!
 //! A ramp runs from a thing's start to its end. A glyph ramp steps: its
 //! `n` glyphs each hold for an even `n`th of the time. A colour ramp
 //! glides: its colours are stops spaced evenly over the time, and between
@@ -1095,9 +1099,11 @@ mod tests {
         let tunneling = looks.get(looks.expect("tunneling"));
         let Part::Steps(steps) = &tunneling.parts[1] else { panic!("tunneling steps over its cells") };
         assert_eq!((steps.start.at, steps.on, steps.delay), (Moment::Arrived, On::Cells, 28), "the walls crack once the bolt arrives");
-        assert!(matches!(&steps.parts[1], Part::Spray(s) if s.count == 5 && s.spread == Some(100) && s.speed == (100, 250) && s.gravity > 0));
-        assert!(matches!(&steps.parts[2], Part::Ripple(r) if (r.from, r.to, r.ms) == (10, 10, 300)), "the walls beside glow");
-        assert!(matches!(&steps.parts[3], Part::Tint(t) if t.ms == 1400));
+        let kinds: Vec<_> = steps.parts.iter().map(Part::kind).collect();
+        assert_eq!(kinds, ["Ripple", "Tint", "Flash", "Spray"], "the glow and the haze under the flash and the debris");
+        assert!(matches!(&steps.parts[0], Part::Ripple(r) if (r.from, r.to, r.ms) == (10, 10, 300)), "the walls beside glow");
+        assert!(matches!(&steps.parts[1], Part::Tint(t) if t.ms == 1400));
+        assert!(matches!(&steps.parts[3], Part::Spray(s) if s.count == 5 && s.spread == Some(100) && s.speed == (100, 250) && s.gravity > 0));
 
         let slowness = looks.get(looks.expect("slowness"));
         assert!(matches!(&slowness.parts[0], Part::Path(p) if p.pace == 28 && p.glyphs.len() == 2 && p.head.is_some() && p.life == 300));
@@ -1105,14 +1111,14 @@ mod tests {
         assert!(matches!(&slowness.parts[2], Part::Sink(s) if (s.every, s.lasting, s.spread, s.speed, s.life) == (110, 1500, 15, 12, Some(900))));
 
         let teleport = looks.get(looks.expect("teleport other"));
-        let Part::Actor(taken) = &teleport.parts[1] else { unreachable!() };
+        let Part::Actor(taken) = &teleport.parts[2] else { unreachable!() };
         let ghost = taken.ghost.as_ref().expect("a ghost where it was struck");
         assert_eq!(
             (ghost.until, ghost.glyphs.as_slice(), ghost.colors[0]),
             (310, [Face::Own].as_slice(), Hue::Own),
             "its own glyph, darkening from its own colour"
         );
-        assert!(matches!(&teleport.parts[2], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at) == (160, 300, 26, 50)));
+        assert!(matches!(&teleport.parts[1], Part::Void(v) if (v.open, v.close, v.radius, v.hides_at) == (160, 300, 26, 50)));
         assert_eq!(160 + 300 * 50 / 100, ghost.until, "the ghost ends as the void hides its centre");
         assert!(matches!(&teleport.parts[3], Part::Flash(f) if f.glyph == Some('*') && f.light.is_some()));
         assert!(matches!(&teleport.parts[4], Part::Spray(s) if s.count == 18 && s.speed == (60, 200) && s.start == Start { at: Moment::Arrived, after: 460 }));

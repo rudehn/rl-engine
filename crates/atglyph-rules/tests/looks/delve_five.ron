@@ -31,6 +31,8 @@
 // Times are milliseconds, radii, heights and speeds tenths of a cell (a
 // second), strengths and percents 0 to 100, colours (r:, g:, b:). A glyph
 // ramp steps evenly; a colour ramp glides between evenly spaced stops.
+// Parts draw in the order written, a later one over an earlier, and each
+// part of a Steps over every step's cell before the next part.
 //
 // The tunneling look is cued by the game's own effect, its path ending at
 // the first cell dug and its cells the cells dug, so its walls crack once the
@@ -112,6 +114,8 @@
                 delay: 28,
                 before: (glyph: '#', fg: (r: 120, g: 110, b: 100), bg: (r: 40, g: 36, b: 34)),
                 parts: [
+                    Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, bg: (r: 90, g: 70, b: 50), percent: 100),
+                    Tint(on: Cells, bg: (r: 70, g: 64, b: 58), percent: 100, ms: 1400),
                     Flash(on: Cells, glyph: '*', fg: (r: 255, g: 230, b: 170), bg: (r: 120, g: 90, b: 50), ms: 120, light: (color: (r: 255, g: 170, b: 80), radius: 20, strength: 90)),
                     Spray(
                         on: Cells,
@@ -123,8 +127,6 @@
                         glyphs: ['%', '\'', ',', '.'],
                         colors: [(r: 200, g: 170, b: 130), (r: 90, g: 80, b: 70)],
                     ),
-                    Ripple(on: Cells, count: 1, interval: 0, from: 10, to: 10, ms: 300, bg: (r: 90, g: 70, b: 50), percent: 100),
-                    Tint(on: Cells, bg: (r: 70, g: 64, b: 58), percent: 100, ms: 1400),
                 ],
             ),
         ],
@@ -166,8 +168,8 @@
                 life: 280,
                 light: (every: 1, color: (r: 195, g: 115, b: 255), radius: 10, strength: 30),
             ),
-            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, until: 310, colors: [Own, Rgb(r: 60, g: 40, b: 90), Rgb(r: 50, g: 35, b: 80)])),
             Void(start: (at: Arrived), on: Struck, radius: 26, open: 160, close: 300, bg: (r: 4, g: 0, b: 10), rim: '·', rim_color: (r: 195, g: 115, b: 255), hides_at: 50),
+            Actor(start: (at: Arrived), on: Struck, ghost: (at: Struck, until: 310, colors: [Own, Rgb(r: 60, g: 40, b: 90), Rgb(r: 50, g: 35, b: 80)])),
             Flash(
                 start: (at: Arrived, after: 460),
                 on: Struck,

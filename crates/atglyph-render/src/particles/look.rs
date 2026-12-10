@@ -12,20 +12,38 @@
 //! part's place in it and a time quantum, so a frame is the same however
 //! often it is drawn and two looks of different names do not flicker
 //! alike. No generator is drawn from.
+//!
+//! Parts draw in the order the look writes them, a later one over an
+//! earlier, and each part of a run of steps over every step's cell before
+//! the next part, so a haze laid under a flash on one cell stays under the
+//! flash on its neighbour too.
 
+mod cells;
+mod emit;
 mod path;
 
 use std::collections::BTreeSet;
 
 use atglyph_bevy::Anchor;
 use atglyph_core::Point;
+use atglyph_core::geometry::chebyshev;
 use atglyph_core::seed::{mix64, position_hash};
 use atglyph_grid::Rgb;
-use atglyph_rules::look::{On, Part};
+use atglyph_rules::look::{MAX_FORK_LENGTH, Moment, On, Part, Start};
 use atglyph_rules::{LookDef, LookId, LookPhase};
 use bevy::prelude::Color;
 
-use super::{Resolve, Spark};
+use super::{Resolve, Spark, Tinge};
+
+/// A cell's width over its height, near enough: what is thrown or drawn
+/// round a cell is squashed down the screen by it, so a ring or a spray
+/// looks round there, as the mockups draw them.
+pub(crate) const ASPECT: f32 = 0.7;
+
+/// The farthest from where it plays, in cells, that a particle or a disc
+/// is followed and the walls round it are read: past it a particle is
+/// gone, so the walls read when a look is cued stay few.
+pub(crate) const REACH: i32 = 8;
 
 /// A named look, or one phase of it, as cued.
 ///
@@ -69,6 +87,59 @@ pub(crate) struct Scene {
     /// it was cued: what a branch off the path stops at. Read once, so a
     /// frame stays a function of the time alone.
     pub walls: BTreeSet<Point>,
+}
+
+impl Scene {
+    /// Reads into `walls` the cells near where `def` plays that `blocked`
+    /// says nothing passes: round the path as far as a branch off it
+    /// reaches, and round each cell a particle or a disc plays on as far as
+    /// it reaches, never past [`REACH`].
+    pub(crate) fn read_walls(&mut self, def: &LookDef, blocked: impl Fn(Point) -> bool) {
+        let mut round: Vec<(Point, i32)> = Vec::new();
+        // Bounded as the loader bounds a fork, whatever the look says.
+        let fork = def.path().and_then(|p| p.forks.as_ref()).map_or(0, |f| f.length.min(MAX_FORK_LENGTH) as i32);
+        if fork > 0 {
+            round.extend(self.path.iter().map(|c| (*c, fork)));
+        }
+        for part in &def.parts {
+            let reach = reach(part).min(REACH);
+            if reach > 0 {
+                round.extend(self.cued(part.on()).into_iter().map(|c| (c, reach)));
+            }
+        }
+        let near: BTreeSet<Point> = round.into_iter().flat_map(|(c, r)| (-r..=r).flat_map(move |dy| (-r..=r).map(move |dx| c.offset(dx, dy)))).collect();
+        self.walls = near.into_iter().filter(|p| blocked(*p)).collect();
+    }
+
+    /// The cells a part on `on` plays on as the look was cued.
+    fn cued(&self, on: On) -> Vec<Point> {
+        match on {
+            On::User => self.user.iter().map(|a| a.at).collect(),
+            On::Origin => vec![self.origin],
+            On::Stop => self.stop.into_iter().collect(),
+            On::Struck => self.struck.iter().map(|a| a.at).collect(),
+            On::Cells => self.cells.clone(),
+            On::Path => self.path.clone(),
+        }
+    }
+}
+
+/// How far from where it plays, in cells, `part` can draw where a wall
+/// stops it: the farthest a particle is thrown or drawn from, or a disc
+/// opens; nought for what draws on its own cell or tints what it crosses.
+fn reach(part: &Part) -> i32 {
+    let cells = |tenths: f32| (tenths / 10.0).ceil() as i32;
+    match part {
+        Part::Spray(p) => {
+            let secs = p.life.1 as f32 / 1000.0;
+            cells(p.speed.1 as f32 * secs + p.gravity.unsigned_abs() as f32 * secs * secs / 2.0)
+        }
+        Part::Converge(p) => cells(p.radius as f32),
+        Part::Sink(p) => cells(p.height.max(p.spread) as f32) + 1,
+        Part::Void(p) => cells(p.radius as f32 + 5.0),
+        Part::Steps(p) => p.parts.iter().map(reach).max().unwrap_or(0),
+        Part::Path(_) | Part::Ripple(_) | Part::Flash(_) | Part::Tint(_) | Part::Actor(_) => 0,
+    }
 }
 
 /// A look's definition with its scene, ready to draw.
@@ -147,7 +218,7 @@ impl LookBeat {
             return out;
         }
         let ms = t * 1000.0 + staged.from_ms as f32;
-        let stage = Stage { staged, at };
+        let stage = Stage::new(staged, at);
         for (index, part) in staged.def.parts.iter().enumerate() {
             if staged.phase == LookPhase::Whole || staged.def.phase_of(index) == staged.phase {
                 part_frame(part, index, &stage, ms, &mut out);
@@ -159,14 +230,22 @@ impl LookBeat {
 
 /// A staged look and where its anchors are this frame: what a part reads
 /// to draw.
+#[derive(Clone, Copy)]
 pub(crate) struct Stage<'a> {
     /// The look and its scene.
     pub staged: &'a Staged,
     /// Where an anchor is now.
     pub at: &'a Resolve<'a>,
+    /// For a part of a run of steps, the step it plays at: its cell, and
+    /// the millisecond of the look's clock it came.
+    pub step: Option<(Point, f32)>,
 }
 
-impl Stage<'_> {
+impl<'a> Stage<'a> {
+    /// The look staged, its anchors where `at` puts them, outside any step.
+    pub(crate) fn new(staged: &'a Staged, at: &'a Resolve<'a>) -> Self {
+        Self { staged, at, step: None }
+    }
     /// The cells a part on `on` plays on now: the user where it stands,
     /// or where it was cued once it is gone, since an anchor whose actor
     /// has died or left keeps the cell it was written with; whoever was
@@ -178,9 +257,45 @@ impl Stage<'_> {
             On::Origin => vec![scene.origin],
             On::Stop => scene.stop.into_iter().collect(),
             On::Struck => scene.struck.iter().map(|a| a.at).collect(),
-            On::Cells => scene.cells.clone(),
+            On::Cells => self.step.map_or_else(|| scene.cells.clone(), |(cell, _)| vec![cell]),
             On::Path => scene.path.clone(),
         }
+    }
+
+    /// The millisecond of the look's clock a part starting at `start`
+    /// begins on `cell`: its moment, then its wait. The head reaches a
+    /// cell of the path a pace a cell after the path starts, and a cell off
+    /// the path is taken as reached when the head arrives. Inside a step,
+    /// every part's moment is the step's.
+    pub(crate) fn begins(&self, start: Start, cell: Point) -> f32 {
+        let (def, path) = (&self.staged.def, &self.staged.scene.path);
+        let arrived = def.arrived_ms(path.len() as u32) as f32;
+        let moment = match (self.step, start.at) {
+            (Some((_, came)), _) => came,
+            (None, Moment::Begin) => 0.0,
+            (None, Moment::Arrived) => arrived,
+            (None, Moment::Reached) => match (def.path(), path.iter().position(|c| *c == cell)) {
+                (Some(p), Some(i)) => (p.start.after + p.pace * (i as u32 + 1)) as f32,
+                _ => arrived,
+            },
+        };
+        moment + start.after as f32
+    }
+
+    /// Whether what plays at `place` cannot be at `cell`: a wall read when
+    /// the look was cued, or past [`REACH`], where no wall was read.
+    pub(crate) fn blocked(&self, place: Point, cell: Point) -> bool {
+        chebyshev(place, cell) > REACH || self.staged.scene.walls.contains(&cell)
+    }
+
+    /// The way the path runs, from where the user stood to its last cell,
+    /// as an angle in radians, the screen's y down; `None` with no path to
+    /// run.
+    pub(crate) fn ahead(&self) -> Option<f32> {
+        let scene = &self.staged.scene;
+        let to = *scene.path.last()?;
+        let d = to - scene.origin;
+        (d != Point::new(0, 0)).then(|| (d.y as f32).atan2(d.x as f32))
     }
 
     /// A pick for part `index` at `cell` in time quantum `quantum`: the
@@ -195,17 +310,30 @@ impl Stage<'_> {
 pub(crate) fn part_frame(part: &Part, index: usize, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     match part {
         Part::Path(p) => path::frame(p, index, stage, ms, out),
+        Part::Spray(p) => emit::spray(p, index, stage, ms, out),
+        Part::Converge(p) => emit::converge(p, index, stage, ms, out),
+        Part::Sink(p) => emit::sink(p, index, stage, ms, out),
+        Part::Ripple(p) => cells::ripple(p, stage, ms, out),
+        Part::Flash(p) => cells::flash(p, stage, ms, out),
+        Part::Tint(p) => cells::tint(p, stage, ms, out),
+        Part::Void(p) => cells::void(p, stage, ms, out),
+        Part::Steps(p) => cells::steps(p, index, stage, ms, out),
         // Not drawn by this beat.
-        Part::Spray(_)
-        | Part::Converge(_)
-        | Part::Ripple(_)
-        | Part::Sink(_)
-        | Part::Flash(_)
-        | Part::Void(_)
-        | Part::Steps(_)
-        | Part::Tint(_)
-        | Part::Actor(_) => {}
+        Part::Actor(_) => {}
     }
+}
+
+/// A screen position rounded to its cell, halves up as the mockups round.
+pub(crate) fn cell_at(place: Point, x: f32, y: f32) -> Point {
+    place.offset((x + 0.5).floor() as i32, (y + 0.5).floor() as i32)
+}
+
+/// A tint of a cell's own colours toward `fg` and `bg` by `share`, drawn
+/// only where the player sees, the glyph left alone unless given.
+pub(crate) fn tinted(at: Point, glyph: Option<char>, fg: Option<Rgb>, bg: Option<Rgb>, share: f32) -> Spark {
+    let color = |c: Rgb| Color::srgb_u8(c.r, c.g, c.b);
+    let tint = Tinge { fg: fg.map(color), bg: bg.map(color), share };
+    Spark { at, glyph: glyph.unwrap_or(' '), keep: glyph.is_none(), sighted: true, tint: Some(tint), ..Spark::default() }
 }
 
 /// The colour `f` of the way along a ramp, from nought to one: its colours
@@ -303,6 +431,24 @@ pub(crate) mod tests {
         }
     }
 
+    /// The walls read when a look is cued are those round where something
+    /// is thrown or opens, as far as it can go and never past the reach,
+    /// and none for a look that throws nothing.
+    #[test]
+    fn the_walls_read_are_round_what_is_thrown_as_far_as_it_reaches() {
+        let walls = |parts: &str| {
+            let looks = looks(&format!(r#"[(name: "w", parts: [{parts}])]"#));
+            let mut scene = on_path(east(5));
+            scene.read_walls(looks.get(looks.iter().next().unwrap().0), |p| p.y == 2 || p.x == 30);
+            scene.walls
+        };
+        let spray = walls("Spray(on: Stop, count: 3, speed: (100, 100), life: (200, 200), glyphs: ['*'], colors: [(r: 1, g: 1, b: 1)])");
+        assert_eq!(spray, (3..=7).map(|x| Point::new(x, 2)).collect(), "two cells round the stop, as far as ten a second goes in a fifth");
+        let far = walls("Spray(on: Stop, count: 3, speed: (1000, 1000), life: (5000, 5000), glyphs: ['*'], colors: [(r: 1, g: 1, b: 1)])");
+        assert!(far.iter().all(|p| chebyshev(*p, Point::new(5, 0)) <= REACH) && !far.contains(&Point::new(30, 0)), "never past the reach");
+        assert!(walls("Tint(on: Stop, bg: (r: 1, g: 1, b: 1), percent: 50, ms: 100)").is_empty(), "nothing read for a tint");
+    }
+
     /// A player with sight `sight` on open ground, a look in `text`
     /// registered, the clock ten milliseconds a frame: the app, where the
     /// player stands, and the look.
@@ -348,16 +494,14 @@ pub(crate) mod tests {
     /// Through the plugin: a look's user that moves while it plays and then
     /// is gone is held at the last cell it was followed to, never back at
     /// the cell the look was cued from, and the look plays on without a
-    /// panic, its path still drawn.
+    /// panic, its path still drawn and its flash on the user drawn there.
     #[test]
     fn a_part_on_an_actor_that_despawns_keeps_its_last_cell() {
-        let (mut app, start, _, look) = playing(GLOWING, 8, false);
+        let (mut app, start, _, look) = playing(FOLLOWING, 8, false);
         let (cued_at, moved_to) = (start.offset(0, 2), start.offset(1, 3));
         let who = app.world_mut().spawn((Actor, Position(cued_at), crate::map_view::Glyph::new('c', Color::WHITE))).id();
         let path: Vec<Point> = (1..=4).map(|x| start.offset(x, 0)).collect();
-        let mut cued = cue(look, who, cued_at, path.clone());
-        cued.actor = who;
-        app.world_mut().write_message(cued);
+        app.world_mut().write_message(cue(look, who, cued_at, path.clone()));
         app.update();
         app.world_mut().get_mut::<Position>(who).unwrap().0 = moved_to;
         app.update();
@@ -370,12 +514,18 @@ pub(crate) mod tests {
             .playing
             .iter()
             .flat_map(|(a, _)| a.steps.iter())
-            .filter_map(|s| if let Beat::Look(LookBeat { staged: Some(staged), .. }) = s { Some(Stage { staged, at: &fixed }.places(On::User)) } else { None })
+            .filter_map(|s| if let Beat::Look(LookBeat { staged: Some(staged), .. }) = s { Some(Stage::new(staged, &fixed).places(On::User)) } else { None })
             .flatten()
             .collect();
         assert_eq!(users, [moved_to], "where it was last followed to, not where the look was cued");
         assert!(path.iter().all(|p| drawn_at(&app, *p).glyph == '='), "and the look plays on");
+        assert_eq!(drawn_at(&app, moved_to).glyph, '!', "its flash on the user drawn where it was last followed to");
+        assert_eq!(drawn_at(&app, cued_at).glyph, '.', "and not where it was cued");
     }
+
+    /// A long-lived path, and a long flash on whoever used it.
+    const FOLLOWING: &str = r#"[(name: "follow", parts: [Path(pace: 10, glyphs: ['='], colors: [(r: 255, g: 255, b: 255)], life: 2000),
+        Flash(on: User, glyph: '!', fg: (r: 255, g: 0, b: 0), ms: 2000)])]"#;
 
     /// A long-lived path that lights every cell it reaches.
     const GLOWING: &str = r#"[(name: "glow", parts: [Path(pace: 10, glyphs: ['='], colors: [(r: 255, g: 255, b: 255)], life: 2000,

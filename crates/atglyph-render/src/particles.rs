@@ -364,6 +364,22 @@ pub(crate) struct Spark {
     /// look's are; the engine's own flights and bursts are drawn anywhere
     /// the map is.
     pub sighted: bool,
+    /// With one, the cell's own colours are mixed toward its colours by
+    /// its share, for what tints a cell rather than covering it, and
+    /// `color`, `bg`, `glow` and `faded` are unused.
+    pub tint: Option<Tinge>,
+}
+
+/// A cell's own colours mixed toward others: each colour given is reached
+/// at a share of one, and a colour not given is left as the cell has it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Tinge {
+    /// The foreground mixed toward, if any.
+    pub fg: Option<Color>,
+    /// The background mixed toward, if any.
+    pub bg: Option<Color>,
+    /// How far, from nought to one.
+    pub share: f32,
 }
 
 /// Steps played one after another on one map.
@@ -676,20 +692,6 @@ impl Cues<'_, '_> {
         }
     }
 
-    /// The cells within reach of a branch off `path` that a body could not
-    /// stand on, as the map is now: where a look's branches stop.
-    fn walls(&self, def: &atglyph_rules::LookDef, path: &[Point]) -> std::collections::BTreeSet<Point> {
-        // Bounded as the loader bounds a fork, whatever the look says.
-        let reach = def.path().and_then(|p| p.forks.as_ref()).map_or(0, |f| f.length.min(atglyph_rules::look::MAX_FORK_LENGTH) as i32);
-        if reach == 0 {
-            return Default::default();
-        }
-        path.iter()
-            .flat_map(|c| (-reach..=reach).flat_map(move |dy| (-reach..=reach).map(move |dx| c.offset(dx, dy))))
-            .filter(|p| !self.map.is_walkable(*p))
-            .collect()
-    }
-
     /// The beat a cue plays as.
     fn beat(&self, cue: &Cue) -> Beat {
         match cue {
@@ -712,8 +714,18 @@ impl Cues<'_, '_> {
                 // A look the game never registered, or a style that takes no
                 // time, plays nothing and holds nothing.
                 let def = self.registries.as_deref().and_then(|r| r.looks.try_get(*look)).filter(|_| self.style.takes_time());
-                let walls = def.map_or_else(Default::default, |def| self.walls(def, path));
-                let scene = Scene { user: Some(*user), origin: *origin, path: path.clone(), stop: *stop, struck: struck.clone(), cells: cells.clone(), walls };
+                let mut scene = Scene {
+                    user: Some(*user),
+                    origin: *origin,
+                    path: path.clone(),
+                    stop: *stop,
+                    struck: struck.clone(),
+                    cells: cells.clone(),
+                    ..Scene::default()
+                };
+                if let Some(def) = def {
+                    scene.read_walls(def, |p| !self.map.is_walkable(p));
+                }
                 Beat::Look(LookBeat::new(*look, def, *phase, scene))
             }
         }
@@ -823,6 +835,17 @@ pub(crate) fn draw_particles(
         let Some(mut cell) = view.get(&terminal, spark.at) else { continue };
         if !spark.keep {
             cell.glyph = spark.glyph;
+        }
+        if let Some(tint) = spark.tint {
+            let share = tint.share.clamp(0.0, 1.0);
+            if let Some(fg) = tint.fg {
+                cell.fg = cell.fg.mix(&fg, share);
+            }
+            if let Some(bg) = tint.bg {
+                cell.bg = cell.bg.mix(&bg, share);
+            }
+            view.set(&mut terminal, spark.at, cell);
+            continue;
         }
         if let Some(bg) = spark.bg {
             cell.bg = bg;
