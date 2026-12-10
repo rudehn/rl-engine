@@ -190,13 +190,22 @@ pub struct PathLight {
     pub strength: u8,
 }
 
+/// The most forks a path may have at once: each is picked again every
+/// reroll, so more crowd a trail into a smear; Delve's lightning has 4.
+pub const MAX_FORKS: u32 = 16;
+
+/// The longest a fork may be, in cells: past that it is a second path
+/// rather than a branch, and it bounds the cells round a path the renderer
+/// reads for where a branch may go; Delve's lightning's are 2.
+pub const MAX_FORK_LENGTH: u32 = 8;
+
 /// Short side branches off the cells a path has reached.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Forks {
-    /// How many at most at once.
+    /// How many at most at once, at most [`MAX_FORKS`].
     pub count: u32,
-    /// Cells long, at most.
+    /// Cells long, at most; at most [`MAX_FORK_LENGTH`].
     pub length: u32,
     /// Milliseconds one lives.
     pub life: u32,
@@ -794,6 +803,11 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             out.push(format!("its {what} is {n} percent, above 100"));
         }
     };
+    let reach = |out: &mut Vec<String>, what: &str, radius: u32| {
+        if radius == 0 {
+            out.push(format!("its {what} reaches no cell, a radius of 0; leave it out instead"));
+        }
+    };
     let start = part.start();
     if start.at != Moment::Begin && !has_path {
         out.push(format!("it starts at {:?}, a moment of the path's head, and the look has no Path", start.at));
@@ -814,15 +828,23 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             percent(out, "flicker", p.flicker);
             if let Some(forks) = &p.forks {
                 ramp(out, "forks' colors", forks.colors.is_empty());
+                if forks.count > MAX_FORKS {
+                    out.push(format!("its forks number {}, above the {MAX_FORKS} a trail can show", forks.count));
+                }
+                if forks.length > MAX_FORK_LENGTH {
+                    out.push(format!("its forks are {} cells long, above the {MAX_FORK_LENGTH} a branch can be", forks.length));
+                }
             }
             if let Some(light) = p.light {
                 if light.every == 0 {
                     out.push("its light is on every 0th cell, which is none; leave it out instead".to_string());
                 }
                 percent(out, "light's strength", light.strength);
+                reach(out, "light", light.radius);
             }
             if let Some(light) = p.head_light {
                 percent(out, "head light's strength", light.strength);
+                reach(out, "head light", light.radius);
             }
         }
         Part::Spray(p) => {
@@ -844,6 +866,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             ramp(out, "colors", p.colors.is_empty());
             if let Some(light) = p.light {
                 percent(out, "light's strength", light.strength);
+                reach(out, "light", light.radius);
             }
         }
         Part::Converge(p) => {
@@ -854,6 +877,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             ramp(out, "colors", p.colors.is_empty());
             if let Some(light) = p.light {
                 percent(out, "light's strength", light.strength);
+                reach(out, "light", light.radius);
             }
         }
         Part::Ripple(p) => {
@@ -887,6 +911,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             }
             if let Some(light) = p.light {
                 percent(out, "light's strength", light.strength);
+                reach(out, "light", light.radius);
             }
         }
         Part::Void(p) => percent(out, "hides_at", p.hides_at),
@@ -1111,6 +1136,40 @@ mod tests {
         assert!(lines[2].starts_with("idle: part 2 (Steps): ") && lines[2].contains("no parts"), "{}", lines[2]);
         assert!(lines[3].starts_with("shrink: part 1 (Ripple): ") && lines[3].contains("shrink"), "{}", lines[3]);
         assert!(lines[4].starts_with("blank: part 1 (Flash): ") && lines[4].contains("shows nothing"), "{}", lines[4]);
+    }
+
+    /// A path's forks are refused past the most a trail can show at once
+    /// and past the longest a branch can be, each naming the bound.
+    #[test]
+    fn forks_past_their_bounds_are_refused() {
+        let path = |forks: &str| format!(r#"[(name: "p", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9, forks: {forks})])]"#);
+        let refused = |text: String| match load(&text, &Names::new()) {
+            Err(ContentError::Invalid(lines)) => lines,
+            other => panic!("refused: {other:?}"),
+        };
+        let many = refused(path(r#"(count: 17, length: 2, life: 9, colors: [(r: 1, g: 2, b: 3)])"#));
+        assert!(many.len() == 1 && many[0].starts_with("p: part 1 (Path): ") && many[0].contains("17") && many[0].contains("16"), "{many:?}");
+        let long = refused(path(r#"(count: 4, length: 9, life: 9, colors: [(r: 1, g: 2, b: 3)])"#));
+        assert!(long.len() == 1 && long[0].contains("9 cells long") && long[0].contains('8'), "{long:?}");
+        assert!(load(&path(r#"(count: 16, length: 8, life: 9, colors: [(r: 1, g: 2, b: 3)])"#), &Names::new()).is_ok(), "the bounds themselves load");
+    }
+
+    /// A light of no radius reaches no cell and is refused, wherever a
+    /// light is written.
+    #[test]
+    fn a_light_of_no_radius_is_refused() {
+        let text = r#"[
+            (name: "trail", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9, light: (every: 1, color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
+            (name: "head", parts: [Path(pace: 5, glyphs: ['-'], colors: [(r: 1, g: 2, b: 3)], life: 9, head_light: (color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
+            (name: "flash", parts: [Flash(on: Origin, ms: 60, light: (color: (r: 1, g: 2, b: 3), radius: 0, strength: 50))]),
+        ]"#;
+        let Err(ContentError::Invalid(lines)) = load(text, &Names::new()) else { panic!("the file is refused") };
+        assert_eq!(lines.len(), 3, "{lines:#?}");
+        assert!(lines.iter().all(|l| l.contains("radius of 0")), "{lines:#?}");
+        assert!(
+            lines[0].starts_with("trail: ") && lines[1].starts_with("head: ") && lines[1].contains("head light") && lines[2].starts_with("flash: "),
+            "{lines:#?}"
+        );
     }
 
     /// An ability's look is a look's name, resolved at load, or the inline

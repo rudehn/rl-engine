@@ -36,7 +36,8 @@
 //! played from the game's `looks.ron` over the cue's anchors, each frame a
 //! function of the time alone. What it draws lands only on cells the
 //! player sees now, and the light it sheds is added to the screen round
-//! it, never to `Lighting`, as a [`Flare`]'s is.
+//! it, never to `Lighting`, as a [`Flare`]'s is. With no player
+//! `Viewshed`, nothing is seen, so a named look draws nothing.
 //!
 //! Everything is drawn from the wall clock, so a frame that comes late
 //! shows a later moment rather than a slower one, and a still frame costs
@@ -478,6 +479,23 @@ impl Particles {
         fronts
     }
 
+    /// Moves the cell each named look's user is anchored to to where it is
+    /// followed now, so a look whose user dies or leaves keeps the last cell
+    /// it was followed to, rather than jumping back to where it was cued.
+    /// Only a named look's: the engine's own beats play as they always have.
+    fn follow(&mut self, at: &Resolve<'_>) {
+        for (animation, _) in &mut self.playing {
+            for step in &mut animation.steps {
+                if let Beat::Look(LookBeat { staged: Some(staged), .. }) = step
+                    && let Some(user) = &mut staged.scene.user
+                    && user.follow.is_some()
+                {
+                    user.at = at(user);
+                }
+            }
+        }
+    }
+
     /// The lights every animation on `map` sheds at `now`, one not yet
     /// begun taken to begin `now`, as the frame drawn next will begin it.
     pub(crate) fn lights(&self, now: f32, map: MapId, at: &Resolve<'_>) -> Vec<Shed> {
@@ -516,6 +534,7 @@ impl Particles {
     /// ones that have finished.
     pub(crate) fn frame(&mut self, now: f32, map: MapId, at: &Resolve<'_>) -> Vec<Spark> {
         self.playing.retain(|(animation, _)| animation.map == map);
+        self.follow(at);
         let mut sparks = Vec::new();
         for (animation, began) in &mut self.playing {
             let began = *began.get_or_insert(now);
@@ -660,7 +679,8 @@ impl Cues<'_, '_> {
     /// The cells within reach of a branch off `path` that a body could not
     /// stand on, as the map is now: where a look's branches stop.
     fn walls(&self, def: &atglyph_rules::LookDef, path: &[Point]) -> std::collections::BTreeSet<Point> {
-        let reach = def.path().and_then(|p| p.forks.as_ref()).map_or(0, |f| f.length.min(i32::MAX as u32) as i32);
+        // Bounded as the loader bounds a fork, whatever the look says.
+        let reach = def.path().and_then(|p| p.forks.as_ref()).map_or(0, |f| f.length.min(atglyph_rules::look::MAX_FORK_LENGTH) as i32);
         if reach == 0 {
             return Default::default();
         }
@@ -767,27 +787,16 @@ pub(crate) fn draw_look_lights(
     }
     let Ok(viewshed) = player.single() else { return };
     let at = |anchor: &Anchor| followed(anchor, &sliding, &positions);
-    let mut glow: std::collections::BTreeMap<Point, [f32; 3]> = std::collections::BTreeMap::new();
+    let mut glow = crate::flare::Glow::default();
     for shed in particles.lights(time.elapsed_secs(), map.current(), &at) {
-        let c = Color::srgb_u8(shed.color.r, shed.color.g, shed.color.b).to_linear();
         let reach = shed.radius as f32 / 10.0;
         let r = reach.ceil() as i32;
         for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))) {
             // Falling linearly to nothing at its radius.
-            let share = shed.strength * (1.0 - ((dx * dx + dy * dy) as f32).sqrt() / reach);
-            if share > 0.0 {
-                let g = glow.entry(shed.at.offset(dx, dy)).or_default();
-                g[0] += c.red * share;
-                g[1] += c.green * share;
-                g[2] += c.blue * share;
-            }
+            glow.add(shed.at.offset(dx, dy), shed.color, shed.strength * (1.0 - ((dx * dx + dy * dy) as f32).sqrt() / reach));
         }
     }
-    for (p, glow) in glow {
-        let Some(cell) = view.get(&terminal, p).filter(|_| viewshed.can_see(p)) else { continue };
-        view.wash(&mut terminal, p, crate::flare::lit_by(cell.bg, glow));
-        view.put(&mut terminal, p, cell.glyph, crate::flare::lit_by(cell.fg, glow));
-    }
+    glow.draw(&mut terminal, &view, |p| viewshed.can_see(p));
 }
 
 /// Paints whatever is playing over the map, keeping each cell's

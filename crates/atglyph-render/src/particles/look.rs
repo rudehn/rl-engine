@@ -257,7 +257,7 @@ pub(crate) mod tests {
     use bevy::prelude::*;
 
     use crate::map_view::MapView;
-    use crate::particles::ParticlesPlugin;
+    use crate::particles::{Beat, Particles, ParticlesPlugin};
     use crate::terminal::{Cell, Terminal};
 
     /// Every anchor where it was written.
@@ -285,23 +285,6 @@ pub(crate) mod tests {
     /// A scene with only a path.
     pub(crate) fn on_path(path: Vec<Point>) -> Scene {
         Scene { stop: path.last().copied(), path, ..Scene::default() }
-    }
-
-    /// A part on the user follows them, and once they have died or left
-    /// keeps the cell its anchor was written with, so it neither panics nor
-    /// jumps; the frame draws on as before.
-    #[test]
-    fn a_part_on_an_actor_that_despawns_keeps_its_last_cell() {
-        let who = Entity::from_bits(5);
-        let written = Point::new(0, 0);
-        let scene = Scene { user: Some(Anchor::on(who, written)), ..on_path(east(4)) };
-        let beat = beat(r#"[(name: "z", parts: [Path(pace: 100, glyphs: ['-'], colors: [(r: 255, g: 255, b: 255)], life: 500)])]"#, LookPhase::Flight, scene);
-        let staged = beat.staged.as_deref().expect("staged");
-        let moved = |a: &Anchor| if a.follow == Some(who) { Point::new(0, 3) } else { a.at };
-        assert_eq!(Stage { staged, at: &moved }.places(On::User), [Point::new(0, 3)], "followed while it stands");
-        // A resolver that finds the actor gone gives back the written cell.
-        assert_eq!(Stage { staged, at: &fixed }.places(On::User), [written], "the cell it was written with once gone");
-        assert_eq!(beat.frame(0.25, &moved), beat.frame(0.25, &fixed), "and the path draws the same either way");
     }
 
     /// A look with nothing to travel, a self-aimed use or one aimed at its
@@ -360,6 +343,38 @@ pub(crate) mod tests {
             actor: me,
             cue: Cue::Look { look, phase: LookPhase::Whole, user: Anchor::on(me, start), origin: start, path, stop, struck: Vec::new(), cells: Vec::new() },
         }
+    }
+
+    /// Through the plugin: a look's user that moves while it plays and then
+    /// is gone is held at the last cell it was followed to, never back at
+    /// the cell the look was cued from, and the look plays on without a
+    /// panic, its path still drawn.
+    #[test]
+    fn a_part_on_an_actor_that_despawns_keeps_its_last_cell() {
+        let (mut app, start, _, look) = playing(GLOWING, 8, false);
+        let (cued_at, moved_to) = (start.offset(0, 2), start.offset(1, 3));
+        let who = app.world_mut().spawn((Actor, Position(cued_at), crate::map_view::Glyph::new('c', Color::WHITE))).id();
+        let path: Vec<Point> = (1..=4).map(|x| start.offset(x, 0)).collect();
+        let mut cued = cue(look, who, cued_at, path.clone());
+        cued.actor = who;
+        app.world_mut().write_message(cued);
+        app.update();
+        app.world_mut().get_mut::<Position>(who).unwrap().0 = moved_to;
+        app.update();
+        app.world_mut().despawn(who);
+        for _ in 0..5 {
+            app.update();
+        }
+        let particles = app.world().resource::<Particles>();
+        let users: Vec<Point> = particles
+            .playing
+            .iter()
+            .flat_map(|(a, _)| a.steps.iter())
+            .filter_map(|s| if let Beat::Look(LookBeat { staged: Some(staged), .. }) = s { Some(Stage { staged, at: &fixed }.places(On::User)) } else { None })
+            .flatten()
+            .collect();
+        assert_eq!(users, [moved_to], "where it was last followed to, not where the look was cued");
+        assert!(path.iter().all(|p| drawn_at(&app, *p).glyph == '='), "and the look plays on");
     }
 
     /// A long-lived path that lights every cell it reaches.

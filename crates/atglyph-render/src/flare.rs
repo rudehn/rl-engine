@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use atglyph_bevy::prelude::*;
 use atglyph_core::Point;
+use atglyph_grid::Rgb;
 use bevy::prelude::*;
 
 use crate::map_view::MapView;
@@ -68,28 +69,60 @@ impl Lit {
 pub(crate) struct Flares(Vec<Lit>);
 
 impl Flares {
-    /// What every flare on `map` adds to each cell it reaches at `now`, in
-    /// linear channels, summed: the flares are lights, and lights add.
-    fn glow(&self, map: MapId, now: Duration) -> BTreeMap<Point, [f32; 3]> {
-        let mut glow: BTreeMap<Point, [f32; 3]> = BTreeMap::new();
+    /// What every flare on `map` adds to each cell it reaches at `now`.
+    fn glow(&self, map: MapId, now: Duration) -> Glow {
+        let mut glow = Glow::default();
         for lit in self.0.iter().filter(|l| l.map == map) {
-            let c = Color::srgb_u8(lit.flare.color.r, lit.flare.color.g, lit.flare.color.b).to_linear();
             for p in lit.reach() {
-                let s = lit.strength(p, now);
-                if s > 0.0 {
-                    let g = glow.entry(p).or_default();
-                    g[0] += c.red * s;
-                    g[1] += c.green * s;
-                    g[2] += c.blue * s;
-                }
+                glow.add(p, lit.flare.color, lit.strength(p, now));
             }
         }
         glow
     }
 }
 
+/// Light added to the screen, cell by cell, in linear channels, summed:
+/// lights add. What a flare and a named look's light both draw with.
+#[derive(Debug, Default)]
+pub(crate) struct Glow(BTreeMap<Point, [f32; 3]>);
+
+impl Glow {
+    /// Adds `share` of `color` to `p`; nothing for a share of nought or
+    /// less.
+    pub(crate) fn add(&mut self, p: Point, color: Rgb, share: f32) {
+        if share <= 0.0 {
+            return;
+        }
+        let c = Color::srgb_u8(color.r, color.g, color.b).to_linear();
+        let g = self.0.entry(p).or_default();
+        g[0] += c.red * share;
+        g[1] += c.green * share;
+        g[2] += c.blue * share;
+    }
+
+    /// Adds it to the glyph and background of every cell the map drew that
+    /// `shown` lets through.
+    pub(crate) fn draw(&self, terminal: &mut Terminal, view: &MapView, shown: impl Fn(Point) -> bool) {
+        for (&p, &glow) in &self.0 {
+            let Some(cell) = view.get(terminal, p).filter(|_| shown(p)) else { continue };
+            // Through the view's own writes, so a tile wider than a cell keeps
+            // its glyph centred across it.
+            view.wash(terminal, p, lit_by(cell.bg, glow));
+            view.put(terminal, p, cell.glyph, lit_by(cell.fg, glow));
+        }
+    }
+}
+
+impl std::ops::Index<&Point> for Glow {
+    type Output = [f32; 3];
+
+    fn index(&self, p: &Point) -> &[f32; 3] {
+        &self.0[p]
+    }
+}
+
 /// `c` with `glow` added to its linear channels, each at most full.
-pub(crate) fn lit_by(c: Color, glow: [f32; 3]) -> Color {
+fn lit_by(c: Color, glow: [f32; 3]) -> Color {
     let l = c.to_linear();
     Color::linear_rgba((l.red + glow[0]).min(1.0), (l.green + glow[1]).min(1.0), (l.blue + glow[2]).min(1.0), l.alpha)
 }
@@ -117,14 +150,8 @@ pub(crate) fn draw_flares(mut terminal: ResMut<Terminal>, mut flares: ResMut<Fla
         return;
     }
     let viewshed = player.single().ok();
-    for (p, glow) in flares.glow(here, now) {
-        let shown = map.stack(p).is_some() && (viewshed.is_some_and(|v| v.can_see(p)) || knowledge.is_explored(p));
-        let Some(cell) = view.get(&terminal, p).filter(|_| shown) else { continue };
-        // Through the view's own writes, so a tile wider than a cell keeps
-        // its glyph centred across it.
-        view.wash(&mut terminal, p, lit_by(cell.bg, glow));
-        view.put(&mut terminal, p, cell.glyph, lit_by(cell.fg, glow));
-    }
+    let shown = |p: Point| map.stack(p).is_some() && (viewshed.is_some_and(|v| v.can_see(p)) || knowledge.is_explored(p));
+    flares.glow(here, now).draw(&mut terminal, view, shown);
 }
 
 #[cfg(test)]

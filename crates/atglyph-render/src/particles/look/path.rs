@@ -7,7 +7,7 @@
 //! the path does not cover them.
 
 use atglyph_core::Point;
-use atglyph_rules::look::{On, PathPart};
+use atglyph_rules::look::{MAX_FORK_LENGTH, MAX_FORKS, On, PathPart};
 
 use super::{Shed, Shown, Stage, dimmed, ramp_color, ramp_glyph, unit};
 use crate::particles::Spark;
@@ -59,36 +59,38 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
     }
 }
 
-/// Short branches off the cells reached, picked afresh each quantum: each
-/// leaves a cell the head has passed, never the first, and steps to one
-/// side of the path, now and then forward with it, until its length or a
-/// cell nothing passes. Drawn while the cell it left lives its `life`.
+/// Short branches off the cells reached, picked afresh each quantum, as
+/// Delve's lightning mockup picks them: each leaves a cell the head has
+/// passed, from the second to the one before the last reached, once three
+/// are, and steps to one side of the path, now and then forward with it,
+/// for one cell up to its length. A cell of it is drawn while the path's
+/// cell it stands beside lives the fork's `life`, and not where nothing
+/// can stand, the branch going on past it.
 fn branches(forks: &atglyph_rules::look::Forks, index: usize, stage: &Stage<'_>, quantum: u64, reached: usize, age: &dyn Fn(usize) -> f32, out: &mut Shown) {
-    let scene = &stage.staged.scene;
+    let path = &stage.staged.scene.path;
     if reached < 3 || forks.length == 0 {
         return;
     }
-    for k in 0..forks.count {
+    for k in 0..forks.count.min(MAX_FORKS) {
         let pick = stage.pick(index, quantum, Point::new(k as i32, -1));
         let from = 1 + (pick % (reached as u64 - 2)) as usize;
-        let age = age(from);
-        if age < 0.0 || age >= forks.life as f32 {
-            continue;
-        }
-        let ahead = scene.path[from] - scene.path[from - 1];
+        let ahead = path[from] - path[from - 1];
         let ahead = Point::new(ahead.x.signum(), ahead.y.signum());
         let side = if pick >> 8 & 1 == 0 { Point::new(-ahead.y, ahead.x) } else { Point::new(ahead.y, -ahead.x) };
-        let color = ramp_color(&forks.colors, age / forks.life.max(1) as f32);
-        let mut at = scene.path[from];
-        for j in 0..1 + (pick >> 16) as u32 % forks.length {
-            let step = if pick >> (24 + j) & 1 == 1 { side + ahead } else { side };
+        let (mut at, mut along) = (path[from], from);
+        let length = 1 + (pick >> 16) % u64::from(forks.length.min(MAX_FORK_LENGTH));
+        for j in 0..length {
+            // A fresh pick a step, so a branch of any length is safe.
+            let forward = stage.pick(index, quantum, Point::new(k as i32, -2 - j as i32)) & 1 == 1;
+            let step = if forward { side + ahead } else { side };
             at += step;
-            if scene.walls.contains(&at) {
-                break;
+            along += usize::from(forward);
+            let age = if along < path.len() { age(along) } else { -1.0 };
+            if age < 0.0 || age >= forks.life as f32 || stage.staged.scene.walls.contains(&at) || path.contains(&at) {
+                continue;
             }
-            if !scene.path.contains(&at) {
-                out.sparks.push(Spark { at, glyph: slant(step), color, sighted: true, ..Spark::default() });
-            }
+            let color = ramp_color(&forks.colors, age / forks.life.max(1) as f32);
+            out.sparks.push(Spark { at, glyph: slant(step), color, sighted: true, ..Spark::default() });
         }
     }
 }
@@ -143,16 +145,16 @@ mod tests {
     #[test]
     fn a_paths_glyphs_reroll_every_reroll_ms_and_hold_between() {
         let glyphs = "'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'";
-        let long = r#", reroll: 40"#;
-        let text = format!(r#"[(name: "p", parts: [Path(pace: 10, glyphs: [{glyphs}], colors: [(r: 255, g: 255, b: 255)], life: 2000{long})])]"#);
-        let beat = beat(&text, LookPhase::Flight, on_path(east(8)));
-        let glyphs_at = |t: f32| beat.frame(t, &fixed).iter().map(|s| s.glyph).collect::<String>();
+        let reroll = r#", reroll: 40"#;
+        let text = format!(r#"[(name: "p", parts: [Path(pace: 10, glyphs: [{glyphs}], colors: [(r: 255, g: 255, b: 255)], life: 2000{reroll})])]"#);
+        let rerolled = beat(&text, LookPhase::Flight, on_path(east(8)));
+        let glyphs_at = |t: f32| rerolled.frame(t, &fixed).iter().map(|s| s.glyph).collect::<String>();
         // 120 to 159 ms is one quantum of 40.
         assert_eq!(glyphs_at(0.121), glyphs_at(0.158), "held within a reroll");
         let later: Vec<String> = (4..12).map(|q| glyphs_at(q as f32 * 0.04 + 0.001)).collect();
         assert!(later.iter().any(|g| *g != glyphs_at(0.121)), "picked again after one: {later:?}");
         let still = format!(r#"[(name: "p", parts: [Path(pace: 10, glyphs: [{glyphs}], colors: [(r: 255, g: 255, b: 255)], life: 2000)])]"#);
-        let still = super::super::tests::beat(&still, LookPhase::Flight, on_path(east(8)));
+        let still = beat(&still, LookPhase::Flight, on_path(east(8)));
         let picks = |t: f32| still.frame(t, &fixed).iter().map(|s| s.glyph).collect::<String>();
         assert_eq!(picks(0.1), picks(1.5), "never picked again with no reroll");
     }
