@@ -712,6 +712,19 @@ impl LookDef {
         (0..self.parts.len()).filter(|i| self.phase_of(*i) == phase).map(|i| self.end_ms(i, path_cells, cells).saturating_sub(from)).max().unwrap_or(0)
     }
 
+    /// Milliseconds `phase` holds what waits on it along a path of
+    /// `path_cells` and over `cells` listed cells: for the flight of a look
+    /// with a path, until the head arrives, since that is when the use
+    /// lands and its impact begins, a flight part that outlasts the arrival
+    /// playing on beside the impact; [`phase_ms`](Self::phase_ms)
+    /// otherwise.
+    pub fn hold_ms(&self, phase: LookPhase, path_cells: u32, cells: u32) -> u32 {
+        match phase {
+            LookPhase::Flight if self.path().is_some() => self.arrived_ms(path_cells),
+            _ => self.phase_ms(phase, path_cells, cells),
+        }
+    }
+
     /// Milliseconds from the look's start to when part `index` ends.
     fn end_ms(&self, index: usize, path_cells: u32, cells: u32) -> u32 {
         let part = &self.parts[index];
@@ -1209,10 +1222,21 @@ mod tests {
         assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 420);
         assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 230, "counted from the arrival");
         assert_eq!(blinking.phase_ms(LookPhase::Whole, 5, 0), blinking.duration_ms(5, 0));
+        // The use lands as the motes arrive, after the 160 wait and 5 cells
+        // at 7, and the converge plays then, the streak fading beside it.
+        assert_eq!(blinking.hold_ms(LookPhase::Flight, 5, 0), 160 + 35, "held until the head arrives, not until its trail fades");
+        assert_eq!(blinking.hold_ms(LookPhase::Impact, 5, 0), 230);
         assert!(blinking.plays_in(LookPhase::Flight) && blinking.plays_in(LookPhase::Impact) && blinking.plays_in(LookPhase::Whole));
 
         let lightning = looks.get(looks.expect("lightning"));
         assert!(!lightning.plays_in(LookPhase::Impact), "all of it plays with the path");
         assert_eq!(lightning.phase_ms(LookPhase::Impact, 10, 0), 0);
+        assert_eq!(lightning.hold_ms(LookPhase::Flight, 10, 0), 140, "its damage lands as its path arrives");
+
+        let flash = LookDef {
+            name: "flash".into(),
+            parts: vec![Part::Tint(Tint { start: Start::default(), on: On::Origin, fg: Some(white()), bg: None, percent: 50, ms: 100 })],
+        };
+        assert_eq!(flash.hold_ms(LookPhase::Flight, 0, 0), 100, "with no path, the flight holds until its parts end");
     }
 }

@@ -243,17 +243,22 @@ pub(crate) struct Slide {
 
 /// A named look, or one phase of it, as cued.
 ///
-/// Held for as long as its phase plays, so the turns wait on it as on any
-/// beat and a key skips it, and drawing nothing yet: its parts are drawn
-/// by the look player to come.
+/// Holds the turns for `hold`, as any beat does, and a key skips it:
+/// a flight phase until its path arrives, which is when the use lands
+/// and its impact begins, and any other phase until it ends. It draws for
+/// `draws`, so a flight's trail fading past the arrival plays on beside the
+/// impact with nothing waiting on it. Draws nothing yet: its parts are
+/// drawn by the look player to come.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LookBeat {
     /// The look.
     pub look: atglyph_rules::LookId,
     /// Which of its parts play.
     pub phase: atglyph_rules::LookPhase,
-    /// Seconds it plays.
-    pub secs: f32,
+    /// Seconds it holds the turns, and the next beat waits for it.
+    pub hold: f32,
+    /// Seconds it draws for from its start, never less than `hold`.
+    pub draws: f32,
 }
 
 /// One beat of an animation: what plays before the next begins.
@@ -280,7 +285,16 @@ impl Beat {
             Beat::Beam(b) if b.spans() => b.secs,
             Beat::Beam(_) => 0.0,
             Beat::Slide(s) => s.path.len().saturating_sub(1) as f32 * s.cell_secs,
-            Beat::Look(l) => l.secs,
+            Beat::Look(l) => l.hold,
+        }
+    }
+
+    /// How long it draws: as long as it plays, or for a look as long as its
+    /// parts draw, past the hold.
+    pub(crate) fn draws(&self) -> f32 {
+        match self {
+            Beat::Look(l) => l.draws.max(l.hold),
+            _ => self.duration(),
         }
     }
 
@@ -363,22 +377,38 @@ pub(crate) struct Animation {
 }
 
 impl Animation {
-    /// How long the whole thing plays.
+    /// How long the whole thing holds the turns: each step's hold in turn.
     pub(crate) fn duration(&self) -> f32 {
         self.steps.iter().map(Beat::duration).sum()
     }
 
-    /// What shows `t` seconds in, with the anchors where `at` puts them.
+    /// How long it draws for: until the last of its steps has drawn, a
+    /// look's trail past its hold included.
+    pub(crate) fn lasts(&self) -> f32 {
+        let mut begun = 0.0_f32;
+        let mut lasts = 0.0_f32;
+        for step in &self.steps {
+            lasts = lasts.max(begun + step.draws());
+            begun += step.duration();
+        }
+        lasts
+    }
+
+    /// What shows `t` seconds in, with the anchors where `at` puts them:
+    /// the step playing, and any before it still drawing past its hold.
     pub(crate) fn frame(&self, t: f32, at: &Resolve<'_>) -> Vec<Spark> {
+        let mut sparks = Vec::new();
         let mut begun = 0.0;
         for step in &self.steps {
-            let ends = begun + step.duration();
-            if t < ends {
-                return step.frame(t - begun, at);
+            if t < begun {
+                break;
             }
-            begun = ends;
+            if t < begun + step.draws() {
+                sparks.extend(step.frame(t - begun, at));
+            }
+            begun += step.duration();
         }
-        Vec::new()
+        sparks
     }
 }
 
@@ -392,7 +422,7 @@ impl Particles {
     /// Plays `animation` from the next frame drawn. One that would take no
     /// time is not played, and nothing waits on it.
     pub(crate) fn play(&mut self, animation: Animation) {
-        if animation.duration() > 0.0 {
+        if animation.lasts() > 0.0 {
             self.playing.push((animation, None));
         }
     }
@@ -466,7 +496,13 @@ impl Particles {
             let began = *began.get_or_insert(now);
             sparks.extend(animation.frame(now - began, at));
         }
-        self.playing.retain(|(animation, began)| began.is_none_or(|b| now - b < animation.duration()));
+        // Past its hold, what still draws holds nothing.
+        for (animation, began) in &mut self.playing {
+            if began.is_some_and(|b| now - b >= animation.duration()) {
+                animation.waits = false;
+            }
+        }
+        self.playing.retain(|(animation, began)| began.is_none_or(|b| now - b < animation.lasts()));
         sparks
     }
 }
@@ -616,8 +652,10 @@ impl Cues<'_, '_> {
                 // A look the game never registered, or a style that takes no
                 // time, plays nothing and holds nothing.
                 let def = self.registries.as_deref().and_then(|r| r.looks.try_get(*look)).filter(|_| self.style.takes_time());
-                let ms = def.map_or(0, |def| def.phase_ms(*phase, path.len() as u32, cells.len() as u32));
-                Beat::Look(LookBeat { look: *look, phase: *phase, secs: ms as f32 / 1000.0 })
+                let (path_cells, cells) = (path.len() as u32, cells.len() as u32);
+                let hold = def.map_or(0, |def| def.hold_ms(*phase, path_cells, cells));
+                let draws = def.map_or(0, |def| def.phase_ms(*phase, path_cells, cells));
+                Beat::Look(LookBeat { look: *look, phase: *phase, hold: hold as f32 / 1000.0, draws: draws as f32 / 1000.0 })
             }
         }
     }
@@ -1395,10 +1433,13 @@ mod tests {
         let particles = app.world().resource::<Particles>();
         let [(animation, _)] = particles.playing.as_slice() else { panic!("one animation: {:?}", particles.playing) };
         assert_eq!(animation.map, here, "on the map it was cued on");
-        let secs: Vec<f32> = animation.steps.iter().map(Beat::duration).collect();
-        // Three cells at a tenth, the last living a twentieth more; then
+        let holds: Vec<f32> = animation.steps.iter().map(Beat::duration).collect();
+        let draws: Vec<f32> = animation.steps.iter().map(Beat::draws).collect();
+        // The flight holds until the head has crossed three cells at a
+        // tenth, and draws on while the last lives a twentieth more; then
         // the flash alone; then the two, the flash once the head arrives.
-        assert_eq!(secs, [0.35, 0.3, 0.6], "each phase timed by its own parts");
+        assert_eq!(holds, [0.3, 0.3, 0.6], "the flight held until its path arrives, the others until they end");
+        assert_eq!(draws, [0.35, 0.3, 0.6], "the flight's trail drawn on past the arrival");
         assert!(animation.waits && app.world().resource::<CueWait>().is_waiting(), "holding the turns as any cue does");
 
         let mut particles = app.world_mut().resource_mut::<Particles>();
@@ -1406,12 +1447,30 @@ mod tests {
         assert!(!particles.is_playing(), "dropped with the map");
     }
 
+    /// A flight phase holds the turns until its path arrives, which is
+    /// when the use lands, and what outlasts the arrival, the trail
+    /// fading, plays on beside what follows with nothing waiting on it.
+    #[test]
+    fn a_flight_phase_holds_until_its_path_arrives_and_its_trail_plays_on_unwaited() {
+        let flight = LookBeat { look: atglyph_rules::LookId::from_raw(0), phase: atglyph_rules::LookPhase::Flight, hold: 0.3, draws: 0.35 };
+        let mut particles = Particles::default();
+        particles.play(Animation { map: MapId::ZERO, steps: vec![Beat::Look(flight)], waits: true });
+        particles.frame(10.0, MapId::ZERO, &fixed);
+        assert!(particles.is_waited_on(), "held while the head travels");
+        particles.frame(10.31, MapId::ZERO, &fixed);
+        assert!(particles.is_playing() && !particles.is_waited_on(), "arrived: the trail plays on, and nothing waits on it");
+        particles.frame(10.36, MapId::ZERO, &fixed);
+        assert!(!particles.is_playing(), "and it is gone once the trail has faded");
+    }
+
     /// The player presses a key while a use in a named look flies: the
     /// flight phase is skipped and the use lands in the frame the key is
-    /// read, and its impact phase is then played, cued as it landed, and
-    /// waited on as any cue is.
+    /// read, and its impact phase is then played, cued as it landed and
+    /// marked as waited on. The key runs the turns through to the player's
+    /// turn, so the impact does not hold the loop: the same as today's
+    /// burst after a skipped flight, which does not hold it either.
     #[test]
-    fn a_key_during_a_flight_phase_lands_the_use_and_holds_the_impact() {
+    fn a_key_during_a_flight_phase_lands_the_use_and_plays_the_impact() {
         use atglyph_core::{GridRect, RunSeed};
         use atglyph_rules::LookPhase;
         let mut app = atglyph_bevy::testing::headless_app();
