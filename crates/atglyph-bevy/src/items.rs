@@ -2250,10 +2250,10 @@ mod aimed {
         /// A thing in the player's bag doing `triggers`, with three charges
         /// kept when spent.
         fn carry(&mut self, triggers: &str) -> Entity {
-            let specs: Vec<atglyph_rules::TriggerSpec> = atglyph_rules::Names::new().load_list(triggers).expect("the triggers parse");
             let built = {
                 let world = self.app.world();
                 let names = world.resource::<Registries>().names();
+                let specs: Vec<atglyph_rules::TriggerSpec> = names.load_list(triggers).expect("the triggers parse");
                 Triggers::build(&specs, &[], world.resource::<TriggerKinds>(), world.resource::<EffectKinds>(), &names).expect("the triggers build")
             };
             let thing = self.app.world_mut().spawn((Item, Name::new("rod"), built, Consumable::new(3, WhenEmpty::Kept))).id();
@@ -2453,6 +2453,52 @@ mod aimed {
                 assert_eq!(rig.cues(), vec![out], "once, to the body it lands on");
             }
         }
+    }
+
+    /// Watched, a use aimed somewhere in a named look cues the look's
+    /// flight phase as it is made, in place of a flight, and waits in the
+    /// air until it has played; it then lands, cueing the impact phase in
+    /// place of a burst, as an ability in a named look does.
+    #[test]
+    fn an_aimed_use_with_a_named_look_cues_both_phases() {
+        let mut rig = Rig::new();
+        let looks = atglyph_rules::look::load(
+            r#"[(name: "zap", parts: [
+                Path(pace: 10, glyphs: ['-'], colors: [(r: 255, g: 255, b: 255)], life: 40),
+                Flash(start: (at: Arrived), on: Stop, glyph: '*', ms: 60),
+            ])]"#,
+            &atglyph_rules::Names::new(),
+        )
+        .expect("the look loads");
+        let zap = looks.expect("zap");
+        rig.app.world_mut().resource_mut::<Registries>().looks = looks;
+        let rod = rig.carry(r#"[(on: "use", targeting: (mode: Bolt(range: 6)), look: "zap", effects: [(kind: "Harm", args: (kind: "kinetic", roll: "4"))])]"#);
+        let foe = rig.foe(3, 0);
+        let at = rig.start.offset(3, 0);
+        rig.cues();
+        rig.app.world_mut().resource_mut::<CueWait>().watch();
+
+        rig.act(UseItemAt { item: rod, at });
+        let (player, start) = (rig.player, rig.start);
+        let seen = |phase| Cue::Look {
+            look: zap,
+            phase,
+            user: Anchor::on(player, start),
+            origin: start,
+            path: vec![start.offset(1, 0), start.offset(2, 0), at],
+            stop: Some(at),
+            struck: vec![Anchor::on(foe, at)],
+            cells: vec![at],
+        };
+        assert_eq!(rig.cues(), vec![seen(atglyph_rules::LookPhase::Flight)], "the flight phase, and no flight");
+        let cue_wait = *rig.app.world().resource::<CueWait>();
+        assert!(cue_wait.is_waiting() && cue_wait.in_flight(), "held for it, with one in the air");
+        assert_eq!(rig.hp(foe), 20, "in the air");
+
+        rig.app.world_mut().resource_mut::<CueWait>().release();
+        rig.app.update();
+        assert_eq!(rig.hp(foe), 16, "played, it lands");
+        assert_eq!(rig.cues(), vec![seen(atglyph_rules::LookPhase::Impact)], "the impact phase as it lands, and no burst");
     }
 
     /// A trigger with no look shows nothing, aimed or not, so a use with no

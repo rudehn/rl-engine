@@ -30,10 +30,10 @@ use std::collections::BTreeMap;
 
 use atglyph_core::Point;
 use atglyph_grid::Footprint;
-use atglyph_rules::Names;
 use atglyph_rules::ability::AbilityId;
 use atglyph_rules::ability::RawValue;
 use atglyph_rules::ai::{ActorView, Expected, Prospect};
+use atglyph_rules::{LookDef, LookId, LookPhase, Names, Registry};
 use bevy::prelude::*;
 
 use crate::combat::DamageEvent;
@@ -163,6 +163,31 @@ impl Landing {
             _ => user,
         };
         Some(Cue::Burst { on: self.cells.iter().map(|c| self.anchor(world, *c)).collect(), look, from: Some(from) })
+    }
+
+    /// `phase` of the named look `look`, played over this landing: from
+    /// its user, along the cells it flew, to where it stopped, on whoever
+    /// it struck and over the cells it covered. What a game's own effect
+    /// cues a look by, changing `cells` to its own when it has some.
+    ///
+    /// One turned back whole runs its path out to the body that turned it
+    /// and home again, and stops on its user, as its flights are seen to.
+    pub fn look_cue(&self, world: &EffectWorld<'_, '_>, look: LookId, phase: LookPhase) -> Cue {
+        let mut path = self.path.clone();
+        let mut stop = self.landed_at;
+        if self.turned_back() && !self.path.is_empty() {
+            path.extend(self.path.iter().rev().skip(1).copied().chain([self.origin]));
+            stop = Some(self.origin);
+        }
+        let struck = self.targets.iter().filter_map(|t| world.position(*t).map(|at| Anchor::on(*t, at))).collect();
+        Cue::Look { look, phase, user: Anchor::on(self.user, self.origin), origin: self.origin, path, stop, struck, cells: self.cells.clone() }
+    }
+
+    /// [`look_cue`](Self::look_cue), when `look` is one of `looks` and has a
+    /// part that plays in `phase`: a look the drawer cannot find, or a
+    /// phase it has nothing in, is not cued, so nothing waits on it.
+    pub(crate) fn look_phase(&self, world: &EffectWorld<'_, '_>, looks: Option<&Registry<LookDef>>, look: LookId, phase: LookPhase) -> Option<Cue> {
+        looks.and_then(|looks| looks.try_get(look)).filter(|def| def.plays_in(phase)).map(|_| self.look_cue(world, look, phase))
     }
 }
 

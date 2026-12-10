@@ -241,6 +241,21 @@ pub(crate) struct Slide {
     pub cell_secs: f32,
 }
 
+/// A named look, or one phase of it, as cued.
+///
+/// Held for as long as its phase plays, so the turns wait on it as on any
+/// beat and a key skips it, and drawing nothing yet: its parts are drawn
+/// by the look player to come.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LookBeat {
+    /// The look.
+    pub look: atglyph_rules::LookId,
+    /// Which of its parts play.
+    pub phase: atglyph_rules::LookPhase,
+    /// Seconds it plays.
+    pub secs: f32,
+}
+
 /// One beat of an animation: what plays before the next begins.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Beat {
@@ -252,6 +267,8 @@ pub(crate) enum Beat {
     Beam(Beam),
     /// A slide.
     Slide(Slide),
+    /// A named look.
+    Look(LookBeat),
 }
 
 impl Beat {
@@ -263,6 +280,7 @@ impl Beat {
             Beat::Beam(b) if b.spans() => b.secs,
             Beat::Beam(_) => 0.0,
             Beat::Slide(s) => s.path.len().saturating_sub(1) as f32 * s.cell_secs,
+            Beat::Look(l) => l.secs,
         }
     }
 
@@ -294,7 +312,7 @@ impl Beat {
                 }
                 beam.frame(t, at)
             }
-            Beat::Slide(_) => Vec::new(),
+            Beat::Slide(_) | Beat::Look(_) => Vec::new(),
             Beat::Burst(burst) => {
                 if burst.secs <= 0.0 || t >= burst.duration() {
                     return Vec::new();
@@ -555,6 +573,7 @@ pub(crate) fn watch_unless_instant(style: Res<ParticleStyle>, mut cue_wait: ResM
 pub struct Cues<'w, 's> {
     cued: MessageReader<'w, 's, Cued>,
     abilities: Option<Res<'w, Abilities>>,
+    registries: Option<Res<'w, atglyph_bevy::Registries>>,
     map: Res<'w, WorldMap>,
     style: Res<'w, ParticleStyle>,
     glyphs: Query<'w, 's, &'static Glyph>,
@@ -570,7 +589,8 @@ impl Cues<'_, '_> {
             }
             LookOf::Item(item) => self.glyphs.get(item).map(|g| (g.ch, g.fg)).unwrap_or(self.style.plain),
             LookOf::Given(l) => given(l),
-            LookOf::Plain => self.style.plain,
+            // Drawn plain until the look player draws a named look's parts.
+            LookOf::Named(_) | LookOf::Plain => self.style.plain,
         }
     }
 
@@ -592,6 +612,13 @@ impl Cues<'_, '_> {
                 Beat::Burst(Burst { on: on.clone(), glyphs: glyphs.clone(), color, secs: self.style.burst_secs, from: *from, ring_secs: self.style.ring_secs })
             }
             Cue::Slide { who, path } => Beat::Slide(Slide { who: *who, path: path.clone(), cell_secs: self.style.slide_secs }),
+            Cue::Look { look, phase, path, cells, .. } => {
+                // A look the game never registered, or a style that takes no
+                // time, plays nothing and holds nothing.
+                let def = self.registries.as_deref().and_then(|r| r.looks.try_get(*look)).filter(|_| self.style.takes_time());
+                let ms = def.map_or(0, |def| def.phase_ms(*phase, path.len() as u32, cells.len() as u32));
+                Beat::Look(LookBeat { look: *look, phase: *phase, secs: ms as f32 / 1000.0 })
+            }
         }
     }
 }
@@ -1318,5 +1345,125 @@ mod tests {
             }
         }
         assert!(reflected > 0 && landed > 0, "both outcomes over forty seeds: {reflected} reflected, {landed} landed");
+    }
+
+    /// A bolt's named look for the tests of playing one: a path a tenth of
+    /// a second a cell, and a flash where it stops once it arrives.
+    const ZAP: &str = r#"[(name: "zap", parts: [
+        Path(pace: 100, glyphs: ['-'], colors: [(r: 255, g: 255, b: 255)], life: 50),
+        Flash(start: (at: Arrived), on: Stop, glyph: '*', ms: 300),
+    ])]"#;
+
+    fn zap() -> atglyph_rules::Registry<atglyph_rules::LookDef> {
+        atglyph_rules::look::load(ZAP, &atglyph_rules::Names::new()).expect("the look loads")
+    }
+
+    /// A look is played on the map it was cued on, timed by its phase,
+    /// and left behind with that map as every cue is: a player gone down
+    /// the stairs does not see it on the floor they arrive on.
+    #[test]
+    fn a_look_cued_on_another_map_is_dropped() {
+        use atglyph_core::GridRect;
+        use atglyph_rules::LookPhase;
+        let mut app = atglyph_bevy::testing::headless_app();
+        app.add_plugins((crate::map_view::MapViewPlugin::new(GridRect::new(0, 0, 40, 20)), ParticlesPlugin));
+        app.insert_resource(Terminal::new(40, 20, Vec2::ONE));
+        let looks = zap();
+        let look = looks.expect("zap");
+        app.world_mut().get_resource_or_init::<atglyph_bevy::Registries>().looks = looks;
+        let start = atglyph_bevy::testing::ground(&mut app);
+        let me = app.world_mut().spawn((Player, Position(start), Viewshed::new(8), RevealsMap)).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+
+        let path = vec![start.offset(1, 0), start.offset(2, 0), start.offset(3, 0)];
+        let cue = |phase| Cue::Look {
+            look,
+            phase,
+            user: Anchor::on(me, start),
+            origin: start,
+            path: path.clone(),
+            stop: Some(start.offset(3, 0)),
+            struck: Vec::new(),
+            cells: vec![start.offset(3, 0)],
+        };
+        for phase in [LookPhase::Flight, LookPhase::Impact, LookPhase::Whole] {
+            app.world_mut().write_message(Cued { actor: me, cue: cue(phase) });
+        }
+        app.update();
+        let here = app.world().resource::<WorldMap>().current();
+        let particles = app.world().resource::<Particles>();
+        let [(animation, _)] = particles.playing.as_slice() else { panic!("one animation: {:?}", particles.playing) };
+        assert_eq!(animation.map, here, "on the map it was cued on");
+        let secs: Vec<f32> = animation.steps.iter().map(Beat::duration).collect();
+        // Three cells at a tenth, the last living a twentieth more; then
+        // the flash alone; then the two, the flash once the head arrives.
+        assert_eq!(secs, [0.35, 0.3, 0.6], "each phase timed by its own parts");
+        assert!(animation.waits && app.world().resource::<CueWait>().is_waiting(), "holding the turns as any cue does");
+
+        let mut particles = app.world_mut().resource_mut::<Particles>();
+        assert!(particles.frame(0.0, MapId(here.0 + 1), &fixed).is_empty());
+        assert!(!particles.is_playing(), "dropped with the map");
+    }
+
+    /// The player presses a key while a use in a named look flies: the
+    /// flight phase is skipped and the use lands in the frame the key is
+    /// read, and its impact phase is then played, cued as it landed, and
+    /// waited on as any cue is.
+    #[test]
+    fn a_key_during_a_flight_phase_lands_the_use_and_holds_the_impact() {
+        use atglyph_core::{GridRect, RunSeed};
+        use atglyph_rules::LookPhase;
+        let mut app = atglyph_bevy::testing::headless_app();
+        app.add_plugins((crate::map_view::MapViewPlugin::new(GridRect::new(0, 0, 40, 20)), ParticlesPlugin, atglyph_bevy::testing::KeyScriptPlugin));
+        app.add_plugins((FovPlugin, CombatPlugin, MindsPlugin, AbilitiesPlugin));
+        app.add_engine_effects();
+        app.insert_resource(Terminal::new(40, 20, Vec2::ONE));
+        let start = atglyph_bevy::testing::ground(&mut app);
+        let sides = atglyph_bevy::testing::two_sides(&mut app);
+        app.insert_resource(atglyph_bevy::Seed(RunSeed(1)));
+        let looks = zap();
+        let kinds = atglyph_rules::Registry::from_defs(vec![atglyph_rules::DamageKind::new("kinetic")]).unwrap();
+        let abilities = Abilities::load(
+            r#"#![enable(implicit_some)] [(name: "zap", look: "zap", mode: Bolt(range: 8), effects: [(kind: "Harm", args: (kind: "kinetic", roll: "1"))])]"#,
+            app.world().resource::<EffectKinds>(),
+            &atglyph_rules::Names::new().damage_kinds(&kinds).looks(&looks),
+        )
+        .expect("the zap loads");
+        let zap = abilities.expect("zap");
+        app.world_mut().get_resource_or_init::<atglyph_bevy::Registries>().looks = looks;
+        app.insert_resource(abilities);
+        let me = app
+            .world_mut()
+            .spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), RevealsMap, Health::full(30), Faction(sides.ours), Grants(vec![zap])))
+            .id();
+        let there = start.offset(3, 0);
+        let them = app.world_mut().spawn((Actor, Blocks, Position(there), Health::full(30), Faction(sides.theirs))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        assert!(app.world().get::<MyTurn>(me).is_some(), "the caster holds the turn");
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: zap, aim: there }));
+        app.update();
+        let phases = |app: &App| -> Vec<(LookPhase, bool)> {
+            let particles = app.world().resource::<Particles>();
+            particles
+                .playing
+                .iter()
+                .flat_map(|(a, _)| a.steps.iter().filter_map(move |s| if let Beat::Look(l) = s { Some((l.phase, a.waits)) } else { None }))
+                .collect()
+        };
+        let hp = |app: &App| app.world().get::<Health>(them).unwrap().current;
+        assert_eq!(phases(&app), [(LookPhase::Flight, true)], "the flight phase plays, and is waited on");
+        assert!(app.world().resource::<CueWait>().in_flight(), "with the use in the air");
+        assert_eq!(hp(&app), 30, "not yet landed");
+
+        app.world_mut().resource_mut::<atglyph_bevy::testing::KeyScript>().press(KeyCode::KeyH);
+        app.update();
+        assert_eq!(hp(&app), 29, "the key landed it");
+        assert!(!app.world().resource::<CueWait>().in_flight(), "nothing in the air");
+        assert_eq!(phases(&app), [(LookPhase::Impact, true)], "the flight dropped, and the impact played as it landed, waited on");
+        assert!(app.world().get::<MyTurn>(me).is_some(), "and the player holds its turn in the frame the key was read");
     }
 }

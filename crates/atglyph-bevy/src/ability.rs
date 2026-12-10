@@ -25,7 +25,7 @@ use atglyph_core::Point;
 use atglyph_grid::{Footprint, TargetMode, burst};
 use atglyph_rules::ability::{AbilityDef, AbilityId, Aim, Blocked, Cost, Gates, Purse, Targeting, aim_blocked, blocked};
 use atglyph_rules::ai::{ActorView, Expected, UseKey, UseView};
-use atglyph_rules::{Names, Registry, Relation, StatId, Statuses, TagId};
+use atglyph_rules::{LookDef, LookPhase, LookRef, Names, Registry, Relation, StatId, Statuses, TagId};
 use bevy::prelude::*;
 use rand::Rng;
 
@@ -662,6 +662,7 @@ pub struct Catalog<'w> {
     turns: Res<'w, Turns>,
     cue_wait: ResMut<'w, CueWait>,
     airborne: ResMut<'w, Airborne<Landing>>,
+    registries: Option<Res<'w, Registries>>,
 }
 
 impl crate::cue::Lands for Landing {}
@@ -681,7 +682,8 @@ pub(crate) fn resolve_abilities(
     mut bystanders: Bystanders,
     mut world: EffectWorld,
 ) {
-    let Catalog { abilities, turns, mut cue_wait, mut airborne } = catalog;
+    let Catalog { abilities, turns, mut cue_wait, mut airborne, registries } = catalog;
+    let looks = registries.as_deref().map(|r| &r.looks);
     let now = turns.now();
     for intent in intents.read() {
         let user = intent.actor;
@@ -723,8 +725,14 @@ pub(crate) fn resolve_abilities(
 
         // The turn is spent on the cast. With something watching, a
         // projectile is seen to fly before it lands: what it does waits in
-        // the air for the first pass after the flight has been seen.
-        let flights = if def.shown { landing.flights(&world, LookOf::Ability(id)) } else { Vec::new() };
+        // the air for the first pass after the flight has been seen. One
+        // in a named look plays the look's flight phase instead, and waits
+        // on it the same way.
+        let flights = match def.look.and_then(LookRef::named) {
+            _ if !def.shown => Vec::new(),
+            Some(look) => landing.look_phase(&world, looks, look, LookPhase::Flight).into_iter().collect(),
+            None => landing.flights(&world, LookOf::Ability(id)),
+        };
         let landing = if flights.is_empty() {
             landing
         } else {
@@ -739,7 +747,7 @@ pub(crate) fn resolve_abilities(
                 Some(landing) => landing,
             }
         };
-        land(landing, &abilities, &mut world, &mut reports);
+        land(landing, &abilities, looks, &mut world, &mut reports);
         resolution.done_as(user, def.time, crate::turn::Pace::Cast);
     }
 }
@@ -755,9 +763,11 @@ pub(crate) fn land_abilities(
     mut turns: ResMut<Turns>,
     mut world: EffectWorld,
     mut reports: Reports,
+    registries: Option<Res<Registries>>,
 ) {
+    let looks = registries.as_deref().map(|r| &r.looks);
     for landing in airborne.landing(&mut cue_wait, &mut turns) {
-        land(landing, &abilities, &mut world, &mut reports);
+        land(landing, &abilities, looks, &mut world, &mut reports);
     }
 }
 
@@ -769,14 +779,19 @@ pub struct Reports<'w> {
     landed: MessageWriter<'w, LandedOn>,
 }
 
-/// Lands a use: the burst over the footprint, the effects, and the reports.
-fn land(landing: Landing, abilities: &Abilities, world: &mut EffectWorld<'_, '_>, reports: &mut Reports<'_>) {
+/// Lands a use: the burst over the footprint, or the impact phase of its
+/// named look, the effects, and the reports.
+fn land(landing: Landing, abilities: &Abilities, looks: Option<&Registry<LookDef>>, world: &mut EffectWorld<'_, '_>, reports: &mut Reports<'_>) {
     let user = landing.user;
     let Some(id) = landing.ability() else { return };
-    if abilities.get(id).shown
-        && let Some(burst) = landing.burst(world, LookOf::Ability(id))
-    {
-        world.cues.write(Cued { actor: user, cue: burst });
+    let def = abilities.get(id);
+    let seen = match def.look.and_then(LookRef::named) {
+        _ if !def.shown => None,
+        Some(look) => landing.look_phase(world, looks, look, LookPhase::Impact),
+        None => landing.burst(world, LookOf::Ability(id)),
+    };
+    if let Some(cue) = seen {
+        world.cues.write(Cued { actor: user, cue });
     }
     abilities.built[id.index()].land(&landing, world);
     reports.landed.write(LandedOn::of(&landing));
@@ -2686,5 +2701,216 @@ mod tests {
         let known = app.world().get::<Known>(me).unwrap();
         assert!(known.has(bolt), "its own grant");
         assert!(!known.has(quaff), "and nothing the charm in its bag carries");
+    }
+
+    /// Two named looks for the tests of cueing one: a bolt's, a path
+    /// with a flash where it stops once it arrives, and a glow over listed
+    /// cells, which a game's own effect plays whole.
+    const LOOKS: &str = r#"[
+        (name: "zap", parts: [
+            Path(pace: 10, glyphs: ['-'], colors: [(r: 255, g: 255, b: 255)], life: 40),
+            Flash(start: (at: Arrived), on: Stop, glyph: '*', ms: 60),
+        ]),
+        (name: "glow", parts: [Tint(on: Cells, bg: (r: 255, g: 200, b: 0), percent: 50, ms: 100)]),
+    ]"#;
+
+    /// A game's own effect that plays the `glow` look whole over cells of
+    /// its own, the row beyond where the use landed, as a dig plays its
+    /// look over the cells it dug.
+    #[derive(Debug, Clone, Copy)]
+    struct Glow(atglyph_rules::LookId);
+
+    impl Effect for Glow {
+        fn apply(&self, landing: &Landing, world: &mut EffectWorld<'_, '_>) {
+            let beyond = vec![landing.aim.offset(1, 0), landing.aim.offset(2, 0)];
+            let mut cue = landing.look_cue(world, self.0, atglyph_rules::LookPhase::Whole);
+            if let Cue::Look { cells, .. } = &mut cue {
+                *cells = beyond;
+            }
+            world.cues.write(Cued { actor: landing.user, cue });
+        }
+    }
+
+    impl FromArgs for Glow {
+        const KIND: &'static str = "Glow";
+
+        fn from_args(_args: &RawValue, names: &Names<'_>) -> Result<Self, String> {
+            names.look("glow").map(Glow)
+        }
+    }
+
+    /// The abilities app, its abilities loaded again beside two named
+    /// looks: `zap`, a bolt in the `zap` look, `spit`, a bolt in an inline
+    /// one, and `dig`, a bolt shown by its effect alone, which plays the
+    /// `glow` look whole.
+    fn looked_app() -> (App, Point) {
+        let (mut app, start) = app();
+        app.add_effect::<Glow>();
+        let content = Content::new();
+        let looks = atglyph_rules::look::load(LOOKS, &Names::new()).expect("the looks load");
+        let abilities = Abilities::load(
+            r#"#![enable(implicit_some)]
+            [
+                (name: "zap", look: "zap", mode: Bolt(range: 6), effects: [(kind: "Harm", args: (kind: "fire", roll: "4"))]),
+                (name: "spit", look: (glyph: '*', color: (r: 255, g: 80, b: 0)), mode: Bolt(range: 6), effects: [(kind: "Harm", args: (kind: "fire", roll: "4"))]),
+                (name: "dig", aim: Ground, mode: Bolt(range: 6), shown: false, effects: [(kind: "Glow", args: ())]),
+            ]"#,
+            app.world().resource::<EffectKinds>(),
+            &content.names().looks(&looks),
+        )
+        .expect("the abilities load beside the looks");
+        app.world_mut().resource_mut::<Registries>().looks = looks;
+        app.insert_resource(abilities);
+        (app, start)
+    }
+
+    fn look(app: &App, name: &str) -> atglyph_rules::LookId {
+        app.world().resource::<Registries>().looks.expect(name)
+    }
+
+    /// Watched, a use in a named look cues the look's flight phase when it
+    /// is used, in place of a flight, and its impact phase when it lands,
+    /// in place of a burst, before what it does: each with the user, the
+    /// cells flown, where it stopped, whom it struck and what it covered.
+    #[test]
+    fn an_ability_with_a_named_look_cues_its_flight_phase_when_used_and_its_impact_phase_when_it_lands() {
+        let (mut app, start) = looked_app();
+        let zap = ability(&app, "zap");
+        let me = caster(&mut app, start, 20, &[zap]);
+        let there = start.offset(3, 0);
+        let them = foe(&mut app, there);
+        settle(&mut app);
+        app.world_mut().resource_mut::<CueWait>().watch();
+        cues(&mut app);
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: zap, aim: there }));
+        app.update();
+        let shown = look(&app, "zap");
+        let seen = |phase| Cue::Look {
+            look: shown,
+            phase,
+            user: Anchor::on(me, start),
+            origin: start,
+            path: vec![start.offset(1, 0), start.offset(2, 0), there],
+            stop: Some(there),
+            struck: vec![Anchor::on(them, there)],
+            cells: vec![there],
+        };
+        assert_eq!(cues(&mut app), vec![seen(atglyph_rules::LookPhase::Flight)], "the flight phase, and no flight");
+        assert_eq!(hp(&app, them), 20, "in the air");
+
+        app.world_mut().resource_mut::<CueWait>().release();
+        app.update();
+        assert_eq!(cues(&mut app), vec![seen(atglyph_rules::LookPhase::Impact)], "the impact phase as it lands, and no burst");
+        assert_eq!(hp(&app, them), 16, "and it lands");
+    }
+
+    /// Watched, a use in a named look waits in the air until its flight
+    /// phase has played, exactly as a flight's landing does: nothing is
+    /// hurt and no turn is dealt while it is held. Unwatched, it lands at
+    /// once, both phases cued in the one pass.
+    #[test]
+    fn the_landing_of_a_named_look_waits_until_its_flight_phase_has_played() {
+        let (mut app, start) = looked_app();
+        let zap = ability(&app, "zap");
+        let me = caster(&mut app, start, 20, &[zap]);
+        let them = foe(&mut app, start.offset(3, 0));
+        settle(&mut app);
+        app.world_mut().resource_mut::<CueWait>().watch();
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: zap, aim: start.offset(3, 0) }));
+        app.update();
+        let cue_wait = *app.world().resource::<CueWait>();
+        assert!(cue_wait.is_waiting() && cue_wait.in_flight(), "held for the flight phase, with one in the air");
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(hp(&app, them), 20, "still in the air while held");
+        assert!(app.world().get::<MyTurn>(me).is_none(), "and no turn dealt");
+        app.world_mut().resource_mut::<CueWait>().release();
+        app.update();
+        assert_eq!(hp(&app, them), 16, "played, it lands");
+        let cue_wait = *app.world().resource::<CueWait>();
+        assert!(cue_wait.is_waiting() && !cue_wait.in_flight(), "held again for the impact, nothing in the air");
+
+        let (mut app, start) = looked_app();
+        let me = caster(&mut app, start, 20, &[zap]);
+        let them = foe(&mut app, start.offset(3, 0));
+        settle(&mut app);
+        cues(&mut app);
+        app.world_mut().write_message(Intent::new(me, Use { ability: zap, aim: start.offset(3, 0) }));
+        app.update();
+        assert_eq!(hp(&app, them), 16, "unwatched, it lands at once");
+        let phases: Vec<_> = cues(&mut app).into_iter().map(|c| if let Cue::Look { phase, .. } = c { Some(phase) } else { None }).collect();
+        assert_eq!(phases, [Some(atglyph_rules::LookPhase::Flight), Some(atglyph_rules::LookPhase::Impact)]);
+    }
+
+    /// A use in an inline look is cued as it always was, beside named
+    /// looks: a flight to whoever it struck, drawn as the ability, and a
+    /// burst spreading from there over what it covered.
+    #[test]
+    fn an_inline_look_cues_the_flight_and_burst_it_always_did() {
+        let (mut app, start) = looked_app();
+        let spit = ability(&app, "spit");
+        let me = caster(&mut app, start, 20, &[spit]);
+        let there = start.offset(3, 0);
+        let them = foe(&mut app, there);
+        settle(&mut app);
+        app.world_mut().resource_mut::<CueWait>().watch();
+        cues(&mut app);
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: spit, aim: there }));
+        app.update();
+        let (body, look) = (Anchor::on(them, there), LookOf::Ability(spit));
+        assert_eq!(cues(&mut app), vec![Cue::Flight { from: Anchor::on(me, start), to: body, look }]);
+        app.world_mut().resource_mut::<CueWait>().release();
+        app.update();
+        assert_eq!(cues(&mut app), vec![Cue::Burst { on: vec![body], look, from: Some(body) }]);
+    }
+
+    /// A game's own effect may cue a look whole, with cells of its own,
+    /// and it holds the turns as any cue does.
+    #[test]
+    fn a_games_effect_cues_a_whole_look_with_cells_of_its_own() {
+        let (mut app, start) = looked_app();
+        let dig = ability(&app, "dig");
+        let me = caster(&mut app, start, 20, &[dig]);
+        let there = start.offset(3, 0);
+        settle(&mut app);
+        app.world_mut().resource_mut::<CueWait>().watch();
+        cues(&mut app);
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: dig, aim: there }));
+        app.update();
+        let written = cues(&mut app);
+        let [Cue::Look { look: glow, phase, cells, user, .. }] = written.as_slice() else { panic!("one look, the effect's: {written:?}") };
+        assert_eq!((*glow, *phase, *user), (look(&app, "glow"), atglyph_rules::LookPhase::Whole, Anchor::on(me, start)));
+        assert_eq!(*cells, vec![there.offset(1, 0), there.offset(2, 0)], "over the effect's own cells");
+        assert!(app.world().resource::<CueWait>().is_waiting(), "and the turns wait on it");
+        assert!(!app.world().resource::<CueWait>().in_flight(), "with nothing in the air: it played after the use landed");
+    }
+
+    /// A use in a named look turned back whole runs its path out to the
+    /// body that turned it and home to its user, and stops on the user,
+    /// as a reflected flight is seen to come back.
+    #[test]
+    fn a_named_look_turned_back_runs_its_path_out_and_home() {
+        let (mut app, start) = looked_app();
+        let zap = ability(&app, "zap");
+        let me = caster(&mut app, start, 20, &[zap]);
+        let there = start.offset(3, 0);
+        let them = foe(&mut app, there);
+        app.world_mut().entity_mut(them).insert(Reflects::ALWAYS);
+        settle(&mut app);
+        app.world_mut().resource_mut::<CueWait>().watch();
+        cues(&mut app);
+
+        app.world_mut().write_message(Intent::new(me, Use { ability: zap, aim: there }));
+        app.update();
+        let written = cues(&mut app);
+        let [Cue::Look { path, stop, struck, .. }] = written.as_slice() else { panic!("the flight phase: {written:?}") };
+        let (out, home) = ([start.offset(1, 0), start.offset(2, 0), there], [start.offset(2, 0), start.offset(1, 0), start]);
+        assert_eq!(*path, [out, home].concat(), "out to the body, and home");
+        assert_eq!((*stop, struck.as_slice()), (Some(start), [Anchor::on(me, start)].as_slice()), "stopping on its user, the one it strikes");
     }
 }

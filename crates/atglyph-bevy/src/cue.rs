@@ -31,6 +31,13 @@
 //! that is then waited on in turn. Without a watcher nothing is put
 //! aside and a use lands the moment it is cast, as it always did.
 //!
+//! A use in a named look is cued as a [`Cue::Look`] instead, in the same
+//! two places: its flight phase where a flight would be, which the landing
+//! waits on as it waits on a flight, and its impact phase where the burst
+//! would be, as it lands and before what it does. A game's own effect may
+//! cue a look whole, with cells of its own, and it holds the turns as any
+//! cue does.
+//!
 //! A [`Flare`] is a cue of another kind: a flash of light round a cell for
 //! a moment, which nothing waits on. It holds no turn, since it shows that
 //! something happened rather than how, and it never enters
@@ -39,6 +46,7 @@
 use atglyph_core::Point;
 use atglyph_grid::Rgb;
 use atglyph_rules::ability::{AbilityId, ParticleLook};
+use atglyph_rules::{LookId, LookPhase};
 use bevy::prelude::*;
 
 /// Where a cue plays: a cell, or an entity's cell as it stands each frame.
@@ -72,6 +80,9 @@ pub enum LookOf {
     Item(Entity),
     /// This.
     Given(ParticleLook),
+    /// A look from the game's `looks.ron`, for a drawer that plays one
+    /// where a flight, a burst or a beam is drawn.
+    Named(LookId),
     /// Whatever the drawer uses when nothing says.
     Plain,
 }
@@ -132,6 +143,32 @@ pub enum Cue {
         /// The cells it passed, every one, from where it stood to where it
         /// landed.
         path: Vec<Point>,
+    },
+    /// A named look, or one phase of it, played over what a use did: its
+    /// flight phase as it is made, its impact phase as it lands, or the
+    /// whole of it, as a game's own effect plays one.
+    ///
+    /// Which parts are in which phase is
+    /// [`LookDef::phase_of`](atglyph_rules::LookDef::phase_of), so the
+    /// resolver that cues a phase and the drawer that plays it agree.
+    Look {
+        /// The look.
+        look: LookId,
+        /// Which of its parts play.
+        phase: LookPhase,
+        /// Who used it, followed.
+        user: Anchor,
+        /// Where the user stood.
+        origin: Point,
+        /// The cells it flew through, in order, the last where it stopped;
+        /// out and home for one turned back on its user.
+        path: Vec<Point>,
+        /// Where it stopped, if it was a shape that stops.
+        stop: Option<Point>,
+        /// Whoever it struck, followed.
+        struck: Vec<Anchor>,
+        /// The cells it covered, or a game's own cells for its own effect.
+        cells: Vec<Point>,
     },
 }
 

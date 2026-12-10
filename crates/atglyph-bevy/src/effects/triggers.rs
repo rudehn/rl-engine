@@ -21,12 +21,13 @@
 use std::sync::Arc;
 
 use atglyph_core::{Interner, Point};
-use atglyph_rules::{Asks, EffectArea, EffectSpec, LookRef, Names, Targeting, TriggerSpec};
+use atglyph_rules::{Asks, EffectArea, EffectSpec, LookDef, LookPhase, LookRef, Names, Registry, Targeting, TriggerSpec};
 use bevy::prelude::*;
 
 use super::{EffectKinds, EffectWorld, Effects, Landing, Source};
 use crate::ability::{Aimed, Bystanders, LandedOn};
 use crate::cue::{Airborne, CueWait, Cued, LookOf};
+use crate::registries::Registries;
 use crate::turn::Turns;
 use crate::world::WorldMap;
 
@@ -667,12 +668,18 @@ impl std::fmt::Debug for UseLanding {
 impl crate::cue::Lands for UseLanding {}
 
 impl UseLanding {
-    /// Comes down: the burst over the footprint in the trigger's look, when
-    /// it has one, then the effects, so a cue an effect adds plays after it,
-    /// and the report of whom it came down on.
-    fn land(self, world: &mut EffectWorld<'_, '_>, landed: &mut MessageWriter<LandedOn>) {
-        if let Some(burst) = self.look.and_then(LookRef::inline).and_then(|look| self.landing.burst(world, LookOf::Given(look))) {
-            world.cues.write(Cued { actor: self.landing.user, cue: burst });
+    /// Comes down: the burst over the footprint in the trigger's look, or
+    /// the impact phase of its named look, when it has one, then the
+    /// effects, so a cue an effect adds plays after it, and the report of
+    /// whom it came down on.
+    fn land(self, world: &mut EffectWorld<'_, '_>, looks: Option<&Registry<LookDef>>, landed: &mut MessageWriter<LandedOn>) {
+        let seen = match self.look {
+            Some(LookRef::Named(look)) => self.landing.look_phase(world, looks, look, LookPhase::Impact),
+            Some(LookRef::Inline(look)) => self.landing.burst(world, LookOf::Given(look)),
+            None => None,
+        };
+        if let Some(cue) = seen {
+            world.cues.write(Cued { actor: self.landing.user, cue });
         }
         self.effects.land(&self.landing, world);
         landed.write(LandedOn::of(&self.landing));
@@ -688,6 +695,8 @@ pub struct AimedUses<'w, 's> {
     airborne: ResMut<'w, Airborne<UseLanding>>,
     /// Whom each came down on.
     landed: MessageWriter<'w, LandedOn>,
+    /// The named looks a use may be seen in.
+    registries: Option<Res<'w, Registries>>,
 }
 
 impl AimedUses<'_, '_> {
@@ -707,16 +716,21 @@ impl AimedUses<'_, '_> {
         self.bystanders.reflect(&mut landing, aimed.targeting, world.map());
         landing.bonus = bonus;
         let shot = UseLanding { landing, effects: trigger.effects.clone(), look: trigger.look };
-        let flights = shot.look.and_then(LookRef::inline).map(|look| shot.landing.flights(world, LookOf::Given(look))).unwrap_or_default();
+        let looks = self.registries.as_deref().map(|r| &r.looks);
+        let flights = match shot.look {
+            Some(LookRef::Named(look)) => shot.landing.look_phase(world, looks, look, LookPhase::Flight).into_iter().collect(),
+            Some(LookRef::Inline(look)) => shot.landing.flights(world, LookOf::Given(look)),
+            None => Vec::new(),
+        };
         if flights.is_empty() {
-            shot.land(world, &mut self.landed);
+            shot.land(world, looks, &mut self.landed);
             return;
         }
         for flight in flights {
             world.cues.write(Cued { actor: aimed.user, cue: flight });
         }
         if let Some(shot) = self.airborne.launched(&mut self.cue_wait, shot) {
-            shot.land(world, &mut self.landed);
+            shot.land(world, looks, &mut self.landed);
         }
     }
 }
@@ -734,9 +748,11 @@ pub(crate) fn land_aimed_uses(
     mut turns: ResMut<Turns>,
     mut world: EffectWorld,
     mut landed: MessageWriter<LandedOn>,
+    registries: Option<Res<Registries>>,
 ) {
+    let looks = registries.as_deref().map(|r| &r.looks);
     for shot in airborne.landing(&mut cue_wait, &mut turns) {
-        shot.land(&mut world, &mut landed);
+        shot.land(&mut world, looks, &mut landed);
     }
 }
 
@@ -854,9 +870,15 @@ pub(crate) fn land_triggers(
                         turned_by: Vec::new(),
                     };
                     // Cued before any effect runs, as an ability's burst is,
-                    // so a cue an effect adds plays after it.
-                    if let Some(burst) = trigger.look.and_then(LookRef::inline).and_then(|look| landing.burst(&world, LookOf::Given(look))) {
-                        world.cues.write(Cued { actor: user, cue: burst });
+                    // so a cue an effect adds plays after it. A named look
+                    // plays whole, since nothing was in the air to wait on.
+                    let seen = match trigger.look {
+                        Some(LookRef::Named(look)) => landing.look_phase(&world, uses.registries.as_deref().map(|r| &r.looks), look, LookPhase::Whole),
+                        Some(LookRef::Inline(look)) => landing.burst(&world, LookOf::Given(look)),
+                        None => None,
+                    };
+                    if let Some(cue) = seen {
+                        world.cues.write(Cued { actor: user, cue });
                     }
                     trigger.effects.land(&landing, &mut world);
                 }
@@ -879,7 +901,7 @@ mod tests {
     use crate::app::EngineApp;
     use crate::combat::{CombatPlugin, DamageDealt, Health};
     use crate::components::{Actor, Blocks, Position};
-    use crate::registries::Registries;
+
     use crate::state::EngineState;
     use crate::testing::headless_app;
 
@@ -904,10 +926,9 @@ mod tests {
     }
 
     fn build(app: &App, specs: &str, shared: &[atglyph_rules::EffectSpec]) -> Result<Triggers, Vec<String>> {
-        let specs: Vec<atglyph_rules::TriggerSpec> =
-            ron::Options::default().with_default_extension(ron::extensions::Extensions::IMPLICIT_SOME).from_str(specs).unwrap();
         let world = app.world();
         let registries = world.resource::<Registries>();
+        let specs: Vec<atglyph_rules::TriggerSpec> = registries.names().load_list(specs).unwrap();
         Triggers::build(&specs, shared, world.resource::<TriggerKinds>(), world.resource::<EffectKinds>(), &registries.names())
     }
 
@@ -980,6 +1001,35 @@ mod tests {
 
     fn keep_cues(mut cued: MessageReader<crate::cue::Cued>, mut cues: ResMut<Cues>) {
         cues.0.extend(cued.read().map(|c| c.cue.clone()));
+    }
+
+    /// A trigger that is not aimed lands at once, with nothing in the air
+    /// to wait on, so its named look is cued whole where it went off,
+    /// before its effects, in place of a burst.
+    #[test]
+    fn a_trigger_with_a_named_look_cues_it_whole_where_it_lands() {
+        let (mut app, at) = floor();
+        app.init_resource::<Cues>().add_systems(bevy::app::PostUpdate, keep_cues);
+        let looks = atglyph_rules::look::load(r#"[(name: "pop", parts: [Flash(on: Stop, glyph: '*', ms: 60)])]"#, &Names::new()).expect("the look loads");
+        let pop = looks.expect("pop");
+        app.world_mut().resource_mut::<Registries>().looks = looks;
+        let triggers = build(&app, r#"[(on: "land", look: "pop")]"#, &harm("3")).unwrap();
+        let under = stand(&mut app, at);
+        let carrier = app.world_mut().spawn(triggers).id();
+        fire(&mut app, carrier, TriggerKinds::LAND, at);
+        let cues = std::mem::take(&mut app.world_mut().resource_mut::<Cues>().0);
+        let whole = crate::cue::Cue::Look {
+            look: pop,
+            phase: atglyph_rules::LookPhase::Whole,
+            user: crate::cue::Anchor::on(carrier, at),
+            origin: at,
+            path: Vec::new(),
+            stop: Some(at),
+            struck: vec![crate::cue::Anchor::on(under, at)],
+            cells: vec![at],
+        };
+        assert_eq!(cues, vec![whole]);
+        assert_eq!(health(&app, under), 7, "and it landed");
     }
 
     /// A trigger with a look is seen where it lands, spreading out from

@@ -685,19 +685,42 @@ impl LookDef {
     /// a part started as its head reaches a cell counted as late as the
     /// last.
     pub fn duration_ms(&self, path_cells: u32, cells: u32) -> u32 {
-        let arrived = self.arrived_ms(path_cells);
-        self.parts
-            .iter()
-            .map(|part| {
-                let start = part.start();
-                let at = match start.at {
-                    Moment::Begin => 0,
-                    Moment::Reached | Moment::Arrived => arrived,
-                };
-                at + start.after + part.span(path_cells, cells)
-            })
-            .max()
-            .unwrap_or(0)
+        (0..self.parts.len()).map(|i| self.end_ms(i, path_cells, cells)).max().unwrap_or(0)
+    }
+
+    /// Whether any part plays in `phase`; every part plays in
+    /// [`LookPhase::Whole`].
+    pub fn plays_in(&self, phase: LookPhase) -> bool {
+        match phase {
+            LookPhase::Whole => !self.parts.is_empty(),
+            _ => (0..self.parts.len()).any(|i| self.phase_of(i) == phase),
+        }
+    }
+
+    /// Milliseconds `phase` plays for along a path of `path_cells` and over
+    /// `cells` listed cells: the latest end of its own parts, the flight's
+    /// counted from the look's start and the impact's from when the head
+    /// arrived, which is when the use lands and its impact is cued; the
+    /// whole look's for [`LookPhase::Whole`]. Nought for a phase no part
+    /// plays in.
+    pub fn phase_ms(&self, phase: LookPhase, path_cells: u32, cells: u32) -> u32 {
+        let from = match phase {
+            LookPhase::Whole => return self.duration_ms(path_cells, cells),
+            LookPhase::Flight => 0,
+            LookPhase::Impact => self.arrived_ms(path_cells),
+        };
+        (0..self.parts.len()).filter(|i| self.phase_of(*i) == phase).map(|i| self.end_ms(i, path_cells, cells).saturating_sub(from)).max().unwrap_or(0)
+    }
+
+    /// Milliseconds from the look's start to when part `index` ends.
+    fn end_ms(&self, index: usize, path_cells: u32, cells: u32) -> u32 {
+        let part = &self.parts[index];
+        let start = part.start();
+        let at = match start.at {
+            Moment::Begin => 0,
+            Moment::Reached | Moment::Arrived => self.arrived_ms(path_cells),
+        };
+        at + start.after + part.span(path_cells, cells)
     }
 }
 
@@ -904,6 +927,14 @@ pub enum LookRef {
 }
 
 impl LookRef {
+    /// The named look, when it is one.
+    pub fn named(self) -> Option<LookId> {
+        match self {
+            LookRef::Named(look) => Some(look),
+            LookRef::Inline(_) => None,
+        }
+    }
+
     /// The inline look, when it is one.
     pub fn inline(self) -> Option<ParticleLook> {
         match self {
@@ -1164,5 +1195,24 @@ mod tests {
         // The streak waits 160 for the dissolve, crosses 5 cells at 7, and
         // its last cell fades over 420, after the form at the far end.
         assert_eq!(blinking.duration_ms(5, 0), 160 + 35 + 420);
+    }
+
+    /// A phase plays until the last of its own parts ends: the flight
+    /// counted from the look's start, the impact from when the head
+    /// arrived, which is when the use lands and the impact is cued.
+    #[test]
+    fn a_phase_lasts_until_the_last_of_its_own_parts_ends() {
+        let looks = five();
+        let blinking = looks.get(looks.expect("blinking"));
+        // The streak waits 160, crosses 5 cells at 7 and fades over 420;
+        // at the far end, the converge ends latest, 230 after the arrival.
+        assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 420);
+        assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 230, "counted from the arrival");
+        assert_eq!(blinking.phase_ms(LookPhase::Whole, 5, 0), blinking.duration_ms(5, 0));
+        assert!(blinking.plays_in(LookPhase::Flight) && blinking.plays_in(LookPhase::Impact) && blinking.plays_in(LookPhase::Whole));
+
+        let lightning = looks.get(looks.expect("lightning"));
+        assert!(!lightning.plays_in(LookPhase::Impact), "all of it plays with the path");
+        assert_eq!(lightning.phase_ms(LookPhase::Impact, 10, 0), 0);
     }
 }
