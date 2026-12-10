@@ -327,11 +327,11 @@ pub struct TriggerSpec {
     #[serde(default)]
     pub effects: Option<Vec<EffectSpec>>,
     /// What shows over the cells it lands on, and what flies there for a
-    /// use that is aimed; absent, nothing does, which is right for a trap
-    /// nobody should see go off and wrong for a grenade, where the burst is
-    /// the point.
+    /// use that is aimed: a look's name, or an inline glyph and colour.
+    /// Absent, nothing does, which is right for a trap nobody should see
+    /// go off and wrong for a grenade, where the burst is the point.
     #[serde(default)]
-    pub look: Option<ParticleLook>,
+    pub look: Option<crate::look::LookRef>,
     /// Hundredths of a step between pulses, for a `pulse` trigger only: a
     /// worn thing's own clock, not the turn a use spends. Required there
     /// and refused on any other moment, since nothing else comes round on
@@ -374,8 +374,9 @@ pub struct AbilityDef {
     /// wrote none.
     pub description: String,
     /// How a use looks in flight and where it lands, for whatever draws
-    /// it. `None` leaves the look to the renderer's default.
-    pub look: Option<ParticleLook>,
+    /// it: a named look, or an inline glyph and colour. `None` leaves the
+    /// look to the renderer's default.
+    pub look: Option<crate::look::LookRef>,
     /// What it wants under its footprint.
     pub aim: Aim,
     /// The shape. Range lives inside the shape.
@@ -605,7 +606,7 @@ struct Authored {
     #[serde(default)]
     description: String,
     #[serde(default)]
-    look: Option<ParticleLook>,
+    look: Option<crate::look::Written>,
     #[serde(default)]
     aim: Aim,
     mode: TargetMode,
@@ -705,13 +706,21 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<AbilityDef>, Conte
                 Err(err) => errors.push(format!("{}: effect {:?} arguments: {err}", a.name, e.kind)),
             }
         }
+        let look = match a.look.as_ref().map(|look| look.resolve(names)) {
+            Some(Ok(look)) => Some(look),
+            Some(Err(e)) => {
+                errors.push(format!("{}: {e}", a.name));
+                None
+            }
+            None => None,
+        };
         if a.time == 0 {
             errors.push(format!("{}: a use that costs no time is a use that can be repeated forever", a.name));
         }
         defs.push(AbilityDef {
             name: a.name.clone(),
             description: a.description.clone(),
-            look: a.look,
+            look,
             aim: a.aim,
             mode: a.mode,
             sight: a.sight,

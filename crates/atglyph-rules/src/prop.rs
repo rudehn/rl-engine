@@ -182,7 +182,9 @@ pub(crate) fn read_stock(item: Option<&str>, tag: Option<&str>, band: i32, names
 /// Reports every problem in the file at once rather than the first, so a
 /// content file with three typos names three.
 pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<PropDef>, ContentError> {
-    let authored: Registry<Authored> = Registry::from_ron_str(text)?;
+    // Read through the names, so a trigger's look or the tag its use asks
+    // for resolves as it does on an item.
+    let authored: Registry<Authored> = names.load(text)?;
     let mut errors = Vec::new();
     let mut defs = Vec::new();
     for (_, a) in authored.iter() {
@@ -485,6 +487,20 @@ mod tests {
 
     fn tags() -> Registry<TagDef> {
         Registry::from_defs(vec![TagDef::new("cutter")]).expect("one tag")
+    }
+
+    /// A prop's trigger names a look from the game's looks file as an
+    /// item's does, resolved at load, and one naming no look is refused.
+    #[test]
+    fn a_props_trigger_names_a_look() {
+        let looks = crate::look::load(r#"[(name: "spark", parts: [Flash(on: Origin, fg: (r: 255, g: 255, b: 255), ms: 60)])]"#, &Names::new()).unwrap();
+        let names = Names::new().looks(&looks);
+        let text = |look: &str| format!(r#"[(name: "plate", glyph: '_', color: (r: 1, g: 2, b: 3), triggers: [(on: "entered", look: "{look}")])]"#);
+        let props = load(&text("spark"), &names).expect("the plate loads");
+        let plate = props.get(props.expect("plate"));
+        assert_eq!(plate.triggers[0].look, Some(crate::look::LookRef::Named(looks.expect("spark"))));
+        let refused = load(&text("sparks"), &names).unwrap_err().to_string();
+        assert!(refused.contains("plate") && refused.contains("unknown look \"sparks\""), "{refused}");
     }
 
     /// A prop that does something is not scenery, whichever part does

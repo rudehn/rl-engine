@@ -21,7 +21,7 @@
 use std::sync::Arc;
 
 use atglyph_core::{Interner, Point};
-use atglyph_rules::{Asks, EffectArea, EffectSpec, Names, Targeting, TriggerSpec};
+use atglyph_rules::{Asks, EffectArea, EffectSpec, LookRef, Names, Targeting, TriggerSpec};
 use bevy::prelude::*;
 
 use super::{EffectKinds, EffectWorld, Effects, Landing, Source};
@@ -121,8 +121,9 @@ pub struct Trigger {
     pub fires: Option<u32>,
     /// What it lands.
     pub effects: Arc<Effects>,
-    /// What shows over the cells it lands on, if anything does.
-    pub look: Option<atglyph_rules::ability::ParticleLook>,
+    /// What shows over the cells it lands on, if anything does: a named
+    /// look, or an inline glyph and colour.
+    pub look: Option<atglyph_rules::LookRef>,
     /// Hundredths of a step between pulses, `Some` on a `pulse` trigger and
     /// nowhere else. A game reads its carrier's base period back off it
     /// rather than keeping a second copy.
@@ -653,7 +654,7 @@ type Carrier = (
 pub struct UseLanding {
     landing: Landing,
     effects: Arc<Effects>,
-    look: Option<atglyph_rules::ability::ParticleLook>,
+    look: Option<atglyph_rules::LookRef>,
 }
 
 /// Written by hand, since the effects are boxed trait objects.
@@ -670,7 +671,7 @@ impl UseLanding {
     /// it has one, then the effects, so a cue an effect adds plays after it,
     /// and the report of whom it came down on.
     fn land(self, world: &mut EffectWorld<'_, '_>, landed: &mut MessageWriter<LandedOn>) {
-        if let Some(burst) = self.look.and_then(|look| self.landing.burst(world, LookOf::Given(look))) {
+        if let Some(burst) = self.look.and_then(LookRef::inline).and_then(|look| self.landing.burst(world, LookOf::Given(look))) {
             world.cues.write(Cued { actor: self.landing.user, cue: burst });
         }
         self.effects.land(&self.landing, world);
@@ -706,7 +707,7 @@ impl AimedUses<'_, '_> {
         self.bystanders.reflect(&mut landing, aimed.targeting, world.map());
         landing.bonus = bonus;
         let shot = UseLanding { landing, effects: trigger.effects.clone(), look: trigger.look };
-        let flights = shot.look.map(|look| shot.landing.flights(world, LookOf::Given(look))).unwrap_or_default();
+        let flights = shot.look.and_then(LookRef::inline).map(|look| shot.landing.flights(world, LookOf::Given(look))).unwrap_or_default();
         if flights.is_empty() {
             shot.land(world, &mut self.landed);
             return;
@@ -854,7 +855,7 @@ pub(crate) fn land_triggers(
                     };
                     // Cued before any effect runs, as an ability's burst is,
                     // so a cue an effect adds plays after it.
-                    if let Some(burst) = trigger.look.and_then(|look| landing.burst(&world, LookOf::Given(look))) {
+                    if let Some(burst) = trigger.look.and_then(LookRef::inline).and_then(|look| landing.burst(&world, LookOf::Given(look))) {
                         world.cues.write(Cued { actor: user, cue: burst });
                     }
                     trigger.effects.land(&landing, &mut world);

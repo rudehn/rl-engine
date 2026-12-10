@@ -565,7 +565,9 @@ impl Cues<'_, '_> {
     fn look(&self, look: LookOf) -> (char, Color) {
         let given = |l: atglyph_rules::ability::ParticleLook| (l.glyph, Color::srgb_u8(l.color.r, l.color.g, l.color.b));
         match look {
-            LookOf::Ability(id) => self.abilities.as_deref().and_then(|a| a.get(id).look).map(given).unwrap_or(self.style.plain),
+            LookOf::Ability(id) => {
+                self.abilities.as_deref().and_then(|a| a.get(id).look).and_then(atglyph_rules::LookRef::inline).map(given).unwrap_or(self.style.plain)
+            }
             LookOf::Item(item) => self.glyphs.get(item).map(|g| (g.ch, g.fg)).unwrap_or(self.style.plain),
             LookOf::Given(l) => given(l),
             LookOf::Plain => self.style.plain,

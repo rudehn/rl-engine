@@ -36,6 +36,7 @@ use crate::content::{ContentError, Named, Registry};
 use crate::damage::{DamageKind, DamageKindId};
 use crate::equip::{SlotDef, SlotId};
 use crate::gas::{GasDef, GasId};
+use crate::look::{LookDef, LookId};
 use crate::stats::{StatDef, StatId};
 use crate::status::{StatusDef, StatusId};
 use crate::tag::{TagDef, TagId};
@@ -168,6 +169,17 @@ impl<'a> Names<'a> {
         self.with("gas", gases)
     }
 
+    /// Looks, for an ability's or a trigger's `look`, which a game loads
+    /// before anything that names one.
+    pub fn looks(self, looks: &'a Registry<LookDef>) -> Self {
+        self.with("look", looks)
+    }
+
+    /// The look named `name`, or why there is none.
+    pub fn look(&self, name: &str) -> Result<LookId, String> {
+        self.find(TypeId::of::<LookDef>(), "look", name).map(Id::from_raw)
+    }
+
     /// The gas named `name`, or why there is none.
     pub fn gas(&self, name: &str) -> Result<GasId, String> {
         self.id(name)
@@ -253,11 +265,25 @@ impl<'a> Names<'a> {
     /// assert_eq!(lines, vec!["knife: reach 0 touches nothing".to_string(), "saw: unknown damage kind \"rip\"".to_string()]);
     /// ```
     pub fn load_checked<T: DeserializeOwned + Named>(&self, text: &str, check: impl Fn(&T) -> Vec<String>) -> Result<Registry<T>, ContentError> {
-        let unparsed = |entry: &RawValue, i| match options().from_str::<NameField>(entry.get_ron()) {
+        self.load_checked_with(Extensions::IMPLICIT_SOME, text, check)
+    }
+
+    /// [`load_checked`](Self::load_checked) under RON `extensions` of the
+    /// engine's choosing, for a file whose shapes read better with more
+    /// than `implicit_some`: a look's parts, each written `Path(pace: 8)`
+    /// rather than `Path((pace: 8))`.
+    pub(crate) fn load_checked_with<T: DeserializeOwned + Named>(
+        &self,
+        extensions: Extensions,
+        text: &str,
+        check: impl Fn(&T) -> Vec<String>,
+    ) -> Result<Registry<T>, ContentError> {
+        let options = Options::default().with_default_extension(extensions);
+        let unparsed = |entry: &RawValue, i| match options.from_str::<NameField>(entry.get_ron()) {
             Ok(NameField { name }) => format!("entry {i} ({name})"),
             Err(_) => format!("entry {i}"),
         };
-        Registry::from_defs(self.parse(text, |def: &T, _| def.name().to_string(), unparsed, check)?)
+        Registry::from_defs(self.parse(&options, text, |def: &T, _| def.name().to_string(), unparsed, check)?)
     }
 
     /// Loads a plain list from RON, resolving every [`NameRef`] in it
@@ -286,7 +312,7 @@ impl<'a> Names<'a> {
     /// assert_eq!(rows[1].depth, (4, 9));
     /// ```
     pub fn load_list<T: DeserializeOwned>(&self, text: &str) -> Result<Vec<T>, ContentError> {
-        self.parse(text, |_: &T, i| format!("entry {i}"), |_, i| format!("entry {i}"), |_| Vec::new())
+        self.parse(&options(), text, |_: &T, i| format!("entry {i}"), |_, i| format!("entry {i}"), |_| Vec::new())
     }
 
     /// Every entry of a RON list, parsed with these names in scope, or
@@ -297,12 +323,12 @@ impl<'a> Names<'a> {
     /// `unparsed` makes of its text and position.
     fn parse<T: DeserializeOwned>(
         &self,
+        options: &Options,
         text: &str,
         label: impl Fn(&T, usize) -> String,
         unparsed: impl Fn(&RawValue, usize) -> String,
         check: impl Fn(&T) -> Vec<String>,
     ) -> Result<Vec<T>, ContentError> {
-        let options = options();
         let entries: Vec<Box<RawValue>> = options.from_str(text).map_err(|e| ContentError::Parse(e.to_string()))?;
         let _scope = Scope::enter(self);
         let mut defs = Vec::new();

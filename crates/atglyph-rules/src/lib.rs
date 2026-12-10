@@ -51,6 +51,12 @@
 //!   [`Targeting`] is how a use is pointed, an ability's or a thing's own
 //!   aimed use, so both are refused by the one rule, and [`Asks`] what a
 //!   thing's use asks for when it is used on another of its user's things.
+//! - [`look`]: what a use is seen to do, as content: a [`LookDef`] is a
+//!   named list of parts (a path, sprays, rings, a void, an actor hidden
+//!   or ghosted), loaded from a game's `looks.ron`, and a [`LookRef`] is
+//!   what an ability's or a trigger's `look` holds, a look's name or the
+//!   older inline glyph and colour. [`LookPhase`] is which half of a use a part
+//!   plays in.
 //! - [`parts`]: what a content file writes for something the engine
 //!   already simulates, a blow, a shot, a throw, where a thing is worn,
 //!   its charges and what a level of it adds, in one shape any game's
@@ -154,6 +160,7 @@ pub mod gas;
 pub mod grow;
 pub mod items;
 pub mod layout;
+pub mod look;
 pub mod loot;
 pub mod namegen;
 pub mod names;
@@ -191,6 +198,7 @@ pub use fire::Tinder;
 pub use forecast::{Combatant, Duel, Outlook, duel};
 pub use gas::{Breath, Darkens, GasDef, GasId, GasVent};
 pub use layout::LayoutDef;
+pub use look::{LookDef, LookId, LookPhase, LookRef};
 pub use loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
 pub use namegen::{NameBook, NameSet};
 pub use names::{NameRef, Names};
@@ -229,6 +237,7 @@ pub mod prelude {
     pub use crate::loot::{DropRow, DropTable, Layout, LevelRow, LevelTable, LootRow, LootTable, Placed, ScatterRules, plan_scatter};
     pub use crate::namegen::{NameBook, NameSet};
 
+    pub use crate::look::{LookDef, LookId, LookPhase, LookRef};
     pub use crate::names::{NameRef, Names};
     pub use crate::prop::{ContainerDef, ContentRoll, HiddenDef, OfferDef, PropDef, PropId, Stock};
     pub use crate::stats::{Modifier, ModifierSource, Op, StatChange, StatDef, StatId, Stats};

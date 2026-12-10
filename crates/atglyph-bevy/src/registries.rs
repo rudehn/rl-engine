@@ -1,7 +1,7 @@
 //! Every registry the engine's subsystems read, in one resource.
 //!
-//! Damage kinds, factions, stats, statuses, item tags, equipment slots,
-//! gases and props are content: a game fills them, and combat, statuses, abilities,
+//! Looks, damage kinds, factions, stats, statuses, item tags, equipment
+//! slots, gases and props are content: a game fills them, and combat, statuses, abilities,
 //! items, gas and the panels read them. They live once, here, rather than in a
 //! resource per subsystem the game copies its own tables into, which is how
 //! two copies of one registry come to disagree about what an id means.
@@ -12,6 +12,7 @@
 
 use atglyph_rules::damage::DamageKind;
 use atglyph_rules::faction::FactionDef;
+use atglyph_rules::look::LookDef;
 use atglyph_rules::prop::PropDef;
 use atglyph_rules::{GasDef, Names, Registry, SlotDef, StatDef, StatusDef, TagDef};
 use bevy::prelude::*;
@@ -40,6 +41,10 @@ use bevy::prelude::*;
 /// ```
 #[derive(Resource, Debug, Clone, Default)]
 pub struct Registries {
+    /// The named looks an ability, a trigger or a game's own effect plays,
+    /// which name nothing and are named by abilities, items and props, so
+    /// they are loaded first.
+    pub looks: Registry<LookDef>,
     /// What damage can be.
     pub damage_kinds: Registry<DamageKind>,
     /// The sides an actor can be on. Who is hostile to whom is
@@ -70,6 +75,7 @@ impl Registries {
     /// [`SoundNames::sounds`](crate::noise::SoundNames::sounds) onto these.
     pub fn names(&self) -> Names<'_> {
         Names::new()
+            .looks(&self.looks)
             .damage_kinds(&self.damage_kinds)
             .with("faction", &self.factions)
             .stats(&self.stats)
