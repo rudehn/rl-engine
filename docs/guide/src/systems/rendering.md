@@ -18,12 +18,13 @@
             crates/atglyph-render/src/particles/look/emit.rs
             crates/atglyph-render/src/particles/look/cells.rs
             crates/atglyph-render/src/particles/look/actor.rs
+            crates/atglyph-render/src/particles/look/light.rs
             crates/atglyph-rules/src/look.rs
             crates/atglyph-render/src/capture.rs
             crates/atglyph-bevy/src/cue.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph/src/lib.rs
-     fingerprint: e9c79f84 -->
+     fingerprint: dd61b46b -->
 
 # Rendering
 
@@ -104,12 +105,13 @@ Like a beam it holds the turns and lands nothing, since the actor is already whe
 A style whose `cell_secs`, `burst_secs` and `slide_secs` are all nought, and whose `beam_secs` is `None` or nought, takes no time, which is what a headless test wants, and then the plugin never watches the turns; `ParticleStyle::instant()` is that style with the default's looks, the one way to write it that a pace added later cannot leave behind.
 Either way it tells the map where every blast's front is, where every sliding actor is drawn and whom a look hides before the map is drawn.
 `Cue::Look { look, phase, user, origin, path, stop, struck, cells }` is a named look from the game's `looks.ron`, `Registries::looks`, played over what a use did.
-A `LookDef` is a list of parts, each saying where it plays, `on`, and when it starts, `start`, every number an integer: a `Path` a head travels, a cell a `pace` and each cell living its `life` behind it, its glyphs picked per cell and again every `reroll`, its colours ramped from fresh to old, with `forks` off it and `light` on it; a `Spray` thrown out, a `Converge` drawn in and a `Sink` of falling motes, each particle dying at the first cell on its way that stops a projectile, read when the look is cued, or 8 cells out; `Ripple` rings tinting the cells they cross; a `Flash` and a `Tint` mixing a cell's colours toward theirs and easing back; a `Void` that blanks a disc as it opens and closes; `Steps` playing its parts on each listed cell `delay` after the one before; and an `Actor` part, which hides the user or whoever was struck and draws a ghost of them.
+A `LookDef` is a list of parts, each saying where it plays, `on`, and when it starts, `start`, every number an integer: a `Path` a head travels, a cell a `pace` and each cell living its `life` behind it, its glyphs picked per cell and again every `reroll`, ramped by age or picked by a travelling `wave`, its colours ramped from fresh to old and wavering as one with `flicker`, with `forks` off it and `light` on it; a `Spray` thrown out, a `Converge` drawn in and a `Sink` of falling motes, each particle dying at the first cell on its way that stops a projectile, read when the look is cued, or 8 cells out; `Ripple` rings tinting the cells they cross; a `Flash` and a `Tint` mixing a cell's colours toward theirs and easing back; a `Void` that blanks a disc as it opens and closes; `Steps` playing its parts on each listed cell `delay` after the one before; and an `Actor` part, which hides the user or whoever was struck and draws a ghost of them.
 Parts draw in the order written, a later over an earlier, and each part of a `Steps` over every step before the next part.
-A use in a named look is played in two phases, `LookDef::phase_of` saying which part plays in which: the flight phase, cued as the use is made, holds the turns until its path arrives, `LookDef::hold_ms`, and what of it outlasts the arrival plays on beside the impact with nothing waiting on it; the impact phase, cued as the use lands, after what it does has moved or struck whoever it does it to, holds the turns until its parts end.
+A use in a named look is played in two phases, `LookDef::phase_of` saying which part plays in which: the flight phase, cued as the use is made, holds the turns until its path arrives, `LookDef::hold_ms`, or with no path until its parts end, and what of it outlasts the arrival plays on beside the impact with nothing waiting on it; the impact phase, cued as the use lands, after what it does has moved or struck whoever it does it to, holds the turns until its parts end.
+Both are timed over `look::Anchors`, what the cue gave the look, so a part on what the cue has none of, whoever was struck when nobody was, plays not at all and holds nothing.
 A game's own effect cues a look `LookPhase::Whole`, with cells of its own, and it holds the turns until it ends.
 A frame of a look is worked out from the cue's anchors and the time alone, its variety a `position_hash` salted by the look's name, the part's place in it and a time quantum, so a late frame shows a later moment and a look never draws from a generator.
-What it draws lands only on cells the player sees now, never on terrain under a void, and its light is added to the cells round it on the screen alone, falling to nothing at its radius as a flare's does, and never to `Lighting`; with no player `Viewshed` it draws nothing.
+What it draws lands only on cells the player sees now, never on terrain under a void, and its light is added to the cells round it on the screen alone, after its sparks and as Delve's mockups add theirs rather than as a flare's is, its colour times `strength * (1 - d / (r + 1/2))` in sRGB out to its radius, a row counting 1.1 of a column, summed on a cell and added to the glyph whole and the background at 0.55, and never to `Lighting`; with no player `Viewshed` it draws nothing.
 An actor a look hides is listed in `map_view::Hiding`, refilled each frame, and the map leaves it out by who it is wherever it stands, so a creature already carried off is not seen where it went until the look lets it be; its ghost is a spark, drawn through ramps whose `Own` is the actor's glyph or colour as the look was cued.
 A look the game never registered plays nothing and holds nothing, and so does every look under `ParticleStyle::instant()`.
 It keeps the loop stopped exactly while something waited on is playing and the player does not already hold a turn, and `skip_on_key` lets a key pressed during the wait drop everything waited on, run the turns on, and still be read with the player's turn in hand.
@@ -161,8 +163,8 @@ The blending and the waiting are the drawing's alone: what the fields hold, what
 The engine will not animate a game's own action: a resolver says what is worth seeing by writing a `Cued`, and what plays it is a plugin that may not be there.
 Without a watcher the cues are written and forgotten and the loop runs as if there were none, which is what a headless game gets and why the same rules run with and without a window.
 The engine's own beats take their pace from it and their look from the game: `ParticleStyle` is one resource, and a cue carries the look its ability, its item or the game gave it, so a game shapes what plays through the cues it writes rather than through the animations.
-A named look is the game's pace and look both, every time in it written in its file, and what each part does with them is the engine's: a game writes a new look as a list of the parts there are, never an animation, and a part the engine lacks is asked of the engine.
-What a look shows is never more than the player could see: it draws on no cell out of sight, its light reaches no rule, and it moves nothing, since the use it shows has already done what it did.
+A named look is the game's pace and look both, every time in it written in its file, and how each part draws with the pace and the look it is given is the engine's: a game writes a new look as a list of the parts there are, never an animation, and a part the engine lacks is asked of the engine.
+What a look shows is never more than the player could see: it draws on no cell out of sight, its light reaches no rule, and it moves nothing: its flight plays before the use lands and its impact after, and neither does any of what the use does.
 The terminal is not a widget toolkit and the map view is not a camera: there is no scene graph, no z-ordering beyond a glyph's layer, and nothing between turns is interpolated but how thick fire and gas look.
 A shoved actor seen on its way is no exception: it is a cue played cell by cell while the turns wait, and the actor has already landed.
 A run of cells drawn as one is the buffer's, written with the tile, rather than a region of the screen declared wide once: the same cell is half of a tile one frame and a letter of a screen over the map the next, and only what was written there knows which.

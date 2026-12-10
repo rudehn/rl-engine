@@ -80,7 +80,7 @@ No generator is drawn from, so a look never moves a run's randomness.
 ### 3.5 What a look may not do
 
 Nothing a look does reaches a rule.
-Its light is added to the screen after the map and its flares, as a `Flare`'s is, and never to `Lighting`, so nothing is seen, spotted or hidden by it.
+Its light is added to the screen and never to `Lighting`, so nothing is seen, spotted or hidden by it.
 It draws only on cells the player sees now, so a bolt into the dark does not show the shape of the dark, and a void blanks its disc rather than show the terrain under it.
 Without a player `Viewshed` it draws nothing.
 
@@ -92,12 +92,14 @@ By where was the first idea and the wrong one: the impact plays after the use ha
 A `Void` on an actor takes whoever stands at its centre from `Void::hides_ms`, partway through its close.
 
 A ghost is the actor's glyph drawn as a spark at the cell it left, where it stopped or where it was struck, through ramps whose `Own` is its own glyph or colour as the look was cued, since by the time a ghost plays its actor may have moved, died or been taken off the map.
-A path leaves a cell the look draws a ghost on to the ghost, unlit, as the mockups leave the cell a jump lands on.
+A path leaves a cell the look draws a ghost on where the user stood or the use stopped to the ghost, unlit, as the mockups leave the cell a jump lands on.
+A ghost where someone was struck is on a struck cell, which a path leaves to what plays there and still lights, as the forked bolt's mockup lights the creature it strikes.
 
 ### 3.7 Bounds at load
 
 The loader refuses every problem in a file at once, each line naming the look and the part, as every content loader does.
-It also bounds what would cost the renderer without limit: at most `MAX_FORKS` branches off a path and each at most `MAX_FORK_LENGTH` long, no light of radius 0, no ring or converge past `MAX_REACH`, and no flash's light past `MAX_GLARE`, 200 percent, which one mockup's flash needed.
+It also bounds what would cost the renderer without limit: at most `MAX_FORKS` branches off a path and each at most `MAX_FORK_LENGTH` long, no light of radius 0, no light, ring, converge or void past `MAX_REACH`, at most `MAX_PARTICLES` particles or rings a part, no time past `MAX_LOOK_MS`, and no flash's light past `MAX_GLARE`, 200 percent, which one mockup's flash needed.
+Every time a frame works a particle's way out from its age, so a life of minutes would be minutes of samples every frame; bounding the inputs, and saturating the timing arithmetic, means no file can hang a frame or overflow the sum of a long path.
 A part of a `Steps` starts and ends from its step, so a moment of the head there is refused.
 
 ## 4. What the acceptance test added
@@ -113,9 +115,26 @@ Each was added as an option a look may leave out, so the parts stayed few.
 - `fg_percent` on a `Ripple` and a `Tint`: the glyph's share apart from the background's.
 - A flash's light is a ramp of strengths, `Glare`, since the mockups' flashes fall and hold rather than fade linearly.
 - `centre_bg` on a `Void`: what its centre shows once it starts to close.
+- `wave` on a `Path`: a glyph picked by a sine travelling along the trail, since one mockup's trail wobbles in short gliding runs where a pick per cell speckles.
+- `flicker` as one pick for the whole trail each `every`, mixing toward the ramp's oldest colour, since the forked bolt's mockup wavers the bolt as one and never darker than its violet.
+- `glyphs` and `shimmer` on `Forks`: a branch drawn `/` or `\` at random in a colour picked at random along its ramp, as the forked bolt's mockup draws them; left out, a branch leans the way it steps and its colour runs down its ramp by age.
 
-Declined along the way: a branch slanted at random, as the forked bolt's mockup draws it.
-A branch's glyph leans the way it steps and its colour runs down a ramp by age, decided by the geometry and the data, not a draw.
+### 4.1 Light as the mockups compose it
+
+A look's light was first added as a `Flare`'s is, in linear light, to glyph and background alike, falling to nothing at its radius.
+On the mockups' dark floor that lit every cell two or three times as bright as the approved looks, and a light one cell across lit only its own cell.
+So a look's light has a compositor of its own, `particles::look::light`, written from the mockups' `addLight`: colour times `strength * (1 - d / (r + 1/2))` in sRGB, a row counting 1.1 of a column, summed on a cell and added to its glyph whole and to its background at 0.55, after the sparks.
+A flare keeps its own model, since a game's flares were tuned by it and nothing about them was asked to change.
+
+### 4.2 Timing from the anchors a cue has
+
+A phase is timed by `LookDef::hold_ms` and `phase_ms` over `look::Anchors`, the counts of what the cue gave it, and a part on what the cue has none of plays not at all.
+Counting by the look alone held the turns for seconds of nothing when a bolt struck nobody, its impact's parts all on whoever was struck.
+A phase with nothing to play holds nothing, so the impact of a miss is not seen as a pause.
+
+### 4.3 When a part with no path plays
+
+A part that starts at `Begin` plays in the flight whatever it is on, so a game's look with no path, a `Flash` on `Stop` say, plays as the use is made rather than as it lands; one that waits for `Arrived` plays in the impact.
 
 ## 5. What a game decides
 
