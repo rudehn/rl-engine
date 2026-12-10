@@ -3,7 +3,7 @@
 //
 // A look is (name: "...", parts: [ ... ]), and every part is one of:
 //
-//   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
+//   Path(pace, glyphs, by_age, wave, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
 //   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //   Converge(count, radius, ms, glyphs, colors, light)
 //   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
@@ -21,7 +21,9 @@
 //
 // The rest:
 //
-//   forks: (count, length, life, colors)
+//   forks: (count, length, life, colors, shimmer, glyphs)
+//   wave: (ms, above)
+//   flicker: (percent, every)
 //   light on a Path: (every, color, radius, strength)
 //   light elsewhere, head_light: (color, radius, strength)
 //   crosses: All | Open | Walls, default All
@@ -52,14 +54,28 @@
                 pace: 14,
                 glyphs: ['/', '\\', '|', '-', '~', '≈', '¬', '⌐'],
                 reroll: 45,
-                colors: [(r: 255, g: 255, b: 255), (r: 170, g: 130, b: 255)],
-                flicker: 35,
+                // White while it is under two sevenths of its life old, then
+                // to violet: the mockup's whiteness, 1.4 of the life left.
+                colors: [
+                    (r: 255, g: 255, b: 255), (r: 255, g: 255, b: 255), (r: 255, g: 255, b: 255), (r: 238, g: 230, b: 255),
+                    (r: 221, g: 205, b: 255), (r: 204, g: 180, b: 255), (r: 187, g: 155, b: 255), (r: 170, g: 130, b: 255),
+                ],
+                // The whole bolt toward violet by up to 35 percent, a pick a frame.
+                flicker: (percent: 35, every: 16),
                 life: 460,
-                forks: (count: 4, length: 2, life: 368, colors: [(r: 170, g: 130, b: 255), (r: 150, g: 230, b: 255)]),
+                forks: (
+                    count: 4,
+                    length: 2,
+                    life: 368,
+                    colors: [(r: 170, g: 130, b: 255), (r: 150, g: 230, b: 255)],
+                    shimmer: 16,
+                    glyphs: ['/', '\\'],
+                ),
                 light: (every: 2, color: (r: 120, g: 160, b: 255), radius: 30, strength: 90),
             ),
             Flash(start: (at: Reached), on: Struck, fg: (r: 255, g: 255, b: 255), bg: (r: 200, g: 220, b: 255), ms: 140),
-            Tint(start: (at: Reached, after: 140), on: Struck, fg: (r: 150, g: 230, b: 255), percent: 80, ms: 320),
+            // Then near white deepening to cyan, and its own colour again at 460.
+            Actor(start: (at: Reached), on: Struck, ghost: (at: Struck, from: 140, until: 460, colors: [Rgb(r: 223, g: 247, b: 255), Rgb(r: 150, g: 230, b: 255)])),
             Spray(
                 start: (at: Reached),
                 on: Struck,
@@ -67,7 +83,8 @@
                 speed: (80, 220),
                 life: (180, 420),
                 gravity: 2400,
-                glyphs: ['*', '·', '.'],
+                // A star for half its life, then a mote, then a speck.
+                glyphs: ['*', '*', '·', '.'],
                 colors: [(r: 255, g: 255, b: 220), (r: 255, g: 140, b: 60)],
                 light: (color: (r: 255, g: 200, b: 120), radius: 10, strength: 60),
             ),
@@ -184,8 +201,9 @@
         parts: [
             Path(
                 pace: 28,
+                // A wave gliding back along it, `~` where it is above 0.3.
                 glyphs: ['~', '∙'],
-                reroll: 60,
+                wave: (ms: 60, above: 30),
                 head: '●',
                 colors: [(r: 150, g: 210, b: 90), (r: 70, g: 110, b: 50)],
                 life: 300,
@@ -195,10 +213,11 @@
             ),
             Ripple(start: (at: Arrived), on: Struck, count: 3, interval: 350, from: 10, to: 45, ms: 900, crosses: Open, fg: (r: 150, g: 210, b: 90), bg: (r: 40, g: 70, b: 30), percent: 100, fg_percent: 70),
             Sink(
-                start: (at: Arrived),
+                // The first 110 after it strikes, the last before 1500.
+                start: (at: Arrived, after: 110),
                 on: Struck,
                 every: 110,
-                lasting: 1500,
+                lasting: 1390,
                 height: 15,
                 spread: 15,
                 speed: 12,

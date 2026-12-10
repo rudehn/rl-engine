@@ -82,14 +82,15 @@ impl Flares {
 }
 
 /// Light added to the screen, cell by cell, in linear channels, summed:
-/// lights add. What a flare and a named look's light both draw with.
+/// lights add. A named look's light is composed otherwise, as the mockups
+/// it was made from compose it, in `particles::look::light`.
 #[derive(Debug, Default)]
-pub(crate) struct Glow(BTreeMap<Point, [f32; 3]>);
+struct Glow(BTreeMap<Point, [f32; 3]>);
 
 impl Glow {
     /// Adds `share` of `color` to `p`; nothing for a share of nought or
     /// less, or no number at all.
-    pub(crate) fn add(&mut self, p: Point, color: Rgb, share: f32) {
+    fn add(&mut self, p: Point, color: Rgb, share: f32) {
         if share.is_nan() || share <= 0.0 {
             return;
         }
@@ -102,7 +103,7 @@ impl Glow {
 
     /// Adds it to the glyph and background of every cell the map drew that
     /// `shown` lets through.
-    pub(crate) fn draw(&self, terminal: &mut Terminal, view: &MapView, shown: impl Fn(Point) -> bool) {
+    fn draw(&self, terminal: &mut Terminal, view: &MapView, shown: impl Fn(Point) -> bool) {
         for (&p, &glow) in &self.0 {
             let Some(cell) = view.get(terminal, p).filter(|_| shown(p)) else { continue };
             // Through the view's own writes, so a tile wider than a cell keeps

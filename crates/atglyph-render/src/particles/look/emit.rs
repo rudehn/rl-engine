@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 use atglyph_core::Point;
 use atglyph_core::geometry::line;
 use atglyph_core::seed::mix64;
-use atglyph_rules::look::{Converge, Shine, Sink, Spray};
+use atglyph_rules::look::{Converge, MAX_PARTICLES, Shine, Sink, Spray};
 
 use super::{ASPECT, Shed, Shown, Stage, cell_at, ramp_color, ramp_glyph, unit};
 use crate::particles::Spark;
@@ -38,7 +38,7 @@ pub(super) fn spray(p: &Spray, index: usize, stage: &Stage<'_>, ms: f32, out: &m
         if age < 0.0 || age >= p.life.1 as f32 {
             continue;
         }
-        for i in 0..p.count {
+        for i in 0..p.count.min(MAX_PARTICLES) {
             let pick = stage.pick(index, u64::from(i), place);
             let share = |k: u64| unit(mix64(pick ^ k));
             let life = between(p.life, share(1));
@@ -76,7 +76,7 @@ pub(super) fn converge(p: &Converge, index: usize, stage: &Stage<'_>, ms: f32, o
         // Spaced evenly round the ring, as the mockup spaces them, the ring
         // turned by the part's pick.
         let turn = unit(stage.pick(index, 0, place)) * TAU;
-        for i in 0..p.count {
+        for i in 0..p.count.min(MAX_PARTICLES) {
             let angle = turn + i as f32 / p.count as f32 * TAU;
             // Eased out, as the mockup's pull is: most of the way in the
             // first third, then slowing to arrive at its time.
@@ -106,14 +106,15 @@ pub(super) fn sink(p: &Sink, index: usize, stage: &Stage<'_>, ms: f32, out: &mut
         if since < 0.0 {
             continue;
         }
-        for j in 0..p.lasting.div_ceil(every) {
-            let age = since - (j * every) as f32;
+        // Bounded as the loader bounds it, whatever the look says.
+        for j in 0..p.motes().min(MAX_PARTICLES) {
+            let age = since - j as f32 * every as f32;
             if age < 0.0 || age >= life {
                 continue;
             }
             let across = (unit(stage.pick(index, u64::from(j), place)) * 2.0 - 1.0) * p.spread as f32 / 10.0;
             let at = |ms: f32| cell_at(place, across, speed * ms / 1000.0 - height);
-            let born = begun + (j * every) as f32;
+            let born = begun + j as f32 * every as f32;
             if let Some(cell) = thrown(stage, place, born, age, at) {
                 draw(cell, age / life, &p.glyphs, &p.colors, None, out);
             }
@@ -326,5 +327,22 @@ mod tests {
             }
         }
         assert!(seen > 0, "and debris is thrown");
+    }
+
+    /// Slowness's motes as mockup 3A drops them: the first 110 ms after
+    /// it strikes, then one every 110, the last at 1430, thirteen in all.
+    #[test]
+    fn slownesses_motes_start_110_after_it_strikes() {
+        let five = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+        let looks = super::super::tests::looks(five);
+        let id = looks.expect("slowness");
+        let goblin = Point::new(10, 0);
+        let scene = Scene { struck: vec![atglyph_bevy::Anchor::cell(goblin)], ..on_path(east(10)) };
+        let impact = LookBeat::new(id, Some(looks.get(id)), LookPhase::Impact, scene);
+        let motes = |ms: u32| impact.frame(ms as f32 / 1000.0, &fixed).into_iter().filter(|s| s.tint.is_none()).count();
+        assert_eq!((0..110).map(motes).max(), Some(0), "none before 110");
+        assert_eq!(motes(111), 1, "the first at 110");
+        let born: Vec<u32> = (1..2400).filter(|ms| motes(*ms) > motes(ms - 1)).collect();
+        assert_eq!(born, (1..=13).map(|j| 110 * j).collect::<Vec<_>>(), "then one every 110 to 1430");
     }
 }

@@ -10,7 +10,7 @@
 //! wall to what its neighbours throw until its own step comes.
 
 use atglyph_core::Point;
-use atglyph_rules::look::{Crosses, Flash, Ripple, StepsPart, Tint, Void};
+use atglyph_rules::look::{Crosses, Flash, MAX_PARTICLES, MAX_REACH, Ripple, StepsPart, Tint, Void};
 use bevy::prelude::Color;
 
 use super::{ASPECT, BAND, Shed, Shown, Stage, part_frame, ramp_value, tinted};
@@ -26,8 +26,8 @@ pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
     }
     for place in stage.places(p.on) {
         let since = ms - stage.begins(p.start, place);
-        for ring in 0..p.count {
-            let age = since - (ring * p.interval) as f32;
+        for ring in 0..p.count.min(MAX_PARTICLES) {
+            let age = since - ring as f32 * p.interval as f32;
             if age < 0.0 || age >= p.ms as f32 {
                 continue;
             }
@@ -57,7 +57,7 @@ pub(super) fn ripple(p: &Ripple, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
 /// glyph given back halfway through; its light running down its strength
 /// ramp over both.
 pub(super) fn flash(p: &Flash, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
-    let lasts = (p.ms + p.fade) as f32;
+    let lasts = p.ms as f32 + p.fade as f32;
     for place in stage.places(p.on) {
         let age = ms - stage.begins(p.start, place);
         if age < 0.0 || age >= lasts || p.ends.is_some_and(|ends| ms >= stage.begins(ends, place)) {
@@ -97,9 +97,10 @@ pub(super) fn tint(p: &Tint, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
 /// never its rim, as the mockup's creature is taken half way through the
 /// close and leaves nothing where it stood.
 pub(super) fn void(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Shown) {
-    let (open, held) = (p.open as f32, (p.open + p.hold) as f32);
-    let lasts = (p.open + p.hold + p.close) as f32;
-    let (full, hides) = (p.radius as f32 / 10.0, p.hides_ms() as f32);
+    let (open, held) = (p.open as f32, p.open as f32 + p.hold as f32);
+    let lasts = held + p.close as f32;
+    // Bounded as the loader bounds it, whatever the look says.
+    let (full, hides) = (p.radius.min(MAX_REACH * 10) as f32 / 10.0, p.hides_ms() as f32);
     let bg = Color::srgb_u8(p.bg.r, p.bg.g, p.bg.b);
     let centre_bg = p.centre_bg.map_or(bg, |c| Color::srgb_u8(c.r, c.g, c.b));
     let rim = Color::srgb_u8(p.rim_color.r, p.rim_color.g, p.rim_color.b);
@@ -139,7 +140,7 @@ pub(super) fn steps(p: &StepsPart, index: usize, stage: &Stage<'_>, ms: f32, out
     let cells = stage.places(p.on);
     let Some(&first) = cells.first() else { return };
     let begins = stage.begins(p.start, first);
-    let steps: Vec<(Point, f32)> = cells.iter().enumerate().map(|(k, &cell)| (cell, begins + (k as u32 * p.delay) as f32)).collect();
+    let steps: Vec<(Point, f32)> = cells.iter().enumerate().map(|(k, &cell)| (cell, begins + k as f32 * p.delay as f32)).collect();
     if let Some(before) = p.before {
         let color = |c: atglyph_grid::Rgb| Color::srgb_u8(c.r, c.g, c.b);
         for &(cell, _) in steps.iter().filter(|(_, came)| ms < *came) {

@@ -88,7 +88,7 @@ pub(super) fn taken(p: &Void, stage: &Stage<'_>, ms: f32, out: &mut Vec<Entity>)
 /// Whether a void `age` ms into its time has taken whoever stands at its
 /// centre.
 fn takes(p: &Void, age: f32) -> bool {
-    age >= p.hides_ms() as f32 && age < (p.open + p.hold + p.close) as f32
+    age >= p.hides_ms() as f32 && age < (p.open as f32 + p.hold as f32 + p.close as f32)
 }
 
 /// Whether a void of the look playing now has taken what stands on `cell`,
@@ -288,7 +288,9 @@ mod tests {
             assert_eq!(hidden(&app), frame < 22, "forming until 220, at frame {frame}");
             assert_ne!(drawn_at(&app, origin).glyph, '@', "never back where it stood");
         }
-        assert_eq!((drawn_at(&app, stop).glyph, drawn_at(&app, stop).fg), ('@', Color::WHITE), "and itself once formed");
+        let formed = drawn_at(&app, stop);
+        let white = formed.fg.to_srgba();
+        assert!(formed.glyph == '@' && [white.red, white.green, white.blue].iter().all(|c| *c > 0.999), "and itself once formed: {formed:?}");
     }
 
     /// Blinking's ghosts, as its mockup draws them: its own glyph where it
@@ -428,7 +430,8 @@ mod tests {
             let cells = path[6..].to_vec();
             let struck = vec![Anchor::on(goblin, target)];
             app.world_mut().write_message(cue(look, LookPhase::Whole, (me, start), path.clone(), struck, cells.clone()));
-            let lasts = defs.get(defs.expect(name)).duration_ms(path.len() as u32, cells.len() as u32);
+            let anchors = atglyph_rules::look::Anchors { path: path.len() as u32, cells: cells.len() as u32, struck: 1, stop: true, user: true };
+            let lasts = defs.get(defs.expect(name)).duration_ms(anchors);
             let frames = (lasts / 10) as usize;
             let mut changed = false;
             for frame in 0..frames + 2 {

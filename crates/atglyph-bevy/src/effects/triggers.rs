@@ -901,7 +901,6 @@ mod tests {
     use crate::app::EngineApp;
     use crate::combat::{CombatPlugin, DamageDealt, Health};
     use crate::components::{Actor, Blocks, Position};
-
     use crate::state::EngineState;
     use crate::testing::headless_app;
 

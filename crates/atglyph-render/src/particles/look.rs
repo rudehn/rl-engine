@@ -5,8 +5,9 @@
 //! the user, the path, whoever was struck, and asks each part in the
 //! phase it plays for its sparks and its lights at a moment. The sparks
 //! go over the map as any beat's do; the lights are added to the cells
-//! round them on the screen only, after the map and its flares and before
-//! the sparks, the way a flare is, and never to `Lighting`.
+//! round them on the screen only, after the sparks, as the mockups the
+//! looks were made from add theirs (see [`light`]), and never to
+//! `Lighting`.
 //!
 //! Variety comes from [`position_hash`], salted by the look's name, the
 //! part's place in it and a time quantum, so a frame is the same however
@@ -26,7 +27,10 @@
 mod actor;
 mod cells;
 mod emit;
+mod light;
 mod path;
+
+pub(crate) use light::LookLight;
 
 use std::collections::BTreeSet;
 
@@ -35,7 +39,7 @@ use atglyph_core::Point;
 use atglyph_core::geometry::chebyshev;
 use atglyph_core::seed::{mix64, position_hash};
 use atglyph_grid::Rgb;
-use atglyph_rules::look::{MAX_FORK_LENGTH, Moment, On, Part, Start};
+use atglyph_rules::look::{Anchors, MAX_FORK_LENGTH, Moment, On, Part, Start};
 use atglyph_rules::{LookDef, LookId, LookPhase};
 use bevy::prelude::{Color, Entity};
 
@@ -127,6 +131,19 @@ impl Scene {
         self.walls = near.into_iter().filter(|p| blocked(*p)).collect();
     }
 
+    /// What it gives a look to play over, counted, as the rules time a
+    /// look by.
+    pub(crate) fn anchors(&self) -> Anchors {
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Anchors {
+            path: count(self.path.len()),
+            cells: count(self.cells.len()),
+            struck: count(self.struck.len()),
+            stop: self.stop.is_some(),
+            user: self.user.is_some(),
+        }
+    }
+
     /// The cells a part on `on` plays on as the look was cued.
     fn cued(&self, on: On) -> Vec<Point> {
         match on {
@@ -194,7 +211,7 @@ pub(crate) struct Shed {
     pub at: Point,
     /// Its colour.
     pub color: Rgb,
-    /// Tenths of a cell it reaches, falling linearly to nothing there.
+    /// Tenths of a cell it reaches, falling off as [`LookLight`] says.
     pub radius: u32,
     /// The share of its colour added at its centre, 1 for all of it.
     pub strength: f32,
@@ -211,15 +228,16 @@ pub(crate) struct Shown {
 
 impl LookBeat {
     /// The beat for `phase` of `def` played over `scene`, timed by the
-    /// look: held for [`LookDef::hold_ms`] and drawn for
-    /// [`LookDef::phase_ms`]. With no `def`, a beat that takes no time.
+    /// look over the anchors the scene has: held for [`LookDef::hold_ms`]
+    /// and drawn for [`LookDef::phase_ms`], so a part with nowhere to play
+    /// holds nothing. With no `def`, a beat that takes no time.
     pub(crate) fn new(look: LookId, def: Option<&LookDef>, phase: LookPhase, scene: Scene) -> Self {
         let Some(def) = def else { return Self { look, phase, hold: 0.0, draws: 0.0, staged: None } };
-        let (path_cells, cells) = (scene.path.len() as u32, scene.cells.len() as u32);
-        let hold = def.hold_ms(phase, path_cells, cells) as f32 / 1000.0;
-        let draws = def.phase_ms(phase, path_cells, cells) as f32 / 1000.0;
+        let anchors = scene.anchors();
+        let hold = def.hold_ms(phase, anchors) as f32 / 1000.0;
+        let draws = def.phase_ms(phase, anchors) as f32 / 1000.0;
         let from_ms = match phase {
-            LookPhase::Impact => def.arrived_ms(path_cells),
+            LookPhase::Impact => def.arrived_ms(anchors.path),
             LookPhase::Flight | LookPhase::Whole => 0,
         };
         let staged = Staged { def: def.clone(), phase, salt: name_salt(&def.name), from_ms, scene };
@@ -233,6 +251,7 @@ impl LookBeat {
     }
 
     /// The lights it sheds `t` seconds in.
+    #[cfg(test)]
     pub(crate) fn lights(&self, t: f32, at: &Resolve<'_>) -> Vec<Shed> {
         self.show(t, at).lights
     }
@@ -266,9 +285,10 @@ impl LookBeat {
         out
     }
 
-    /// Everything it shows `t` seconds in: nothing before it begins or
-    /// once it has drawn its time.
-    fn show(&self, t: f32, at: &Resolve<'_>) -> Shown {
+    /// Everything it shows `t` seconds in, its sparks and its lights
+    /// worked out together: nothing before it begins or once it has drawn
+    /// its time.
+    pub(crate) fn show(&self, t: f32, at: &Resolve<'_>) -> Shown {
         let mut out = Shown::default();
         let Some(staged) = &self.staged else { return out };
         if t < 0.0 || t >= self.draws.max(self.hold) {
@@ -347,15 +367,18 @@ impl<'a> Stage<'a> {
         self.staged.scene.own.iter().find(|o| o.who == who).copied()
     }
 
-    /// The cells the look draws a ghost on, in either phase: the path
-    /// leaves them to it, glyph and light alike, as it leaves a struck cell
-    /// to what plays there, so a body forming where the path ends is not
-    /// covered by the path's last mote once it has formed.
+    /// The cells the look draws a ghost on where the user stood or the use
+    /// stopped, in either phase: the path leaves them to it, glyph and
+    /// light alike, so a body forming where the path ends is not covered by
+    /// the path's last mote once it has formed. A ghost where someone was
+    /// struck is on a struck cell, which the path already leaves to what
+    /// plays there and still lights.
     pub(crate) fn ghosted(&self) -> Vec<Point> {
         let mut cells = Vec::new();
         for part in &self.staged.def.parts {
             if let Part::Actor(p) = part
                 && let Some(ghost) = &p.ghost
+                && ghost.at != On::Struck
             {
                 for who in self.whose(p.on) {
                     cells.extend(actor::ghost_cell(ghost.at, &who, self));
@@ -372,13 +395,13 @@ impl<'a> Stage<'a> {
     /// every part's moment is the step's.
     pub(crate) fn begins(&self, start: Start, cell: Point) -> f32 {
         let (def, path) = (&self.staged.def, &self.staged.scene.path);
-        let arrived = def.arrived_ms(path.len() as u32) as f32;
+        let arrived = def.arrived_ms(u32::try_from(path.len()).unwrap_or(u32::MAX)) as f32;
         let moment = match (self.step, start.at) {
             (Some((_, came)), _) => came,
             (None, Moment::Begin) => 0.0,
             (None, Moment::Arrived) => arrived,
             (None, Moment::Reached) => match (def.path(), path.iter().position(|c| *c == cell)) {
-                (Some(p), Some(i)) => (p.start.after + p.pace * (i as u32 + 1)) as f32,
+                (Some(p), Some(i)) => p.start.after as f32 + p.pace as f32 * (i + 1) as f32,
                 _ => arrived,
             },
         };
@@ -481,12 +504,6 @@ pub(crate) fn ramp_value(stops: &[u8], f: f32) -> f32 {
 pub(crate) fn ramp_glyph(glyphs: &[char], f: f32) -> char {
     let n = glyphs.len();
     glyphs.get(((f.clamp(0.0, 1.0) * n as f32) as usize).min(n.saturating_sub(1))).copied().unwrap_or('*')
-}
-
-/// `c` with its sRGB channels scaled by `by`, for a brightness that wavers.
-pub(crate) fn dimmed(c: Color, by: f32) -> Color {
-    let s = c.to_srgba();
-    Color::srgb(s.red * by, s.green * by, s.blue * by)
 }
 
 /// A pick as a share from nought up to one.
@@ -727,5 +744,72 @@ pub(crate) mod tests {
         let lit = drawn_at(&app, start.offset(2, 1));
         assert!(lit.bg.to_linear().red > ground.bg.to_linear().red, "the light is drawn: {:?} over {:?}", lit.bg, ground.bg);
         assert_eq!(light(&app), before, "and the rules see by the same light as before it");
+    }
+
+    /// Delve's five.
+    const FIVE: &str = include_str!("../../../atglyph-rules/tests/looks/delve_five.ron");
+
+    /// Through the plugin, as the rules cue it: a slowness bolt or a
+    /// teleport that struck nobody cues an impact with nothing to play on,
+    /// and the turns go on at once rather than waiting on a blank screen;
+    /// one that struck someone holds them.
+    #[test]
+    fn an_impact_on_nobody_struck_lets_the_turns_go_at_once() {
+        for name in ["slowness", "teleport other"] {
+            let (mut app, start, me, _) = playing(FIVE, 8, false);
+            let look = app.world().resource::<atglyph_bevy::Registries>().looks.expect(name);
+            let path: Vec<Point> = (1..=4).map(|x| start.offset(x, 0)).collect();
+            let impact = |struck: Vec<Anchor>| Cued {
+                actor: me,
+                cue: Cue::Look {
+                    look,
+                    phase: LookPhase::Impact,
+                    user: Anchor::on(me, start),
+                    origin: start,
+                    stop: path.last().copied(),
+                    path: path.clone(),
+                    struck,
+                    cells: Vec::new(),
+                },
+            };
+            app.world_mut().write_message(impact(Vec::new()));
+            app.update();
+            let waiting = |app: &App| app.world().resource::<Particles>().is_waited_on() || app.world().resource::<CueWait>().is_waiting();
+            assert!(!waiting(&app), "{name}: nothing struck, nothing waited on");
+            assert!(!app.world().resource::<Particles>().is_playing(), "{name}: and nothing playing");
+            app.world_mut().write_message(impact(vec![Anchor::cell(path[3])]));
+            app.update();
+            assert!(waiting(&app), "{name}: someone struck, and the turns wait");
+        }
+    }
+
+    /// Through the plugin: a look's light is added over what is drawn as
+    /// Delve's mockups add theirs, after the sparks: a flash's glyph on the
+    /// cell it lights is lit by all of it, the floor beside it a third as
+    /// much at 0.55 of that on its background, and the floor above it not
+    /// at all, a light one cell across reaching only the cells beside it.
+    #[test]
+    fn a_looks_light_is_added_over_its_sparks_as_the_mockups_add_it() {
+        let text = r#"[(name: "l", parts: [Flash(on: Origin, glyph: 'x', fg: (r: 100, g: 100, b: 100), ms: 2000,
+            light: (color: (r: 130, g: 240, b: 255), radius: 10, strength: [35]))])]"#;
+        let (mut app, start, me, look) = playing(text, 8, false);
+        let (beside, above) = (start.offset(1, 0), start.offset(0, -1));
+        let (floor_beside, floor_above) = (drawn_at(&app, beside), drawn_at(&app, above));
+        app.world_mut().write_message(cue(look, me, start, Vec::new()));
+        for _ in 0..3 {
+            app.update();
+        }
+        let near = |c: Color, want: [f32; 3]| {
+            let s = c.to_srgba();
+            [s.red, s.green, s.blue].iter().zip(want).all(|(got, want)| (got * 255.0 - want).abs() < 0.6)
+        };
+        let lit = drawn_at(&app, start);
+        assert_eq!(lit.glyph, 'x');
+        assert!(near(lit.fg, [100.0 + 130.0 * 0.35, 100.0 + 240.0 * 0.35, 100.0 + 255.0 * 0.35]), "the flash's glyph lit: {:?}", lit.fg);
+        let floor = floor_beside.bg.to_srgba().red * 255.0;
+        let third = 0.35 / 3.0 * 0.55;
+        let side = drawn_at(&app, beside);
+        assert!(near(side.bg, [floor + 130.0 * third, floor + 240.0 * third, floor + 255.0 * third]), "beside it: {:?} over {floor}", side.bg);
+        assert_eq!(drawn_at(&app, above), floor_above, "and above it not at all");
     }
 }

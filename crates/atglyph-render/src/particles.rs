@@ -37,13 +37,15 @@
 //! are played from the game's `looks.ron` over the cue's anchors, each
 //! frame a function of the time alone, the parts drawn in the order the
 //! look writes them. A use's flight phase holds the turns until its path
-//! arrives, when the use lands, and what of it outlasts the arrival plays
+//! arrives, when the use lands, or with no path until its parts end, and
+//! what of it outlasts the arrival plays
 //! on beside the impact with nothing waiting on it; its impact phase, and
 //! a look a game's own effect cues whole, hold them until they end. The
 //! pace of a named look is its own, written in its file, and
 //! `ParticleStyle` paces only the other three. What it draws lands only on
 //! cells the player sees now, and the light it sheds is added to the screen
-//! round it, never to `Lighting`, as a [`Flare`]'s is. With no player
+//! round it over its sparks, as Delve's mockups compose theirs, and like a
+//! [`Flare`]'s never to `Lighting`. With no player
 //! `Viewshed`, nothing is seen, so a named look draws nothing. An actor it
 //! hides is left out by the map wherever it stands, listed each frame in
 //! [`Hiding`](crate::map_view::Hiding), and its ghost is drawn as a spark.
@@ -66,7 +68,7 @@ use crate::terminal::Terminal;
 
 mod look;
 
-pub(crate) use look::{LookBeat, Own, Scene, Shed};
+pub(crate) use look::{LookBeat, LookLight, Own, Scene, Shed, Shown};
 
 /// Where an anchor is this frame: the entity's cell if it follows one that
 /// is still somewhere, else the cell it was written with.
@@ -420,39 +422,28 @@ impl Animation {
     }
 
     /// What shows `t` seconds in, with the anchors where `at` puts them:
-    /// the step playing, and any before it still drawing past its hold.
-    pub(crate) fn frame(&self, t: f32, at: &Resolve<'_>) -> Vec<Spark> {
-        let mut sparks = Vec::new();
+    /// the step playing, and any before it still drawing past its hold,
+    /// the sparks and the lights of a named look worked out together.
+    pub(crate) fn frame(&self, t: f32, at: &Resolve<'_>) -> Shown {
+        let mut shown = Shown::default();
         let mut begun = 0.0;
         for step in &self.steps {
             if t < begun {
                 break;
             }
             if t < begun + step.draws() {
-                sparks.extend(step.frame(t - begun, at));
+                match step {
+                    Beat::Look(look) => {
+                        let Shown { sparks, lights } = look.show(t - begun, at);
+                        shown.sparks.extend(sparks);
+                        shown.lights.extend(lights);
+                    }
+                    _ => shown.sparks.extend(step.frame(t - begun, at)),
+                }
             }
             begun += step.duration();
         }
-        sparks
-    }
-
-    /// The lights its named looks shed `t` seconds in, the same steps as
-    /// [`frame`](Self::frame) draws.
-    pub(crate) fn lights(&self, t: f32, at: &Resolve<'_>) -> Vec<Shed> {
-        let mut lights = Vec::new();
-        let mut begun = 0.0;
-        for step in &self.steps {
-            if t < begun {
-                break;
-            }
-            if let Beat::Look(look) = step
-                && t < begun + step.draws()
-            {
-                lights.extend(look.lights(t - begun, at));
-            }
-            begun += step.duration();
-        }
-        lights
+        shown
     }
 }
 
@@ -460,6 +451,9 @@ impl Animation {
 #[derive(Resource, Debug, Default)]
 pub struct Particles {
     playing: Vec<(Animation, Option<f32>)>,
+    /// The lights the named looks shed on the frame drawn last, worked out
+    /// with its sparks.
+    lit: Vec<Shed>,
 }
 
 impl Particles {
@@ -520,10 +514,10 @@ impl Particles {
         }
     }
 
-    /// The lights every animation on `map` sheds at `now`, one not yet
-    /// begun taken to begin `now`, as the frame drawn next will begin it.
-    pub(crate) fn lights(&self, now: f32, map: MapId, at: &Resolve<'_>) -> Vec<Shed> {
-        self.playing.iter().filter(|(a, _)| a.map == map).flat_map(|(a, began)| a.lights(now - began.unwrap_or(now), at)).collect()
+    /// The lights the named looks shed on the frame [`frame`](Self::frame)
+    /// drew last.
+    pub(crate) fn lights(&self) -> &[Shed] {
+        &self.lit
     }
 
     /// Every actor a slide is showing on its way at `now`, and the cell it
@@ -577,14 +571,18 @@ impl Particles {
 
     /// What every animation shows at `now` with the anchors where `at`
     /// puts them, starting the ones that have not begun and dropping the
-    /// ones that have finished.
+    /// ones that have finished; the lights it sheds are kept for
+    /// [`lights`](Self::lights).
     pub(crate) fn frame(&mut self, now: f32, map: MapId, at: &Resolve<'_>) -> Vec<Spark> {
         self.playing.retain(|(animation, _)| animation.map == map);
         self.follow(at);
         let mut sparks = Vec::new();
+        self.lit.clear();
         for (animation, began) in &mut self.playing {
             let began = *began.get_or_insert(now);
-            sparks.extend(animation.frame(now - began, at));
+            let shown = animation.frame(now - began, at);
+            sparks.extend(shown.sparks);
+            self.lit.extend(shown.lights);
         }
         // Past its hold, what still draws holds nothing.
         for (animation, began) in &mut self.playing {
@@ -664,10 +662,10 @@ impl ParticleStyle {
 /// Plays every cue the turns write, holds the turns while what they cued
 /// plays, and draws whatever is playing over the map.
 ///
-/// Draws after the map and its flares and before the overlays, a named
-/// look's light first and then every spark, so a burst
-/// keeps its own colour under a flare, shows through a targeting cursor
-/// and is drawn under a menu.
+/// Draws after the map and its flares and before the overlays, every
+/// spark and then a named look's light over them, as the mockups the looks
+/// were made from light theirs, so a burst keeps its own colour under a
+/// flare, shows through a targeting cursor and is drawn under a menu.
 pub struct ParticlesPlugin;
 
 impl Plugin for ParticlesPlugin {
@@ -678,7 +676,7 @@ impl Plugin for ParticlesPlugin {
             .add_systems(OnEnter(EngineState::Playing), watch_unless_instant)
             .add_systems(Update, skip_on_key.before(EngineSet::Input).run_if(in_state(EngineState::Playing)))
             .add_systems(Update, (play_cues, place_sliders, place_hiding, publish_wavefronts).chain().in_set(PresentSet::Narrate))
-            .add_systems(Update, (draw_look_lights, draw_particles, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
+            .add_systems(Update, (draw_particles, draw_look_lights, wait_on_particles).chain().in_set(PresentSet::Map).after(draw_flares));
     }
 
     fn finish(&self, app: &mut App) {
@@ -824,33 +822,18 @@ pub(crate) fn publish_wavefronts(
     fronts.0 = particles.wavefronts(time.elapsed_secs(), map.current(), &at);
 }
 
-/// Adds the light every named look playing sheds to the cells round it
-/// that the player sees now, glyph and background alike, the way a flare
-/// adds its own: after the map and its flares, so it lands on both, and
-/// before the sparks, so a spark keeps its own colour. The screen's alone:
-/// nothing here writes `Lighting`, so no rule sees by a look.
-pub(crate) fn draw_look_lights(
-    mut terminal: ResMut<Terminal>,
-    particles: Res<Particles>,
-    (view, map, time): (Res<MapView>, Res<WorldMap>, Res<Time>),
-    (positions, sliding): (Query<&Position>, Res<crate::map_view::Sliding>),
-    player: Query<&Viewshed, With<Player>>,
-) {
-    if !particles.is_playing() {
+/// Adds the light every named look playing shed on the frame just drawn
+/// to the cells round it that the player sees now, glyph and background,
+/// as [`LookLight`] composes it: after the map, its flares and the sparks,
+/// so it lands on all of them, as the mockups the looks were made from
+/// light theirs. The screen's alone: nothing here writes `Lighting`, so no
+/// rule sees by a look.
+pub(crate) fn draw_look_lights(mut terminal: ResMut<Terminal>, particles: Res<Particles>, view: Res<MapView>, player: Query<&Viewshed, With<Player>>) {
+    if particles.lights().is_empty() {
         return;
     }
     let Ok(viewshed) = player.single() else { return };
-    let at = |anchor: &Anchor| followed(anchor, &sliding, &positions);
-    let mut glow = crate::flare::Glow::default();
-    for shed in particles.lights(time.elapsed_secs(), map.current(), &at) {
-        let reach = shed.radius as f32 / 10.0;
-        let r = reach.ceil() as i32;
-        for (dx, dy) in (-r..=r).flat_map(|dy| (-r..=r).map(move |dx| (dx, dy))) {
-            // Falling linearly to nothing at its radius.
-            glow.add(shed.at.offset(dx, dy), shed.color, shed.strength * (1.0 - ((dx * dx + dy * dy) as f32).sqrt() / reach));
-        }
-    }
-    glow.draw(&mut terminal, &view, |p| viewshed.can_see(p));
+    LookLight::of(particles.lights()).draw(&mut terminal, &view, |p| viewshed.can_see(p));
 }
 
 /// Paints whatever is playing over the map, keeping each cell's
@@ -866,6 +849,10 @@ pub(crate) fn draw_particles(
     (positions, sliding, player): (Query<&Position>, Res<crate::map_view::Sliding>, Query<&Viewshed, With<Player>>),
 ) {
     if !particles.is_playing() {
+        // Nothing playing sheds nothing, whatever the last frame shed.
+        if !particles.lit.is_empty() {
+            particles.lit.clear();
+        }
         return;
     }
     let at = |anchor: &Anchor| followed(anchor, &sliding, &positions);
@@ -1270,9 +1257,9 @@ mod tests {
         let burst = Burst { on: vec![Anchor::cell(Point::new(4, 0))], glyphs: vec!['*'], color: Color::WHITE, secs: 0.2, from: None, ring_secs: 0.0 };
         let animation = Animation { map: MapId::ZERO, steps: vec![Beat::Trail(trail()), Beat::Burst(burst)], waits: true };
         assert_eq!(animation.duration(), 0.6);
-        assert_eq!(animation.frame(0.35, &fixed)[0].glyph, '*');
-        assert_eq!(animation.frame(0.45, &fixed).len(), 1, "the burst, once the trail has flown");
-        assert!(animation.frame(0.7, &fixed).is_empty());
+        assert_eq!(animation.frame(0.35, &fixed).sparks[0].glyph, '*');
+        assert_eq!(animation.frame(0.45, &fixed).sparks.len(), 1, "the burst, once the trail has flown");
+        assert!(animation.frame(0.7, &fixed).sparks.is_empty());
 
         let mut particles = Particles::default();
         particles.play(animation);
@@ -1479,7 +1466,7 @@ mod tests {
         let mut path: Vec<Point> = Vec::new();
         let (duration, frames) = (animation.duration(), 1000);
         for i in 0..frames {
-            let Some(head) = animation.frame(duration * i as f32 / frames as f32, &fixed).first().map(|s| s.at) else { continue };
+            let Some(head) = animation.frame(duration * i as f32 / frames as f32, &fixed).sparks.first().map(|s| s.at) else { continue };
             if path.last() != Some(&head) {
                 path.push(head);
             }

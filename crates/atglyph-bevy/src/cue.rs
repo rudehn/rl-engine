@@ -34,7 +34,8 @@
 //! A use in a named look, one from the game's `looks.ron` that its
 //! ability or trigger names, is cued as a [`Cue::Look`] instead, in the
 //! same two places: its flight phase where a flight would be, which the
-//! landing waits on as it waits on a flight, and its impact phase where
+//! landing waits on as it waits on a flight, until its path arrives or,
+//! with no path, until its parts end, and its impact phase where
 //! the burst would be, as it lands and before what it does. Which part of
 //! the look plays in which is
 //! [`LookDef::phase_of`](atglyph_rules::LookDef::phase_of), decided below

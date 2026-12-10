@@ -12,9 +12,10 @@
 //! cell a blink lands on and the one a creature is sent away from.
 
 use atglyph_core::Point;
-use atglyph_rules::look::{MAX_FORK_LENGTH, MAX_FORKS, On, PathPart};
+use atglyph_rules::look::{Forks, MAX_FORK_LENGTH, MAX_FORKS, On, PathPart};
+use bevy::prelude::Color;
 
-use super::{Shed, Shown, Stage, dimmed, ramp_color, ramp_glyph, unit};
+use super::{Shed, Shown, Stage, ramp_color, ramp_glyph, unit};
 use crate::particles::Spark;
 
 /// What `p`, part `index` of its look, shows at `ms` of the look's clock.
@@ -36,6 +37,12 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
     let head = (1..=path.len()).contains(&paces).then(|| paces - 1);
     let quantum = if p.reroll == 0 { 0 } else { (ms / p.reroll as f32).floor() as u64 };
     let age = |i: usize| local - (i as f32 + 1.0) * p.pace as f32;
+    // One waver for the whole trail at once, picked every `every`.
+    let flicker = p.flicker.map_or(1.0, |f| {
+        let at = (ms / f.every.max(1) as f32).floor() as u64;
+        1.0 - f32::from(f.percent.min(100)) / 100.0 * unit(stage.pick(index, WAVER | at, Point::new(0, 0)))
+    });
+    let oldest = ramp_color(&p.colors, 1.0);
     let struck = stage.places(On::Struck);
     let ghosted = stage.ghosted();
     for (i, &cell) in path.iter().enumerate().take(shown) {
@@ -45,8 +52,6 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
         }
         let old = age / p.life.max(1) as f32;
         let pick = stage.pick(index, quantum, cell);
-        // The head is drawn fresh; the trail wavers.
-        let flicker = if head == Some(i) { 1.0 } else { 1.0 - p.flicker as f32 / 100.0 * unit(pick >> 32) };
         if let Some(light) = p.light
             && (i as u32 + 1).is_multiple_of(light.every.max(1))
         {
@@ -55,33 +60,55 @@ pub(super) fn frame(p: &PathPart, index: usize, stage: &Stage<'_>, ms: f32, out:
         if struck.contains(&cell) {
             continue;
         }
-        let glyph = match p.head {
-            Some(glyph) if head == Some(i) => glyph,
+        let glyph = match (p.head, p.wave) {
+            (Some(glyph), _) if head == Some(i) => glyph,
             _ if p.by_age => ramp_glyph(&p.glyphs, old),
+            (_, Some(wave)) => {
+                let crest = (ms / wave.ms.max(1) as f32 + (i + 1) as f32).sin() > wave.above as f32 / 100.0;
+                p.glyphs.get(usize::from(!crest)).copied().unwrap_or('*')
+            }
             _ => p.glyphs.get(pick as usize % p.glyphs.len().max(1)).copied().unwrap_or('*'),
         };
-        out.sparks.push(Spark { at: cell, glyph, color: dimmed(ramp_color(&p.colors, old), flicker), sighted: true, ..Spark::default() });
+        // The head is drawn fresh; the trail wavers toward its oldest colour.
+        let color = ramp_color(&p.colors, old);
+        let color = if head == Some(i) { color } else { toward(oldest, color, flicker) };
+        out.sparks.push(Spark { at: cell, glyph, color, sighted: true, ..Spark::default() });
     }
-    if let (Some(h), Some(light)) = (head, p.head_light) {
+    // Behind its head, the head is never seen, and so sheds no light.
+    if let (Some(h), Some(light), false) = (head, p.head_light, p.behind) {
         out.lights.push(Shed { at: path[h], color: light.color, radius: light.radius, strength: light.strength as f32 / 100.0 });
     }
     if let Some(forks) = &p.forks {
-        branches(forks, index, stage, quantum, shown, &age, out);
+        branches(forks, index, stage, (quantum, ms), shown, &age, out);
     }
 }
 
+/// The bit a flicker's quantum is marked with, so its picks are never a
+/// glyph's or a branch's.
+const WAVER: u64 = 1 << 62;
+
+/// `from` mixed `share` of the way to `to` in sRGB.
+fn toward(from: Color, to: Color, share: f32) -> Color {
+    let (a, b) = (from.to_srgba(), to.to_srgba());
+    let ch = |a: f32, b: f32| a + (b - a) * share;
+    Color::srgb(ch(a.red, b.red), ch(a.green, b.green), ch(a.blue, b.blue))
+}
+
 /// Short branches off the `shown` cells of the path, picked afresh each
-/// quantum, as Delve's lightning mockup picks them: each leaves a cell the
+/// reroll, as Delve's lightning mockup picks them: each leaves a cell the
 /// head has passed, from the second to the one before the last shown, once
 /// three are, and steps to one side of the path, now and then forward with
 /// it, for one cell up to its length. A cell of it is drawn while the
 /// path's cell it stands beside is shown and lives the fork's `life`, and
-/// not where nothing can stand, the branch going on past it.
-fn branches(forks: &atglyph_rules::look::Forks, index: usize, stage: &Stage<'_>, quantum: u64, shown: usize, age: &dyn Fn(usize) -> f32, out: &mut Shown) {
+/// not where nothing can stand, the branch going on past it; with glyphs,
+/// one picked at random, and with a shimmer, a colour picked at random
+/// along its ramp every shimmer.
+fn branches(forks: &Forks, index: usize, stage: &Stage<'_>, (quantum, ms): (u64, f32), shown: usize, age: &dyn Fn(usize) -> f32, out: &mut Shown) {
     let path = &stage.staged.scene.path;
     if shown < 3 || forks.length == 0 {
         return;
     }
+    let shimmer = forks.shimmer.map(|every| WAVER | (1 << 61) | (ms / every.max(1) as f32).floor() as u64);
     for k in 0..forks.count.min(MAX_FORKS) {
         let pick = stage.pick(index, quantum, Point::new(k as i32, -1));
         let from = 1 + (pick % (shown as u64 - 2)) as usize;
@@ -92,7 +119,8 @@ fn branches(forks: &atglyph_rules::look::Forks, index: usize, stage: &Stage<'_>,
         let length = 1 + (pick >> 16) % u64::from(forks.length.min(MAX_FORK_LENGTH));
         for j in 0..length {
             // A fresh pick a step, so a branch of any length is safe.
-            let forward = stage.pick(index, quantum, Point::new(k as i32, -2 - j as i32)) & 1 == 1;
+            let step_pick = stage.pick(index, quantum, Point::new(k as i32, -2 - j as i32));
+            let forward = step_pick & 1 == 1;
             let step = if forward { side + ahead } else { side };
             at += step;
             along += usize::from(forward);
@@ -100,8 +128,10 @@ fn branches(forks: &atglyph_rules::look::Forks, index: usize, stage: &Stage<'_>,
             if age < 0.0 || age >= forks.life as f32 || stage.staged.scene.walls.contains(&at) || path.contains(&at) {
                 continue;
             }
-            let color = ramp_color(&forks.colors, age / forks.life.max(1) as f32);
-            out.sparks.push(Spark { at, glyph: slant(step), color, sighted: true, ..Spark::default() });
+            let along_ramp = shimmer.map_or(age / forks.life.max(1) as f32, |q| unit(stage.pick(index, q, at)));
+            let color = ramp_color(&forks.colors, along_ramp);
+            let glyph = if forks.glyphs.is_empty() { slant(step) } else { forks.glyphs[(step_pick >> 8) as usize % forks.glyphs.len()] };
+            out.sparks.push(Spark { at, glyph, color, sighted: true, ..Spark::default() });
         }
     }
 }
@@ -295,6 +325,13 @@ mod tests {
                 assert!(!sparks.iter().any(|s| s.at == last) && !lights.iter().any(|l| l.at == last), "{name}: nothing on the last cell at {ms}");
             }
             assert!((0..1000).any(|ms| at(ms).0.iter().any(|s| s.at == Point::new(9, 0))), "{name}: the cell before it still drawn");
+            if name == "teleport other" {
+                // A light one cell across still reaches the cell beside it,
+                // as the mockup's does, though less than its own.
+                let light = super::super::LookLight::of(&at(10 * 12 + 1).1);
+                let (stop, before) = (light.at(last)[0], light.at(Point::new(9, 0))[0]);
+                assert!(stop > 0.0 && stop < before / 2.0, "{name}: lit from beside it, {stop} against {before}");
+            }
         }
         // Tunneling whole, its path ending on the first cell it digs.
         let id = looks.expect("tunneling");
@@ -329,5 +366,125 @@ mod tests {
             assert!(off.iter().all(|p| p.x >= 1 && p.x <= shown as i32), "beside a cell shown at {ms}, {shown} shown: {off:?}");
         }
         assert!(seen > 0, "and branches are drawn");
+    }
+
+    /// Delve's five.
+    const FIVE: &str = include_str!("../../../../atglyph-rules/tests/looks/delve_five.ron");
+
+    /// The flight of `name` among the five over `scene`.
+    fn flight_of(name: &str, scene: Scene) -> LookBeat {
+        let looks = super::super::tests::looks(FIVE);
+        let id = looks.expect(name);
+        LookBeat::new(id, Some(looks.get(id)), LookPhase::Flight, scene)
+    }
+
+    /// `c` in whole sRGB channels.
+    fn rgb(c: bevy::prelude::Color) -> [f32; 3] {
+        let s = c.to_srgba();
+        [s.red * 255.0, s.green * 255.0, s.blue * 255.0]
+    }
+
+    /// Lightning's trail as mockup D colours it: violet mixed toward white
+    /// by 1.4 of its life left, at most all, times one flicker from 0.65 to
+    /// 1 for the whole bolt at once, picked again each frame; so a cell is
+    /// white while young and never darker than violet.
+    #[test]
+    fn lightnings_trail_whitens_by_its_mockups_curve_with_one_flicker_for_the_whole_bolt() {
+        let beat = flight_of("lightning", on_path(east(31)));
+        let mut flickers = Vec::new();
+        for ms in (20..440).step_by(7) {
+            let head = ms / 14;
+            let mut f_here: Vec<f32> = Vec::new();
+            for s in beat.frame(ms as f32 / 1000.0, &fixed).iter().filter(|s| s.at.y == 0 && s.at.x != head) {
+                let [r, g, b] = rgb(s.color);
+                assert!(r >= 169.5 && g >= 129.5 && (b - 255.0).abs() < 0.5, "never darker than violet at {ms}: {:?}", s.color);
+                let age = ms as f32 - s.at.x as f32 * 14.0;
+                let whiteness = (1.4 * (1.0 - age / 460.0)).min(1.0);
+                f_here.push((r - 170.0) / 85.0 / whiteness);
+                assert!(((g - 130.0) / 125.0 / whiteness - f_here[f_here.len() - 1]).abs() < 0.01, "on the line to white at {ms}");
+            }
+            let Some(first) = f_here.first().copied() else { continue };
+            assert!(f_here.iter().all(|f| (f - first).abs() < 0.01), "one flicker for the whole bolt at {ms}: {f_here:?}");
+            assert!((0.649..=1.001).contains(&first), "between 0.65 and 1 at {ms}: {first}");
+            flickers.push(first);
+        }
+        assert!(flickers.iter().any(|f| (f - flickers[0]).abs() > 0.05), "and it flickers: {flickers:?}");
+    }
+
+    /// Lightning's branches as mockup D draws them: `/` or `\` at random,
+    /// never `|` nor `-`, each a colour picked at random between violet and
+    /// cyan, picked again within a branch's own glyph.
+    #[test]
+    fn lightnings_branches_lean_at_random_in_a_random_violet_to_cyan() {
+        let beat = flight_of("lightning", on_path(east(31)));
+        let (mut glyphs, mut colors) = (std::collections::BTreeSet::new(), Vec::new());
+        for ms in 0..440 {
+            for s in beat.frame(ms as f32 / 1000.0, &fixed).into_iter().filter(|s| s.at.y != 0) {
+                glyphs.insert(s.glyph);
+                let [r, g, b] = rgb(s.color);
+                let u = (g - 130.0) / 100.0;
+                assert!(
+                    (r - (170.0 - 20.0 * u)).abs() < 0.5 && (b - 255.0).abs() < 0.5 && (-0.01..=1.01).contains(&u),
+                    "between violet and cyan: {:?}",
+                    s.color
+                );
+                colors.push(u);
+            }
+        }
+        assert_eq!(glyphs.into_iter().collect::<String>(), "/\\", "both leans and nothing else");
+        assert!(colors.iter().any(|u| *u < 0.3) && colors.iter().any(|u| *u > 0.7), "spread across it");
+    }
+
+    /// A creature lightning strikes is flashed white for 140 ms, then drawn
+    /// as mockup D draws it, its own glyph from near white deepening to cyan
+    /// by 460, and then as itself again.
+    #[test]
+    fn lightnings_struck_creature_goes_from_near_white_to_cyan_and_snaps_back() {
+        let goblin = Point::new(5, 0);
+        let who = bevy::prelude::Entity::from_raw_u32(7).unwrap();
+        let own = vec![super::super::Own { who, glyph: 'g', color: atglyph_grid::Rgb::new(90, 200, 90) }];
+        let beat = flight_of("lightning", Scene { struck: vec![Anchor::on(who, goblin)], own, ..on_path(east(10)) });
+        let drawn = |ms: f32| beat.frame(ms / 1000.0, &fixed).into_iter().rfind(|s| s.at == goblin && s.glyph == 'g');
+        // Reached at 5 × 14.
+        for age in [141.0, 300.0, 459.0] {
+            let s = drawn(70.0 + age).unwrap_or_else(|| panic!("drawn at {age}"));
+            let k = 1.0 - age / 460.0;
+            let want = [150.0 + 105.0 * k, 230.0 + 25.0 * k, 255.0];
+            assert_eq!(s.glyph, 'g');
+            assert!(rgb(s.color).iter().zip(want).all(|(got, want)| (got - want).abs() < 0.6), "at {age}: {:?} against {want:?}", s.color);
+        }
+        assert!(drawn(70.0 + 461.0).is_none(), "and itself again");
+    }
+
+    /// Slowness's trail as mockup 3A draws it: `~` where a sine of one
+    /// radian a cell, moving back a cell every 60 ms, is above 0.3, `∙`
+    /// elsewhere, so runs of `~` glide along it; the head `●`.
+    #[test]
+    fn slownesses_trail_wobbles_as_a_travelling_wave() {
+        let beat = flight_of("slowness", on_path(east(26)));
+        for ms in (30..700).step_by(13) {
+            let head = ms / 28;
+            for s in beat.frame(ms as f32 / 1000.0, &fixed) {
+                let want = if s.at.x == head {
+                    '●'
+                } else if (ms as f32 / 60.0 + s.at.x as f32).sin() > 0.3 {
+                    '~'
+                } else {
+                    '∙'
+                };
+                assert_eq!(s.glyph, want, "cell {} at {ms}", s.at.x);
+            }
+        }
+    }
+
+    /// Behind its head the head is never seen, so its own light is never
+    /// shed either.
+    #[test]
+    fn a_path_behind_its_head_sheds_no_head_light() {
+        let light = r#", behind: true, head_light: (color: (r: 255, g: 255, b: 255), radius: 20, strength: 50)"#;
+        let beat = beat(&plain("'-'", light), LookPhase::Flight, on_path(east(6)));
+        for ms in 0..900 {
+            assert!(beat.lights(ms as f32 / 1000.0, &fixed).is_empty(), "no light at {ms}");
+        }
     }
 }

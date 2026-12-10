@@ -16,14 +16,17 @@
 //! the layers above agree on. Every number is an integer: times in
 //! milliseconds, radii, heights and speeds in tenths of a cell (a second),
 //! strengths and chances in percent, so a look plays the same everywhere
-//! and its frames can be tested exactly.
+//! and its frames can be tested exactly. Every time is at most
+//! [`MAX_LOOK_MS`], every count of particles or rings at most
+//! [`MAX_PARTICLES`] and every radius at most [`MAX_REACH`] cells, so no
+//! file can make a frame cost more than a look is worth.
 //!
 //! The file's whole option space, which `looks.ron` repeats at its top:
 //!
 //! ```text
 //! [(name: "...", parts: [ ... ])], each part one of:
 //!
-//!   Path(pace, glyphs, by_age, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
+//!   Path(pace, glyphs, by_age, wave, reroll, head, behind, colors, flicker, life, forks, light, head_light, ends)
 //!   Spray(count, spread, speed, life, gravity, glyphs, colors, light)
 //!   Converge(count, radius, ms, glyphs, colors, light)
 //!   Ripple(count, interval, from, to, ms, crosses, fg, bg, percent, fg_percent)
@@ -41,7 +44,9 @@
 //!
 //! the rest:
 //!
-//!   forks: (count, length, life, colors)
+//!   forks: (count, length, life, colors, shimmer, glyphs)
+//!   wave: (ms, above)
+//!   flicker: (percent, every)
 //!   light on a Path: (every, color, radius, strength)
 //!   light elsewhere, head_light: (color, radius, strength)
 //!   crosses: All | Open | Walls, default All
@@ -173,12 +178,17 @@ pub enum On {
 }
 
 /// A light a part sheds on the cells round it, on the screen only.
+///
+/// Its share of its colour at a cell `d` cells away is its strength times
+/// `1 - d / (r + 1/2)`, a row counting a tenth more than a column, out to
+/// its radius `r` and none past it, so a light one cell across still lights
+/// the cells beside it a third as much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shine {
     /// Its colour.
     pub color: Rgb,
-    /// Tenths of a cell it reaches, falling to nothing there.
+    /// Tenths of a cell it reaches, at most [`MAX_REACH`] cells.
     pub radius: u32,
     /// Percent of its colour added at its centre.
     pub strength: u8,
@@ -192,11 +202,20 @@ pub struct PathLight {
     pub every: u32,
     /// Its colour.
     pub color: Rgb,
-    /// Tenths of a cell it reaches.
+    /// Tenths of a cell it reaches, falling off as a [`Shine`] does.
     pub radius: u32,
     /// Percent of its colour added at its centre.
     pub strength: u8,
 }
+
+/// The longest any time in a look may be, in milliseconds: a look holds
+/// the turns while it plays, and every frame works a particle's way out
+/// from its age, so a time past it is a typo rather than a look.
+pub const MAX_LOOK_MS: u32 = 10_000;
+
+/// The most particles or rings one part may have: each is worked out
+/// afresh every frame; Delve's busiest has 18.
+pub const MAX_PARTICLES: u32 = 64;
 
 /// The most forks a path may have at once: each is picked again every
 /// reroll, so more crowd a trail into a smear; Delve's lightning has 4.
@@ -223,8 +242,45 @@ pub struct Forks {
     pub length: u32,
     /// Milliseconds one lives.
     pub life: u32,
-    /// The colour ramp over its life, from fresh to old.
+    /// The colour ramp over its life, from fresh to old, or with `shimmer`
+    /// the colours a cell's is picked between.
     pub colors: Vec<Rgb>,
+    /// Milliseconds between picks of each cell's colour at random along
+    /// `colors`, rather than by its age along them; absent, by its age.
+    #[serde(default)]
+    pub shimmer: Option<u32>,
+    /// The glyphs a cell of a branch is drawn with, one picked at random
+    /// with the branches; empty, each leans the way its branch goes.
+    #[serde(default)]
+    pub glyphs: Vec<char>,
+}
+
+/// A trail's glyphs picked by a wave travelling along it rather than at
+/// random: a sine of one radian a cell, moving back toward the user a cell
+/// every `ms`, a cell drawn with the first of two glyphs where the wave is
+/// above `above` and with the second elsewhere, so the first runs in short
+/// gliding stretches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wave {
+    /// Milliseconds it takes to move a cell.
+    pub ms: u32,
+    /// Percent of its height, from -100 to 100, above which a cell takes
+    /// the first glyph.
+    pub above: i32,
+}
+
+/// A trail's colour and light wavering, all of it at once, as a bolt of
+/// light does: each `every` one pick for the whole trail mixes each cell's
+/// colour toward the old end of its ramp by up to `percent` and dims its
+/// light by as much. The head is drawn fresh.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Flicker {
+    /// Percent it wavers by at most.
+    pub percent: u8,
+    /// Milliseconds between picks.
+    pub every: u32,
 }
 
 /// A head travelling from the user along the path.
@@ -245,14 +301,19 @@ pub struct PathPart {
     /// Milliseconds the head takes a cell.
     pub pace: u32,
     /// The glyphs a cell is drawn with, one picked per cell, or with
-    /// `by_age` a ramp over the cell's life.
+    /// `by_age` a ramp over the cell's life, or with `wave` two the wave
+    /// picks between.
     pub glyphs: Vec<char>,
     /// Whether `glyphs` is a ramp from fresh to old rather than a set to
     /// pick from.
     #[serde(default)]
     pub by_age: bool,
-    /// Milliseconds between picks; 0 never picks again. A ramp by age is
-    /// never picked.
+    /// A wave picking each cell's glyph rather than chance.
+    #[serde(default)]
+    pub wave: Option<Wave>,
+    /// Milliseconds between picks of the glyphs and the forks; 0 never
+    /// picks again. Glyphs by age or by a wave are never picked, so it is
+    /// written only for picked glyphs or forks.
     #[serde(default)]
     pub reroll: u32,
     /// The head's own glyph; absent, the head is drawn as any cell is.
@@ -267,12 +328,12 @@ pub struct PathPart {
     pub behind: bool,
     /// The colour ramp, from fresh to old.
     pub colors: Vec<Rgb>,
-    /// Percent the brightness wavers by, picked with the glyphs.
+    /// The trail's colour and light wavering; absent, steady.
     #[serde(default)]
-    pub flicker: u8,
+    pub flicker: Option<Flicker>,
     /// Milliseconds a cell lives after the head passes it.
     pub life: u32,
-    /// Side branches off the cells reached, picked with the glyphs.
+    /// Side branches off the cells reached, picked every `reroll`.
     #[serde(default)]
     pub forks: Option<Forks>,
     /// Light on the trail.
@@ -281,8 +342,8 @@ pub struct PathPart {
     /// Light on the head.
     #[serde(default)]
     pub head_light: Option<Shine>,
-    /// The moment the whole trail is gone, its light and its forks too, whatever its own time says, counted as a
-    /// start is: `(at: Arrived, after: 260)` ends it 260 after the path
+    /// The moment the whole trail is gone, its light and its forks too,
+    /// whatever its own time says, counted as a start is: `(at: Arrived, after: 260)` ends it 260 after the path
     /// arrives, however long the path; absent, it plays out its time.
     #[serde(default)]
     pub ends: Option<Start>,
@@ -425,6 +486,19 @@ pub struct Sink {
     pub colors: Vec<Rgb>,
 }
 
+impl Sink {
+    /// How many particles it drops: one every `every` while it lasts.
+    pub fn motes(&self) -> u32 {
+        self.lasting.div_ceil(self.every.max(1))
+    }
+
+    /// Milliseconds one lives: until it lands, or its `life` if sooner.
+    pub fn mote_ms(&self) -> u32 {
+        let fall = self.height.saturating_mul(1000).div_ceil(self.speed.max(1));
+        self.life.map_or(fall, |life| life.min(fall))
+    }
+}
+
 /// The cell where it plays shown as something else, then eased back.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -467,7 +541,7 @@ pub struct Flash {
 pub struct Glare {
     /// Its colour.
     pub color: Rgb,
-    /// Tenths of a cell it reaches.
+    /// Tenths of a cell it reaches, falling off as a [`Shine`] does.
     pub radius: u32,
     /// Percent of its colour added at its centre, a ramp of stops spaced
     /// evenly over the flash's time and mixed linearly between, at most
@@ -488,7 +562,7 @@ pub struct Void {
     pub start: Start,
     /// Where it plays.
     pub on: On,
-    /// Tenths of a cell it opens to.
+    /// Tenths of a cell it opens to, at most [`MAX_REACH`] cells.
     pub radius: u32,
     /// Milliseconds it takes to open.
     pub open: u32,
@@ -516,7 +590,7 @@ impl Void {
     /// Milliseconds from its start whatever stands at its centre is no
     /// longer drawn: `hides_at` percent through its close.
     pub fn hides_ms(&self) -> u32 {
-        self.open + self.hold + self.close * u32::from(self.hides_at) / 100
+        self.open.saturating_add(self.hold).saturating_add(self.close.saturating_mul(u32::from(self.hides_at)) / 100)
     }
 }
 
@@ -721,30 +795,32 @@ impl Part {
         }
     }
 
-    /// Milliseconds from its own start to its end, along a path of
-    /// `path_cells` and over `cells` listed cells.
-    fn span(&self, path_cells: u32, cells: u32) -> u32 {
+    /// Milliseconds from its own start to its end over `anchors`.
+    fn span(&self, anchors: Anchors) -> u32 {
         match self {
-            // Behind its head, the last cell, where the head stops, never shows.
-            Part::Path(p) => p.pace * path_cells.saturating_sub(u32::from(p.behind)) + p.life.max(p.forks.as_ref().map_or(0, |f| f.life)),
+            Part::Path(p) => {
+                // Behind its head, the last cell, where the head stops, never shows.
+                let shown = anchors.path.saturating_sub(u32::from(p.behind));
+                if shown == 0 {
+                    return 0;
+                }
+                p.pace.saturating_mul(shown).saturating_add(p.life.max(p.forks.as_ref().map_or(0, |f| f.life)))
+            }
             Part::Spray(p) => p.life.1,
             Part::Converge(p) => p.ms,
-            Part::Ripple(p) => p.count.saturating_sub(1) * p.interval + p.ms,
+            Part::Ripple(p) => p.count.saturating_sub(1).saturating_mul(p.interval).saturating_add(p.ms),
             Part::Sink(p) => {
-                let fall = (p.height * 1000).div_ceil(p.speed.max(1));
-                p.lasting + p.life.map_or(fall, |life| life.min(fall))
+                // The last mote is dropped a whole `every` after the one before it.
+                let motes = p.motes();
+                if motes == 0 {
+                    return 0;
+                }
+                (motes - 1).saturating_mul(p.every).saturating_add(p.mote_ms())
             }
-            Part::Flash(p) => p.ms + p.fade,
-            Part::Void(p) => p.open + p.hold + p.close,
-            Part::Steps(_) => self.end(0, path_cells, cells, &|ends| ends.after),
+            Part::Flash(p) => p.ms.saturating_add(p.fade),
+            Part::Void(p) => p.open.saturating_add(p.hold).saturating_add(p.close),
+            Part::Steps(_) | Part::Actor(_) => self.end(0, anchors, &|ends| ends.after),
             Part::Tint(p) => p.ms,
-            Part::Actor(p) => {
-                let hidden = match p.hide {
-                    Some(Hide::For(ms)) => ms,
-                    Some(Hide::Throughout) | None => 0,
-                };
-                hidden.max(p.ghost.as_ref().map_or(0, |g| g.until))
-            }
         }
     }
 
@@ -752,22 +828,24 @@ impl Part {
     /// the moment it is cut at, whichever comes first, `moment` saying when
     /// a moment comes on the clock `begins` is on. Inside a step every
     /// moment is the step's, so a part there is cut its `after` past it.
-    fn end(&self, begins: u32, path_cells: u32, cells: u32, moment: &dyn Fn(Start) -> u32) -> u32 {
+    fn end(&self, begins: u32, anchors: Anchors, moment: &dyn Fn(Start) -> u32) -> u32 {
         let cut = |own: u32| self.cut_at().map_or(own, |ends| own.min(moment(ends)));
         match self {
             Part::Actor(p) => {
-                // The ghost is cut, never the hide.
+                // The ghost is cut, never the hide; a ghost with no cell to
+                // be drawn on draws nothing.
                 let hidden = match p.hide {
                     Some(Hide::For(ms)) => ms,
                     Some(Hide::Throughout) | None => 0,
                 };
-                (begins + hidden).max(p.ghost.as_ref().map_or(begins, |g| cut(begins + g.until)))
+                let ghost = p.ghost.as_ref().filter(|g| anchors.has(g.at)).map_or(begins, |g| cut(begins.saturating_add(g.until)));
+                begins.saturating_add(hidden).max(ghost)
             }
             Part::Steps(p) => {
-                let last = p.parts.iter().map(|s| s.end(s.start().after, path_cells, cells, &|ends| ends.after)).max().unwrap_or(0);
-                begins + cells.saturating_sub(1) * p.delay + last
+                let last = p.parts.iter().map(|s| s.end(s.start().after, anchors, &|ends| ends.after)).max().unwrap_or(0);
+                begins.saturating_add(anchors.cells.saturating_sub(1).saturating_mul(p.delay)).saturating_add(last)
             }
-            _ => cut(begins + self.span(path_cells, cells)),
+            _ => cut(begins.saturating_add(self.span(anchors))),
         }
     }
 
@@ -786,7 +864,9 @@ impl Part {
 impl LookDef {
     /// The phase part `index` plays in: the flight when it starts with the
     /// path, at `Begin` or as the head reaches its cell, or plays where the
-    /// user stood; the impact otherwise.
+    /// user stood; the impact otherwise. So a part with no path to wait
+    /// for, a flash on where the use stops say, plays in the flight, as the
+    /// use is made, unless it waits for `Arrived`.
     ///
     /// Panics when there is no part `index`.
     pub fn phase_of(&self, index: usize) -> LookPhase {
@@ -809,15 +889,14 @@ impl LookDef {
     /// Milliseconds from the look's start to when its head reaches the
     /// last of `path_cells`; 0 for a look with no path.
     pub fn arrived_ms(&self, path_cells: u32) -> u32 {
-        self.path().map_or(0, |p| p.start.after + p.pace * path_cells)
+        self.path().map_or(0, |p| p.start.after.saturating_add(p.pace.saturating_mul(path_cells)))
     }
 
-    /// Milliseconds the whole look plays for along a path of `path_cells`
-    /// and over `cells` listed cells: the latest end of any of its parts,
-    /// a part started as its head reaches a cell counted as late as the
-    /// last.
-    pub fn duration_ms(&self, path_cells: u32, cells: u32) -> u32 {
-        (0..self.parts.len()).map(|i| self.end_ms(i, path_cells, cells)).max().unwrap_or(0)
+    /// Milliseconds the whole look plays for over `anchors`: the latest end
+    /// of any of its parts that has somewhere to play, a part started as
+    /// its head reaches a cell counted as late as the last.
+    pub fn duration_ms(&self, anchors: Anchors) -> u32 {
+        (0..self.parts.len()).filter_map(|i| self.end_ms(i, anchors)).max().unwrap_or(0)
     }
 
     /// Whether any part plays in `phase`; every part plays in
@@ -829,39 +908,45 @@ impl LookDef {
         }
     }
 
-    /// Milliseconds `phase` plays for along a path of `path_cells` and over
-    /// `cells` listed cells: the latest end of its own parts, the flight's
-    /// counted from the look's start and the impact's from when the head
-    /// arrived, which is when the use lands and its impact is cued; the
-    /// whole look's for [`LookPhase::Whole`]. Nought for a phase no part
-    /// plays in.
-    pub fn phase_ms(&self, phase: LookPhase, path_cells: u32, cells: u32) -> u32 {
+    /// Milliseconds `phase` plays for over `anchors`: the latest end of its
+    /// own parts that have somewhere to play, the flight's counted from the
+    /// look's start and the impact's from when the head arrived, which is
+    /// when the use lands and its impact is cued; the whole look's for
+    /// [`LookPhase::Whole`]. Nought for a phase no part plays in, and for
+    /// one whose parts all play on what the cue has none of, a bolt's
+    /// impact on whoever it struck when it struck nobody.
+    pub fn phase_ms(&self, phase: LookPhase, anchors: Anchors) -> u32 {
         let from = match phase {
-            LookPhase::Whole => return self.duration_ms(path_cells, cells),
+            LookPhase::Whole => return self.duration_ms(anchors),
             LookPhase::Flight => 0,
-            LookPhase::Impact => self.arrived_ms(path_cells),
+            LookPhase::Impact => self.arrived_ms(anchors.path),
         };
-        (0..self.parts.len()).filter(|i| self.phase_of(*i) == phase).map(|i| self.end_ms(i, path_cells, cells).saturating_sub(from)).max().unwrap_or(0)
+        (0..self.parts.len())
+            .filter(|i| self.phase_of(*i) == phase)
+            .filter_map(|i| self.end_ms(i, anchors))
+            .map(|end| end.saturating_sub(from))
+            .max()
+            .unwrap_or(0)
     }
 
-    /// Milliseconds `phase` holds what waits on it along a path of
-    /// `path_cells` and over `cells` listed cells: for the flight of a look
-    /// with a path, until the head arrives, since that is when the use
-    /// lands and its impact begins, a flight part that outlasts the arrival
-    /// playing on beside the impact; [`phase_ms`](Self::phase_ms)
-    /// otherwise.
-    pub fn hold_ms(&self, phase: LookPhase, path_cells: u32, cells: u32) -> u32 {
+    /// Milliseconds `phase` holds what waits on it over `anchors`: for the
+    /// flight of a look with a path, until the head arrives, since that is
+    /// when the use lands and its impact begins, a flight part that
+    /// outlasts the arrival playing on beside the impact;
+    /// [`phase_ms`](Self::phase_ms) otherwise, with or without a path.
+    pub fn hold_ms(&self, phase: LookPhase, anchors: Anchors) -> u32 {
         match phase {
-            LookPhase::Flight if self.path().is_some() => self.arrived_ms(path_cells),
-            _ => self.phase_ms(phase, path_cells, cells),
+            LookPhase::Flight if self.path().is_some() => self.arrived_ms(anchors.path),
+            _ => self.phase_ms(phase, anchors),
         }
     }
 
     /// Milliseconds from the look's start to when part `index` ends: its
-    /// own time, or the moment it `ends`, whichever comes first.
-    fn end_ms(&self, index: usize, path_cells: u32, cells: u32) -> u32 {
+    /// own time, or the moment it `ends`, whichever comes first; `None`
+    /// when the cue gave it nowhere to play, since it draws nothing.
+    fn end_ms(&self, index: usize, anchors: Anchors) -> Option<u32> {
         let part = &self.parts[index];
-        part.end(self.moment_ms(part.start(), path_cells), path_cells, cells, &|ends| self.moment_ms(ends, path_cells))
+        anchors.has(part.on()).then(|| part.end(self.moment_ms(part.start(), anchors.path), anchors, &|ends| self.moment_ms(ends, anchors.path)))
     }
 
     /// Milliseconds from the look's start to `start` along a path of
@@ -871,7 +956,39 @@ impl LookDef {
             Moment::Begin => 0,
             Moment::Reached | Moment::Arrived => self.arrived_ms(path_cells),
         };
-        at + start.after
+        at.saturating_add(start.after)
+    }
+}
+
+/// What a cue gave a look to play over, counted: how long a part plays
+/// depends on it, and a part on what the cue has none of plays not at all,
+/// so a bolt that struck nobody holds nothing for whoever it would have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Anchors {
+    /// Cells of the path.
+    pub path: u32,
+    /// Cells the cue lists.
+    pub cells: u32,
+    /// Actors struck.
+    pub struck: u32,
+    /// Whether the path came to rest somewhere.
+    pub stop: bool,
+    /// Whether the look has a user.
+    pub user: bool,
+}
+
+impl Anchors {
+    /// Whether a part on `on` has anywhere to play: the cell the user stood
+    /// on always does.
+    pub fn has(&self, on: On) -> bool {
+        match on {
+            On::User => self.user,
+            On::Origin => true,
+            On::Stop => self.stop,
+            On::Struck => self.struck > 0,
+            On::Cells => self.cells > 0,
+            On::Path => self.path > 0,
+        }
     }
 }
 
@@ -935,12 +1052,29 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             out.push(format!("its {what} is {n} percent, above 100"));
         }
     };
+    let most_reach = MAX_REACH * 10;
     let reach = |out: &mut Vec<String>, what: &str, radius: u32| {
         if radius == 0 {
             out.push(format!("its {what} reaches no cell, a radius of 0; leave it out instead"));
+        } else if radius > most_reach {
+            out.push(format!("its {what} reaches {radius} tenths of a cell, past the {most_reach} a part can reach"));
+        }
+    };
+    let time = |out: &mut Vec<String>, what: &str, ms: u32| {
+        if ms > MAX_LOOK_MS {
+            out.push(format!("its {what} is {ms} ms, past the {MAX_LOOK_MS} a look may take"));
+        }
+    };
+    let many = |out: &mut Vec<String>, what: &str, n: u32| {
+        if n > MAX_PARTICLES {
+            out.push(format!("its {what} number {n}, above the {MAX_PARTICLES} a part may draw"));
         }
     };
     let start = part.start();
+    time(out, "start's wait", start.after);
+    if let Some(ends) = part.cut_at() {
+        time(out, "end's wait", ends.after);
+    }
     if start.at != Moment::Begin && !has_path {
         out.push(format!("it starts at {:?}, a moment of the path's head, and the look has no Path", start.at));
     }
@@ -957,14 +1091,48 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             }
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
-            percent(out, "flicker", p.flicker);
+            time(out, "pace", p.pace);
+            time(out, "life", p.life);
+            time(out, "reroll", p.reroll);
+            if let Some(wave) = p.wave {
+                if p.by_age {
+                    out.push("its glyphs are a ramp by age and picked by a wave, and can be only one".to_string());
+                }
+                if p.glyphs.len() != 2 {
+                    out.push(format!("its wave picks between two glyphs, and it has {}", p.glyphs.len()));
+                }
+                if wave.ms == 0 {
+                    out.push("its wave moves a cell every 0 ms, which is no pace at all".to_string());
+                }
+                time(out, "wave's pace", wave.ms);
+                if !(-100..=100).contains(&wave.above) {
+                    out.push(format!("its wave's threshold is {} percent, outside -100 to 100", wave.above));
+                }
+            }
+            if p.reroll > 0 && (p.by_age || p.wave.is_some()) && p.forks.is_none() {
+                out.push("it rerolls, and has neither glyphs picked by chance nor forks to pick again".to_string());
+            }
+            if let Some(flicker) = p.flicker {
+                percent(out, "flicker", flicker.percent);
+                if flicker.every == 0 {
+                    out.push("its flicker is picked every 0 ms, which is no pace at all".to_string());
+                }
+                time(out, "flicker's pace", flicker.every);
+            }
             if let Some(forks) = &p.forks {
                 ramp(out, "forks' colors", forks.colors.is_empty());
+                time(out, "forks' life", forks.life);
                 if forks.count > MAX_FORKS {
                     out.push(format!("its forks number {}, above the {MAX_FORKS} a trail can show", forks.count));
                 }
                 if forks.length > MAX_FORK_LENGTH {
                     out.push(format!("its forks are {} cells long, above the {MAX_FORK_LENGTH} a branch can be", forks.length));
+                }
+                if forks.shimmer == Some(0) {
+                    out.push("its forks shimmer every 0 ms, which is no pace at all".to_string());
+                }
+                if let Some(shimmer) = forks.shimmer {
+                    time(out, "forks' shimmer", shimmer);
                 }
             }
             if let Some(light) = p.light {
@@ -983,6 +1151,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.count == 0 {
                 out.push("a spray of no particles shows nothing".to_string());
             }
+            many(out, "particles", p.count);
             if let Some(spread) = p.spread
                 && spread > 360
             {
@@ -994,6 +1163,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.life.0 > p.life.1 {
                 out.push(format!("its life runs from {} down to {}", p.life.0, p.life.1));
             }
+            time(out, "particles' life", p.life.1);
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
             if let Some(light) = p.light {
@@ -1005,10 +1175,11 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.count == 0 {
                 out.push("a converge of no particles shows nothing".to_string());
             }
-            let most = MAX_REACH * 10;
-            if p.radius > most {
-                out.push(format!("its ring is {} tenths of a cell out, past the {most} a part can reach", p.radius));
+            many(out, "particles", p.count);
+            if p.radius > most_reach {
+                out.push(format!("its ring is {} tenths of a cell out, past the {most_reach} a part can reach", p.radius));
             }
+            time(out, "time in", p.ms);
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
             if let Some(light) = p.light {
@@ -1020,6 +1191,7 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.count == 0 {
                 out.push("a ripple of no rings shows nothing".to_string());
             }
+            many(out, "rings", p.count);
             if p.to < p.from {
                 out.push(format!("its rings shrink, from {} to {}", p.from, p.to));
             }
@@ -1030,6 +1202,8 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.to > most {
                 out.push(format!("its rings grow to {} tenths of a cell, past the {most} a ring can reach", p.to));
             }
+            time(out, "interval", p.interval);
+            time(out, "rings' time", p.ms);
             percent(out, "tint", p.percent);
             if let Some(fg) = p.fg_percent {
                 percent(out, "glyph's tint", fg);
@@ -1038,6 +1212,8 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
         Part::Sink(p) => {
             if p.every == 0 {
                 out.push("a particle every 0 ms is no pace at all".to_string());
+            } else {
+                many(out, "particles", p.motes());
             }
             if p.speed == 0 {
                 out.push("its particles fall at no speed, so they never land".to_string());
@@ -1045,6 +1221,9 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.life == Some(0) {
                 out.push("its particles live no time, so they never show".to_string());
             }
+            time(out, "pace", p.every);
+            time(out, "lasting", p.lasting);
+            time(out, "particles' life", p.mote_ms());
             ramp(out, "glyphs", p.glyphs.is_empty());
             ramp(out, "colors", p.colors.is_empty());
         }
@@ -1052,6 +1231,8 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.glyph.is_none() && p.fg.is_none() && p.bg.is_none() && p.light.is_none() {
                 out.push("it changes no glyph, fg or bg and sheds no light, so it shows nothing".to_string());
             }
+            time(out, "time", p.ms);
+            time(out, "fade", p.fade);
             if let Some(light) = &p.light {
                 ramp(out, "light's strength", light.strength.is_empty());
                 if let Some(over) = light.strength.iter().find(|s| **s > MAX_GLARE) {
@@ -1060,7 +1241,15 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
                 reach(out, "light", light.radius);
             }
         }
-        Part::Void(p) => percent(out, "hides_at", p.hides_at),
+        Part::Void(p) => {
+            percent(out, "hides_at", p.hides_at);
+            if p.radius > most_reach {
+                out.push(format!("it opens to {} tenths of a cell, past the {most_reach} a part can reach", p.radius));
+            }
+            time(out, "opening", p.open);
+            time(out, "hold", p.hold);
+            time(out, "closing", p.close);
+        }
         Part::Steps(p) => {
             if p.on != On::Cells {
                 out.push("steps play on the listed cells, so they are written on: Cells".to_string());
@@ -1068,11 +1257,13 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.parts.is_empty() {
                 out.push("steps with no parts show nothing".to_string());
             }
+            time(out, "delay", p.delay);
         }
         Part::Tint(p) => {
             if p.fg.is_none() && p.bg.is_none() {
                 out.push("it tints neither fg nor bg, so it shows nothing".to_string());
             }
+            time(out, "time", p.ms);
             percent(out, "tint", p.percent);
             if let Some(fg) = p.fg_percent {
                 percent(out, "glyph's tint", fg);
@@ -1085,13 +1276,20 @@ fn check(part: &Part, has_path: bool, out: &mut Vec<String>) {
             if p.hide.is_none() && p.ghost.is_none() {
                 out.push("it neither hides nor ghosts, so it does nothing".to_string());
             }
+            if let Some(Hide::For(ms)) = p.hide {
+                time(out, "hide", ms);
+            }
             if let Some(ghost) = &p.ghost {
                 if !matches!(ghost.at, On::Origin | On::Stop | On::Struck) {
                     out.push(format!("its ghost is at Origin, Stop or Struck, not {:?}", ghost.at));
                 }
+                if ghost.at == On::Struck && p.on != On::Struck {
+                    out.push("its ghost is where it was struck, and the user is not struck".to_string());
+                }
                 if ghost.until <= ghost.from {
                     out.push(format!("its ghost is gone at {} before it appears at {}", ghost.until, ghost.from));
                 }
+                time(out, "ghost's time", ghost.until);
                 ramp(out, "ghost's glyphs", ghost.glyphs.is_empty());
                 ramp(out, "ghost's colors", ghost.colors.is_empty());
             }
@@ -1201,6 +1399,12 @@ mod tests {
         load(FIVE, &Names::new()).unwrap_or_else(|e| panic!("the five load: {e}"))
     }
 
+    /// Every anchor a bolt can have: a user, a path of `path` cells and
+    /// its stop, someone struck and `cells` cells listed.
+    fn hit(path: u32, cells: u32) -> Anchors {
+        Anchors { path, cells, struck: 1, stop: path > 0, user: true }
+    }
+
     fn white() -> Rgb {
         Rgb::new(255, 255, 255)
     }
@@ -1213,20 +1417,31 @@ mod tests {
         assert_eq!(looks.len(), 5);
         let lightning = looks.get(looks.expect("lightning"));
         let kinds: Vec<_> = lightning.parts.iter().map(Part::kind).collect();
-        assert_eq!(kinds, ["Flash", "Path", "Flash", "Tint", "Spray"]);
+        assert_eq!(kinds, ["Flash", "Path", "Flash", "Actor", "Spray"]);
         let Part::Flash(origin) = &lightning.parts[0] else { unreachable!() };
         assert_eq!((origin.on, origin.glyph, origin.fg, origin.light.as_ref().map(|l| l.radius)), (On::Origin, None, None, Some(30)), "a light alone");
         let Part::Path(path) = &lightning.parts[1] else { unreachable!() };
-        assert_eq!((path.pace, path.glyphs.len(), path.by_age, path.reroll, path.head, path.life, path.flicker), (14, 8, false, 45, None, 460, 35));
-        assert_eq!(path.forks.as_ref().map(|f| (f.count, f.length, f.life, f.colors.len())), Some((4, 2, 368, 2)));
+        assert_eq!(
+            (path.pace, path.glyphs.len(), path.by_age, path.reroll, path.head, path.life, path.flicker),
+            (14, 8, false, 45, None, 460, Some(Flicker { percent: 35, every: 16 }))
+        );
+        assert_eq!((path.colors.len(), path.colors[2], path.colors[7]), (8, white(), Rgb::new(170, 130, 255)), "white for two sevenths, then to violet");
+        assert_eq!(
+            path.forks.as_ref().map(|f| (f.count, f.length, f.life, f.colors.len(), f.shimmer, f.glyphs.as_slice())),
+            Some((4, 2, 368, 2, Some(16), ['/', '\\'].as_slice()))
+        );
         assert_eq!(path.light.map(|l| (l.every, l.radius)), Some((2, 30)));
         assert!(path.head_light.is_none(), "the head has no light of its own");
         let Part::Flash(flash) = &lightning.parts[2] else { unreachable!() };
         assert_eq!((flash.start.at, flash.on, flash.fg, flash.ms), (Moment::Reached, On::Struck, Some(white()), 140));
-        let Part::Tint(fade) = &lightning.parts[3] else { unreachable!() };
-        assert_eq!(fade.start, Start { at: Moment::Reached, after: 140 }, "then fades from cyan");
+        let Part::Actor(after) = &lightning.parts[3] else { unreachable!() };
+        let ghost = after.ghost.as_ref().expect("its own glyph, near white to cyan");
+        assert_eq!(
+            (after.start.at, ghost.at, ghost.from, ghost.until, ghost.glyphs.as_slice()),
+            (Moment::Reached, On::Struck, 140, 460, [Face::Own].as_slice())
+        );
         let Part::Spray(sparks) = &lightning.parts[4] else { unreachable!() };
-        assert_eq!((sparks.count, sparks.speed, sparks.light.is_some()), (12, (80, 220), true));
+        assert_eq!((sparks.count, sparks.speed, sparks.light.is_some(), sparks.glyphs.len()), (12, (80, 220), true, 4));
 
         let blinking = looks.get(looks.expect("blinking"));
         let kinds: Vec<_> = blinking.parts.iter().map(Part::kind).collect();
@@ -1259,9 +1474,15 @@ mod tests {
         assert!(matches!(&steps.parts[3], Part::Spray(s) if s.count == 5 && s.spread == Some(100) && s.speed == (100, 250) && s.gravity > 0));
 
         let slowness = looks.get(looks.expect("slowness"));
-        assert!(matches!(&slowness.parts[0], Part::Path(p) if p.pace == 28 && p.glyphs.len() == 2 && p.head.is_some() && p.life == 300));
+        assert!(
+            matches!(&slowness.parts[0], Part::Path(p) if p.pace == 28 && p.glyphs.len() == 2 && p.head.is_some() && p.life == 300 && p.wave == Some(Wave { ms: 60, above: 30 }))
+        );
         assert!(matches!(&slowness.parts[1], Part::Ripple(r) if (r.count, r.interval, r.from, r.to, r.ms) == (3, 350, 10, 45, 900)));
-        assert!(matches!(&slowness.parts[2], Part::Sink(s) if (s.every, s.lasting, s.spread, s.speed, s.life) == (110, 1500, 15, 12, Some(900))));
+        assert!(
+            matches!(&slowness.parts[2], Part::Sink(s) if (s.start.after, s.every, s.lasting, s.spread, s.speed, s.life) == (110, 110, 1390, 15, 12, Some(900)))
+        );
+        let Part::Sink(sink) = &slowness.parts[2] else { unreachable!() };
+        assert_eq!(sink.motes(), 13, "one every 110 from 110, the last at 1430");
 
         let teleport = looks.get(looks.expect("teleport other"));
         let Part::Actor(taken) = &teleport.parts[2] else { unreachable!() };
@@ -1480,32 +1701,33 @@ mod tests {
         let looks = five();
         let lightning = looks.get(looks.expect("lightning"));
         // 10 cells at 14 a cell, then 460 for the last cell to fade, as
-        // long as the flash and the fade from cyan on a creature struck there.
-        assert_eq!(lightning.duration_ms(10, 0), 140 + 460);
-        assert_eq!(lightning.duration_ms(10, 0), 140 + 140 + 320);
+        // long as a creature struck there is drawn cyan.
+        assert_eq!(lightning.duration_ms(hit(10, 0)), 140 + 460);
+        let Part::Actor(cyan) = &lightning.parts[3] else { unreachable!() };
+        assert_eq!(cyan.ghost.as_ref().map(|g| g.until), Some(460));
 
         let teleport = looks.get(looks.expect("teleport other"));
         // 5 cells at 12, then the sparkles 460 after arriving, at most 520 long.
-        assert_eq!(teleport.duration_ms(5, 0), 60 + 460 + 520);
+        assert_eq!(teleport.duration_ms(hit(5, 0)), 60 + 460 + 520);
 
         let tunneling = looks.get(looks.expect("tunneling"));
         // A bolt of 3 cells at 8 arrives at 24, then 6 cells dug, the last
         // stepping 5 × 28 in, its haze 1400 long.
-        assert_eq!(tunneling.duration_ms(3, 6), 24 + 5 * 28 + 1400);
+        assert_eq!(tunneling.duration_ms(hit(3, 6)), 24 + 5 * 28 + 1400);
 
         let slowness = looks.get(looks.expect("slowness"));
-        // 4 cells at 28, then motes for 1500, the last living its 900
-        // before it could fall its 1250, outlasting three rings 350 apart
-        // each 900 long, done at 1600.
-        assert_eq!(slowness.duration_ms(4, 0), 112 + 1500 + 900);
+        // 4 cells at 28, then a mote every 110 from 110 to 1430, the last
+        // living its 900 before it could fall its 1250, outlasting three
+        // rings 350 apart each 900 long, done at 1600.
+        assert_eq!(slowness.duration_ms(hit(4, 0)), 112 + 1430 + 900);
 
         let blinking = looks.get(looks.expect("blinking"));
         // The streak waits 160 for the dissolve and crosses 5 cells at 7,
         // and is gone 260 after it arrives, as the landing's light is.
-        assert_eq!(blinking.duration_ms(5, 0), 160 + 35 + 260);
+        assert_eq!(blinking.duration_ms(hit(5, 0)), 160 + 35 + 260);
         // Across 16 the streak's first cells would outlive that, and are
         // cut to it too.
-        assert_eq!(blinking.duration_ms(16, 0), 160 + 16 * 7 + 260);
+        assert_eq!(blinking.duration_ms(hit(16, 0)), 160 + 16 * 7 + 260);
     }
 
     /// A phase plays until the last of its own parts ends: the flight
@@ -1518,25 +1740,25 @@ mod tests {
         // The streak waits 160, crosses 5 cells at 7 and is gone 260 after
         // it arrives; at the far end, the landing's light ends then too, as
         // its mockup holds it.
-        assert_eq!(blinking.phase_ms(LookPhase::Flight, 5, 0), 160 + 35 + 260);
-        assert_eq!(blinking.phase_ms(LookPhase::Impact, 5, 0), 260, "counted from the arrival");
-        assert_eq!(blinking.phase_ms(LookPhase::Whole, 5, 0), blinking.duration_ms(5, 0));
+        assert_eq!(blinking.phase_ms(LookPhase::Flight, hit(5, 0)), 160 + 35 + 260);
+        assert_eq!(blinking.phase_ms(LookPhase::Impact, hit(5, 0)), 260, "counted from the arrival");
+        assert_eq!(blinking.phase_ms(LookPhase::Whole, hit(5, 0)), blinking.duration_ms(hit(5, 0)));
         // The use lands as the motes arrive, after the 160 wait and 5 cells
         // at 7, and its landing plays then, the streak fading beside it.
-        assert_eq!(blinking.hold_ms(LookPhase::Flight, 5, 0), 160 + 35, "held until the head arrives, not until its trail fades");
-        assert_eq!(blinking.hold_ms(LookPhase::Impact, 5, 0), 260);
+        assert_eq!(blinking.hold_ms(LookPhase::Flight, hit(5, 0)), 160 + 35, "held until the head arrives, not until its trail fades");
+        assert_eq!(blinking.hold_ms(LookPhase::Impact, hit(5, 0)), 260);
         assert!(blinking.plays_in(LookPhase::Flight) && blinking.plays_in(LookPhase::Impact) && blinking.plays_in(LookPhase::Whole));
 
         let lightning = looks.get(looks.expect("lightning"));
         assert!(!lightning.plays_in(LookPhase::Impact), "all of it plays with the path");
-        assert_eq!(lightning.phase_ms(LookPhase::Impact, 10, 0), 0);
-        assert_eq!(lightning.hold_ms(LookPhase::Flight, 10, 0), 140, "its damage lands as its path arrives");
+        assert_eq!(lightning.phase_ms(LookPhase::Impact, hit(10, 0)), 0);
+        assert_eq!(lightning.hold_ms(LookPhase::Flight, hit(10, 0)), 140, "its damage lands as its path arrives");
 
         let flash = LookDef {
             name: "flash".into(),
             parts: vec![Part::Tint(Tint { start: Start::default(), on: On::Origin, fg: Some(white()), bg: None, percent: 50, fg_percent: None, ms: 100 })],
         };
-        assert_eq!(flash.hold_ms(LookPhase::Flight, 0, 0), 100, "with no path, the flight holds until its parts end");
+        assert_eq!(flash.hold_ms(LookPhase::Flight, hit(0, 0)), 100, "with no path, the flight holds until its parts end");
     }
 
     /// A part of a run of steps cut by its `ends` is counted to its cut,
@@ -1554,8 +1776,8 @@ mod tests {
         let looks = load(&steps("(after: 100)"), &Names::new()).expect("a cut step loads");
         let look = looks.get(looks.expect("s"));
         // 2 cells at 10, then the third of 3 steps 2 × 30 in, its flash cut 100 after it.
-        assert_eq!(look.duration_ms(2, 3), 20 + 60 + 100);
-        assert_eq!(look.phase_ms(LookPhase::Impact, 2, 3), 60 + 100);
+        assert_eq!(look.duration_ms(hit(2, 3)), 20 + 60 + 100);
+        assert_eq!(look.phase_ms(LookPhase::Impact, hit(2, 3)), 60 + 100);
         let Err(ContentError::Invalid(lines)) = load(&steps("(at: Arrived, after: 100)"), &Names::new()) else {
             panic!("a cut at the head's moment is refused")
         };
@@ -1569,8 +1791,140 @@ mod tests {
         let looks = five();
         let teleport = looks.get(looks.expect("teleport other"));
         // 10 cells at 12: the ninth left at 120, fading over 280.
-        assert_eq!(teleport.phase_ms(LookPhase::Flight, 10, 0), 9 * 12 + 280);
+        assert_eq!(teleport.phase_ms(LookPhase::Flight, hit(10, 0)), 9 * 12 + 280);
         let lightning = looks.get(looks.expect("lightning"));
-        assert_eq!(lightning.phase_ms(LookPhase::Flight, 10, 0), 10 * 14 + 460, "and one drawn on its head fades from its last");
+        assert_eq!(lightning.phase_ms(LookPhase::Flight, hit(10, 0)), 10 * 14 + 460, "and one drawn on its head fades from its last");
+    }
+
+    /// A phase whose parts all play on what the cue has none of holds
+    /// nothing: a slowness bolt or a teleport that struck nobody plays no
+    /// impact, though the flight still holds until its path arrives.
+    #[test]
+    fn a_phase_with_nothing_to_play_on_holds_nothing() {
+        let looks = five();
+        let missed = Anchors { path: 6, cells: 0, struck: 0, stop: true, user: true };
+        for name in ["slowness", "teleport other"] {
+            let look = looks.get(looks.expect(name));
+            assert!(look.plays_in(LookPhase::Impact));
+            assert_eq!(look.hold_ms(LookPhase::Impact, missed), 0, "{name}: nothing struck, nothing held");
+            assert_eq!(look.phase_ms(LookPhase::Impact, missed), 0, "{name}: and nothing drawn");
+            assert!(look.hold_ms(LookPhase::Impact, hit(6, 0)) > 0, "{name}: but held when it strikes");
+            assert_eq!(look.hold_ms(LookPhase::Flight, missed), look.arrived_ms(6), "{name}: its flight still held to the arrival");
+        }
+        let slowness = looks.get(looks.expect("slowness"));
+        // The flight's trail is cut as it arrives, so the whole look is its flight.
+        assert_eq!(slowness.duration_ms(missed), 6 * 28);
+    }
+
+    /// Steps over no cells, and a path drawn behind its head with one cell
+    /// or none, show nothing and so last no time past their start.
+    #[test]
+    fn steps_over_no_cells_and_a_path_behind_its_head_with_no_cell_shown_last_no_time() {
+        let looks = five();
+        let tunneling = looks.get(looks.expect("tunneling"));
+        let none = Anchors { path: 3, cells: 0, struck: 0, stop: true, user: true };
+        assert_eq!(tunneling.hold_ms(LookPhase::Impact, none), 0, "nothing dug, nothing held");
+        assert_eq!(tunneling.duration_ms(none), 2 * 8 + 200, "the bolt's trail alone");
+        let one = Anchors { path: 1, ..none };
+        assert_eq!(tunneling.duration_ms(one), 0, "a path of one cell behind its head shows no cell");
+        let teleport = looks.get(looks.expect("teleport other"));
+        assert_eq!(teleport.phase_ms(LookPhase::Flight, Anchors { path: 1, ..none }), 0);
+        let lightning = looks.get(looks.expect("lightning"));
+        assert_eq!(lightning.duration_ms(Anchors { path: 0, ..none }), 60, "no path drawn, only the flash where it stood");
+    }
+
+    /// A sink lasts until its last mote is done, dropped a whole `every`
+    /// after the one before, not until its time plus a mote's life.
+    #[test]
+    fn a_sink_lasts_until_its_last_mote_is_done() {
+        let looks = load(
+            r#"[(name: "s", parts: [Sink(on: Origin, every: 100, lasting: 250, height: 10, speed: 100, glyphs: ['.'], colors: [(r: 1, g: 2, b: 3)])])]"#,
+            &Names::new(),
+        )
+        .unwrap();
+        let sink = looks.get(looks.expect("s"));
+        // Motes at 0, 100 and 200, each a tenth of a second falling its cell.
+        assert_eq!(sink.duration_ms(Anchors::default()), 200 + 100);
+    }
+
+    /// Every field that a frame's work grows with, and every time, is
+    /// refused past its bound, each naming the bound, so no file can make a
+    /// frame cost more than a look is worth; the bounds themselves load.
+    #[test]
+    fn a_look_past_any_bound_on_a_frames_work_is_refused() {
+        let c = "(r: 1, g: 2, b: 3)";
+        let refused = |part: &str| match load(&format!(r#"[(name: "b", parts: [{part}])]"#), &Names::new()) {
+            Err(ContentError::Invalid(lines)) => lines,
+            other => panic!("{part} refused: {other:?}"),
+        };
+        let cases = [
+            (
+                format!(
+                    "Spray(on: Origin, count: 3, speed: (1, 2), life: (1, 2), glyphs: ['*'], colors: [{c}], light: (color: {c}, radius: 81, strength: 50))"
+                ),
+                "81",
+            ),
+            (format!("Flash(on: Origin, ms: 60, light: (color: {c}, radius: 300000, strength: [50]))"), "300000"),
+            (format!("Path(pace: 5, glyphs: ['-'], colors: [{c}], life: 9, light: (every: 1, color: {c}, radius: 90, strength: 50))"), "90"),
+            (format!("Void(on: Origin, radius: 81, open: 1, close: 1, bg: {c}, rim: '.', rim_color: {c}, hides_at: 50)"), "81"),
+            (format!("Spray(on: Origin, count: 65, speed: (1, 2), life: (1, 2), glyphs: ['*'], colors: [{c}])"), "65"),
+            (format!("Converge(on: Origin, count: 65, radius: 10, ms: 9, glyphs: ['*'], colors: [{c}])"), "65"),
+            (format!("Ripple(on: Origin, count: 65, interval: 1, from: 1, to: 2, ms: 9, bg: {c}, percent: 9)"), "65"),
+            (format!("Sink(on: Origin, every: 10, lasting: 650, height: 10, speed: 10, glyphs: ['*'], colors: [{c}])"), "65"),
+            (format!("Spray(on: Origin, count: 3, speed: (1, 2), life: (1, 600000), glyphs: ['*'], colors: [{c}])"), "600000"),
+            (format!("Path(pace: 4000000000, glyphs: ['-'], colors: [{c}], life: 9)"), "4000000000"),
+            (format!("Tint(start: (after: 10001), on: Origin, bg: {c}, percent: 9, ms: 9)"), "10001"),
+            ("Actor(on: User, hide: For(20000))".to_string(), "20000"),
+        ];
+        for (part, number) in &cases {
+            let lines = refused(part);
+            assert!(lines.len() == 1 && lines[0].starts_with("b: part 1 ") && lines[0].contains(number), "{part}: {lines:?}");
+        }
+        let bounds = [
+            format!(
+                "Spray(on: Origin, count: 64, speed: (1, 2), life: (1, 10000), glyphs: ['*'], colors: [{c}], light: (color: {c}, radius: 80, strength: 50))"
+            ),
+            format!("Void(on: Origin, radius: 80, open: 10000, close: 1, bg: {c}, rim: '.', rim_color: {c}, hides_at: 50)"),
+            format!("Sink(on: Origin, every: 10, lasting: 640, height: 10, speed: 10, glyphs: ['*'], colors: [{c}])"),
+        ];
+        for part in &bounds {
+            assert!(load(&format!(r#"[(name: "b", parts: [{part}])]"#), &Names::new()).is_ok(), "{part} loads");
+        }
+    }
+
+    /// Times inside the bounds never overflow the arithmetic, however long
+    /// the path or the list of cells a cue gives.
+    #[test]
+    fn a_looks_timing_never_overflows_however_long_its_path() {
+        let looks = five();
+        let huge = Anchors { path: u32::MAX, cells: u32::MAX, struck: u32::MAX, stop: true, user: true };
+        for (_, look) in looks.iter() {
+            for phase in [LookPhase::Flight, LookPhase::Impact, LookPhase::Whole] {
+                assert!(look.hold_ms(phase, huge) <= look.phase_ms(phase, huge).max(look.arrived_ms(u32::MAX)));
+            }
+            look.duration_ms(huge);
+        }
+    }
+
+    /// A wave picks between two glyphs and nothing else, a reroll with
+    /// nothing to pick again is refused, as is a ghost where an unstruck
+    /// user was struck, each naming what is wrong.
+    #[test]
+    fn a_wave_a_reroll_with_nothing_to_pick_and_a_ghost_where_the_user_was_struck_are_refused() {
+        let c = "(r: 1, g: 2, b: 3)";
+        let refused = |part: String| match load(&format!(r#"[(name: "w", parts: [{part}])]"#), &Names::new()) {
+            Err(ContentError::Invalid(lines)) => lines,
+            other => panic!("{part} refused: {other:?}"),
+        };
+        let three = refused(format!("Path(pace: 5, glyphs: ['a', 'b', 'c'], wave: (ms: 60, above: 30), colors: [{c}], life: 9)"));
+        assert!(three.len() == 1 && three[0].contains("two glyphs"), "{three:?}");
+        let high = refused(format!("Path(pace: 5, glyphs: ['a', 'b'], wave: (ms: 60, above: 130), colors: [{c}], life: 9)"));
+        assert!(high.len() == 1 && high[0].contains("130"), "{high:?}");
+        let aged = refused(format!("Path(pace: 5, glyphs: ['a', 'b'], by_age: true, reroll: 40, colors: [{c}], life: 9)"));
+        assert!(aged.len() == 1 && aged[0].contains("rerolls"), "{aged:?}");
+        let user = refused("Actor(on: User, ghost: (at: Struck, until: 9))".to_string());
+        assert!(user.len() == 1 && user[0].contains("struck"), "{user:?}");
+        let still = refused(format!("Path(pace: 5, glyphs: ['a'], colors: [{c}], life: 9, flicker: (percent: 30, every: 0))"));
+        assert!(still.len() == 1 && still[0].contains("flicker"), "{still:?}");
     }
 }
