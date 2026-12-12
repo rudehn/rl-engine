@@ -233,10 +233,9 @@ impl<T> SpawnGroup<T> {
 /// How a spawn file is read: the word its rows name a kind by, and the
 /// deepest band any row may reach.
 ///
-/// The word is the game's, `item:` for what lies on a floor and `monster:`
-/// for who turns up there, so one game reads several tables with the one
-/// loader. The deepest band is a game's floor count or its farthest
-/// distance from town, checked once here; with none, any band is read.
+/// A game names its kinds by its own word, so one game reads several
+/// tables with the one loader. The deepest band is the last band a game
+/// has, checked once here; with none, any band is read.
 ///
 /// ```
 /// use atglyph_rules::{ContentError, Named, Names, Registry, SpawnFile, load_spawn_rows};
@@ -348,9 +347,10 @@ pub fn load_spawns<D: Named + 'static>(text: &str, names: &Names<'_>, defs: &Reg
 ///
 /// A row is written `(item: "lamp", bands: (1, 4), weight: 3, group:
 /// "1d2")` when `file` is keyed `item`, its fields as [`load_spawns`]
-/// gives them. A row listing several kinds is refused, since a table of
+/// gives them. A row with a list of kinds is refused, since a table of
 /// one id a row has nowhere to keep them; [`load_spawn_groups`] reads
-/// those. `names` resolves the names to `defs`, which says what they are.
+/// those. `names` resolves the names; `defs` is the registry they belong
+/// to, which fixes the id type.
 ///
 /// ```
 /// use atglyph_rules::{Named, Names, Registry, SpawnFile, load_spawn_rows};
@@ -370,7 +370,7 @@ pub fn load_spawns<D: Named + 'static>(text: &str, names: &Names<'_>, defs: &Reg
 /// assert_eq!(table.entries()[1].group, atglyph_core::DiceRoll::new(1, 2));
 /// ```
 pub fn load_spawn_rows<D: Named + 'static>(text: &str, file: SpawnFile<'_>, names: &Names<'_>, defs: &Registry<D>) -> Result<BandedTable<Id<D>>, ContentError> {
-    // `defs` says what the names are; `names` is what resolves them.
+    // `defs` only fixes the id type; `names` resolves the names.
     let _ = defs;
     let rows = read_spawn_file::<D>(text, file, Kinds::One, names)?;
     Ok(BandedTable::new(
@@ -391,7 +391,8 @@ pub fn load_spawn_rows<D: Named + 'static>(text: &str, file: SpawnFile<'_>, name
 /// and no name field: `(group: [("wolf", "1"), ("rat", "1d3")], bands: (1,
 /// 5), weight: 1)`, each kind with its own dice, the first written leading.
 /// Every count must come to at least one. A group is the row's whole draw,
-/// so each entry's [`BandedEntry::group`] is one.
+/// so each entry's [`BandedEntry::group`] is one. `names` resolves the
+/// names; `defs` is the registry they belong to, which fixes the id type.
 ///
 /// ```
 /// use atglyph_rules::{Named, Names, Registry, SpawnFile, load_spawn_groups};
@@ -419,6 +420,7 @@ pub fn load_spawn_groups<D: Named + 'static>(
     names: &Names<'_>,
     defs: &Registry<D>,
 ) -> Result<BandedTable<SpawnGroup<Id<D>>>, ContentError> {
+    // `defs` only fixes the id type; `names` resolves the names.
     let _ = defs;
     let rows = read_spawn_file::<D>(text, file, Kinds::Several, names)?;
     Ok(BandedTable::new(
@@ -426,7 +428,7 @@ pub fn load_spawn_groups<D: Named + 'static>(
     ))
 }
 
-/// Whether a loader keeps a row of several kinds.
+/// Whether a loader keeps a row with a list of kinds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kinds {
     One,
@@ -596,7 +598,7 @@ fn read_row<D: 'static>(fields: &Fields, entry: usize, file: SpawnFile<'_>, kind
         }
         (None, Some(Written::List(list))) => {
             if kinds == Kinds::One {
-                broken.push("a group of several kinds needs load_spawn_groups".to_string());
+                broken.push("a list of kinds in its group, but this table is read one kind a row".to_string());
             }
             for (kind, dice) in &list {
                 if DiceRoll::min(*dice) < 1 {
@@ -605,7 +607,7 @@ fn read_row<D: 'static>(fields: &Fields, entry: usize, file: SpawnFile<'_>, kind
             }
             list
         }
-        (None, group) if matches!(group, Some(Written::Dice(_))) || !(fields.wrote(key) || fields.wrote("group")) => {
+        (None, group) if !fields.wrote(key) && (matches!(group, Some(Written::Dice(_))) || !fields.wrote("group")) => {
             broken.push(format!("neither a {key} nor a list of kinds in its group"));
             Vec::new()
         }
@@ -813,7 +815,7 @@ mod tests {
         assert!(counts.iter().all(|n| (1..=3).contains(n)), "{counts:?}");
         assert!([1, 2, 3].iter().all(|n| counts.contains(n)), "{counts:?}");
         let errors = refusal(load_spawn_rows(text, SpawnFile::default(), &names, &beasts));
-        assert!(errors[0].contains("a group of several kinds needs load_spawn_groups"), "{errors:?}");
+        assert!(errors[0].contains("a list of kinds in its group, but this table is read one kind a row"), "{errors:?}");
     }
 
     #[test]
@@ -836,9 +838,13 @@ mod tests {
             (group: [("wolf", "1d2-1")], bands: (1, 3), weight: 1),
             (monster: "rat", bands: (5, 2), weight: 1),
             (monster: "wolf", bands: (1, 3), weight: 0),
+            (monster: 5, group: "1d3", bands: (1, 3), weight: 1),
         ]"#;
         let errors = refusal(load_spawn_groups(text, SpawnFile::default(), &names, &beasts));
-        assert_eq!(errors.len(), 6, "{errors:?}");
+        assert_eq!(errors.len(), 7, "{errors:?}");
+        let unread = &errors[0];
+        assert!(unread.starts_with("entry 7: `monster`"), "a name that does not read is said once, first: {errors:?}");
+        let errors = &errors[1..];
         for (i, e) in errors.iter().enumerate() {
             assert!(e.starts_with(&format!("entry {}", i + 1)), "{errors:?}");
         }
