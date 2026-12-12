@@ -17,7 +17,7 @@
             crates/atglyph-mapgen/src/place.rs
             crates/atglyph-rules/src/dressing.rs
             crates/atglyph-bevy/src/seed.rs
-     fingerprint: 8941c957 -->
+     fingerprint: e4935e4c -->
 
 # Prefabs
 
@@ -42,6 +42,7 @@ Only a keyed piece has slots: the game's chain stamps what `PrefabLibrary::piece
 `Slot::Mark`, from `Mark`, is a position left to the game.
 The loader resolves every tile, prop, tag, monster and role name and reports every mistake in the file at once; a fixed item's name is the one it leaves, since only the game's `ItemMaker` knows its items, and the plugin checks it when play begins.
 `atglyph::rules::role::load` reads a roles file, a map from a role's name to the monsters that fit it, into a `Registry` of `RoleDef`, refusing an empty role, an unknown monster and a member named twice.
+The spawn table is the game's own, read from a spawn file by `load_spawn_rows` or `load_spawns` into a `BandedTable` of monster ids, as [Registries and content](registries.md) says.
 `role::draw` is the game's spawn table restricted to the role's members, with the rows' own weights, through `BandedTable::pick_where` at the band `role::band_for` answers with `BandedTable::band_where`: the band asked when a member applies there, else the deepest shallower band that has one, else the shallowest deeper.
 `prefab::coverage` runs every drawn slot against a game's `Sources`, its roles, spawn table, loot table and tags, at every band in a range; `Coverage::render` prints `✓`, `~N` for a fallback to band `N`, or `✗`, and `empties` lists the gaps for a test.
 `atglyph::rules::dressing::load` reads a dressing file, a prefab's legend laid by rules rather than rows, whose slots fill as a prefab's do.

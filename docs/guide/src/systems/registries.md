@@ -5,7 +5,7 @@
             crates/atglyph-rules/src/names.rs
             crates/atglyph-core/src/id.rs
             crates/atglyph-bevy/src/noise.rs
-     fingerprint: 9fb68665 -->
+     fingerprint: dbd39d69 -->
 
 # Registries and content
 
@@ -34,7 +34,7 @@ Registries name each other, so a game fills them in the order they refer to one 
 An unknown name is reported prefixed with the name of the definition it is in, and an entry that does not parse with its position and the `name:` it writes, `entry 3 (rapier): ...`, or its position alone when it writes no readable name.
 `Names::load_checked` loads as `load` does with the game's own check of each definition joining the report, for the rules serde cannot see, such as two fields that may not go together: every entry that does not parse, every unknown name and every line the check returns, prefixed with the definition's name, `rapier: two-handed and versatile at once`, come back together, so an author fixes a file in one round rather than one error at a time.
 The check sees only an entry whose every name resolved, since an unknown name holds a placeholder id and a check reading it would report something the author never wrote.
-`Names::load_list` reads a plain list the same way, for rows that name content without being content: a spawn table has a row per band for one monster, so it is not a `Registry`, and its errors are reported by row.
+`Names::load_list` reads a plain list the same way, for rows that name content without being content: a spawn table has a row per band for one monster, so it is not a `Registry`, and its errors are reported by row; the spawn loaders read it themselves, as [A spawn file](#a-spawn-file) says.
 `Names::interned` puts a vocabulary in scope that a subsystem interns while the app is built rather than loads from a file, looked up and misspelled exactly as a registry's are, so content naming a sound fails at load the way content naming a status does.
 `Registries::names` builds that view over eight of its own fields, every one but `props`, which is itself loaded through it, so a game loads its content against exactly the tables the engine will read it with; the sounds are not among them, and a game whose effects make a noise chains `SoundNames::sounds` onto it.
 The fields of `Registries` are public and ordinary, so filling one is assignment and there is no builder to learn.
@@ -81,6 +81,32 @@ fn start(mut commands: Commands, seed: Res<Seed>, effect_kinds: Res<EffectKinds>
     log.muted("Something is scratching in the dark.");
 }
 ```
+
+## A spawn file
+
+A spawn file says what turns up at which band, and it is a `BandedTable` rather than a registry: a kind may have several rows, so its groups grow with depth.
+`load_spawn_rows` reads one kind a row into a table of ids, `load_spawn_groups` reads rows that may bring several kinds together into a table of `SpawnGroup`s, and `load_spawns` is `load_spawn_rows` keyed `monster`, kept for the games that write that word.
+Both take a `SpawnFile`, which says how the file is read: `SpawnFile::keyed("item")` has its rows name a kind as `item: "lamp"`, so a game reads its monsters, its wares and its fish with the one loader, each under its own word, and `SpawnFile::default()` is keyed `monster`.
+`deepest(n)` is the last band the game has, checked once here, and refuses any row whose bands reach past it, so a file cannot promise a depth the game never builds.
+A key may not be `bands`, `weight` or `group`, since a row could not tell them apart, and `keyed` panics on one.
+
+A row is its kind, the bands it applies at, a weight and an optional `group`, the dice of how many come.
+Several kinds together are written as a list in `group`, each kind with its own dice and no name field; the first written leads.
+
+```ron
+[
+    (item: "lamp", bands: (1, 4), weight: 3),
+    (item: "rope", bands: (2, 6), weight: 1, group: "1d2"),
+    (group: [("wolf", "1"), ("rat", "1d3")], bands: (3, 10), weight: 1),
+]
+```
+
+The first two rows are read by `load_spawn_rows` under `SpawnFile::keyed("item")`, and the third, which names no `item`, only by `load_spawn_groups`; `load_spawn_rows` refuses a list of kinds in so many words, since a table of one id a row has nowhere to keep them.
+`load_spawn_groups` reads a row of one kind as a group of that one kind, so one file may hold both.
+`SpawnGroup::roll` gives every kind as often as its dice come to, at least once and the leader first, and `members` and `leader` read the group without rolling it.
+That the leader is first is all the engine says of it: whether the others follow it is the game's to decide.
+Every count must come to at least one, and every problem in the file is reported at once, each line naming the entry and its first kind, a name that does not read or resolve first, so an author fixes the file in one round.
+With `SpawnFile::keyed("item").deepest(10)`, a row `(item: "lamp", bands: (8, 12), weight: 1)` is refused as `entry 1 (lamp): bands reach 12, past the deepest band 10`.
 
 ## The line
 

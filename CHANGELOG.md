@@ -6,10 +6,6 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
-### Added
-
-- Spawn files keyed by the game's own word and holding groups of several kinds: `load_spawn_rows(text, SpawnFile::keyed("item"), names, defs)` reads one kind a row under `item:` or any word, `load_spawn_groups` reads rows that may instead list several kinds, `group: [("wolf", "1"), ("rat", "1d3")]`, into a table of `SpawnGroup`s whose `roll` gives each kind as often as its dice, led by the one written first, and `SpawnFile::deepest(n)` refuses a row whose bands reach past the game's last band; every problem is reported at once, and `load_spawns` is `load_spawn_rows` keyed `monster`.
-
 ## [0.8.0] - 2026-12-12
 
 ### Added
@@ -41,6 +37,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - A ghost's `at` is a `look::GhostAt`, `Origin`, `Stop`, `Struck` or `Itself`; `at: Itself` draws it over the actor wherever the map draws it now, following it, and not at all once it is gone, so a struck creature that steps away is not drawn twice and one killed leaves no ghost; `at: Struck` stays the cell it was struck on, for one the use carried off.
 - A look's `Path` takes `behind: true`, drawing and lighting a cell only once the head has left it, a pace after reaching it, its age still counted from the reaching and its arrival unchanged, so never the last cell, where the head stops, and its forks leave and run beside only cells already drawn; and a `Void` takes `centre_bg`, what its centre shows behind whoever stands there from when it starts to close, kept on the blank once it hides them.
 - A look's `Path`, `Flash` and a ghost take `ends: (at:, after:)`, counted as a `start` is, the moment it is gone whatever its own time says, so a trail and what plays where the user stood can end together a set time after the path arrives, however long the path; inside a `Steps` it gives only `after`, past the step, and `look::load` refuses a moment there; `LookDef::duration_ms` and `phase_ms` count it, inside a `Steps` too.
+- Spawn files keyed by the game's own word and holding groups of several kinds: `load_spawn_rows(text, SpawnFile::keyed("item"), names, defs)` reads one kind a row under `item:` or any word, `load_spawn_groups` reads rows that may instead list several kinds, `group: [("wolf", "1"), ("rat", "1d3")]`, into a table of `SpawnGroup`s whose `roll` gives each kind as often as its dice, led by the one written first, and `SpawnFile::deepest(n)` refuses a row whose bands reach past the game's last band; every problem is reported at once, and `load_spawns` is `load_spawn_rows` keyed `monster`.
 
 ### Changed
 
