@@ -24,7 +24,7 @@
             crates/atglyph-bevy/src/cue.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph/src/lib.rs
-     fingerprint: b0e0cd72 -->
+     fingerprint: 51414652 -->
 
 # Rendering
 
