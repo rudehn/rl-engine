@@ -361,7 +361,7 @@ impl<'a> Names<'a> {
 }
 
 /// How every content file is read: RON with `implicit_some` on.
-fn options() -> Options {
+pub(crate) fn options() -> Options {
     Options::default().with_default_extension(Extensions::IMPLICIT_SOME)
 }
 

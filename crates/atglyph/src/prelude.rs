@@ -192,7 +192,7 @@ pub mod world {
     pub use atglyph_grid::terrain::{CostSource, OpacitySource, Terrain, TerrainView};
     pub use atglyph_grid::tile::{Becomes, Becoming, Burn, CHANCE_IN, DEFAULT_RANK, DanceRange, Footing, Kindling, TileDance, TileId};
     pub use atglyph_grid::{LightBand, fov};
-    pub use atglyph_rules::content::{BandedEntry, BandedTable, ContentError, Named, load_spawns};
+    pub use atglyph_rules::content::{BandedEntry, BandedTable, ContentError, Named, SpawnFile, SpawnGroup, load_spawn_groups, load_spawn_rows, load_spawns};
     pub use atglyph_rules::cycle::{Cycle, CycleCursor, CycleState};
     pub use atglyph_rules::events::{
         Change, CounterDef, CounterId, Fact, FactDef, FactKind, Ledger, Matcher, Need, Objective, QuestDef, QuestId, QuestState, Tally, Tracker,

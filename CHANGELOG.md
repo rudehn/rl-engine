@@ -6,6 +6,10 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
+### Added
+
+- Spawn files keyed by the game's own word and holding groups of several kinds: `load_spawn_rows(text, SpawnFile::keyed("item"), names, defs)` reads one kind a row under `item:` or any word, `load_spawn_groups` reads rows that may instead list several kinds, `group: [("wolf", "1"), ("rat", "1d3")]`, into a table of `SpawnGroup`s whose `roll` gives each kind as often as its dice, led by the one written first, and `SpawnFile::deepest(n)` refuses a row whose bands reach past the game's last band; every problem is reported at once, and `load_spawns` is `load_spawn_rows` keyed `monster`.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

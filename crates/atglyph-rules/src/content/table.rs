@@ -1,12 +1,17 @@
 //! Weighted draws banded by a number: depth, distance from town, danger,
-//! and [`load_spawns`], the file a game writes where its actors turn up in.
+//! and the spawn files a game writes what turns up where in:
+//! [`load_spawn_rows`] for one kind a row, [`load_spawn_groups`] for rows
+//! of several kinds together, and [`load_spawns`], the first keyed
+//! `monster`.
 
 use atglyph_core::{DiceRoll, Id};
 use rand::Rng;
-use serde::{Deserialize, Serialize};
+use ron::value::RawValue;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::content::{ContentError, Named, Registry};
-use crate::names::{NameRef, Names};
+use crate::names::Names;
 
 /// One row of a banded table.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,16 +170,127 @@ impl<T> BandedTable<T> {
     }
 }
 
-/// A spawn file's row as authored, for [`load_spawns`].
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, bound = "")]
-struct Authored<D: 'static> {
-    monster: NameRef<D>,
-    bands: (i32, i32),
-    weight: u32,
-    #[serde(default)]
-    group: Option<DiceRoll>,
+/// One draw from a spawn table of several kinds: each kind with the dice of
+/// how many of it come, in the order a spawn file writes them.
+///
+/// Never empty. The first member is the group's leader, which says only
+/// that it is written first and placed first; whether it leads in any
+/// other sense, such as the others following it, is the game's to decide.
+///
+/// ```
+/// use atglyph_rules::{Named, Names, Registry, SpawnFile, load_spawn_groups};
+/// use rand::{SeedableRng, rngs::StdRng};
+///
+/// struct Beast(&'static str);
+/// impl Named for Beast {
+///     fn name(&self) -> &str {
+///         self.0
+///     }
+/// }
+///
+/// let beasts = Registry::from_defs(vec![Beast("rat"), Beast("wolf")]).unwrap();
+/// let names = Names::new().with("monster", &beasts);
+/// let text = r#"[(group: [("wolf", "1"), ("rat", "2")], bands: (1, 5), weight: 1)]"#;
+/// let table = load_spawn_groups(text, SpawnFile::default(), &names, &beasts).unwrap();
+/// let group = &table.entries()[0].item;
+/// let (wolf, rat) = (beasts.expect("wolf"), beasts.expect("rat"));
+/// assert_eq!(*group.leader(), wolf);
+/// assert_eq!(group.members().len(), 2);
+/// assert_eq!(group.roll(&mut StdRng::seed_from_u64(1)), vec![wolf, rat, rat], "the leader first");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpawnGroup<T> {
+    members: Vec<(T, DiceRoll)>,
 }
+
+impl<T> SpawnGroup<T> {
+    /// The member written first.
+    pub fn leader(&self) -> &T {
+        &self.members[0].0
+    }
+
+    /// Every member with its dice, the leader first and the rest in the
+    /// order written.
+    pub fn members(&self) -> &[(T, DiceRoll)] {
+        &self.members
+    }
+
+    /// Rolls the group: each member in the order written, repeated as many
+    /// times as its dice come to and at least once, so the leader is first.
+    pub fn roll(&self, rng: &mut impl Rng) -> Vec<T>
+    where
+        T: Copy,
+    {
+        let mut rolled = Vec::new();
+        for &(kind, dice) in &self.members {
+            let n = dice.roll(rng).max(1) as usize;
+            rolled.extend(std::iter::repeat_n(kind, n));
+        }
+        rolled
+    }
+}
+
+/// How a spawn file is read: the word its rows name a kind by, and the
+/// deepest band any row may reach.
+///
+/// The word is the game's, `item:` for what lies on a floor and `monster:`
+/// for who turns up there, so one game reads several tables with the one
+/// loader. The deepest band is a game's floor count or its farthest
+/// distance from town, checked once here; with none, any band is read.
+///
+/// ```
+/// use atglyph_rules::{ContentError, Named, Names, Registry, SpawnFile, load_spawn_rows};
+///
+/// struct Ware(&'static str);
+/// impl Named for Ware {
+///     fn name(&self) -> &str {
+///         self.0
+///     }
+/// }
+///
+/// let wares = Registry::from_defs(vec![Ware("lamp")]).unwrap();
+/// let names = Names::new().with("item", &wares);
+/// let file = SpawnFile::keyed("item").deepest(10);
+/// assert!(load_spawn_rows(r#"[(item: "lamp", bands: (1, 10), weight: 1)]"#, file, &names, &wares).is_ok());
+/// let Err(ContentError::Invalid(lines)) = load_spawn_rows(r#"[(item: "lamp", bands: (8, 12), weight: 1)]"#, file, &names, &wares) else {
+///     panic!("read past the deepest band")
+/// };
+/// assert_eq!(lines, vec!["entry 1 (lamp): bands reach 12, past the deepest band 10".to_string()]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpawnFile<'a> {
+    key: &'a str,
+    deepest: Option<i32>,
+}
+
+impl<'a> SpawnFile<'a> {
+    /// Rows that name their kind as `key: "name"`, with no deepest band.
+    ///
+    /// # Panics
+    ///
+    /// If `key` is one of the row's other fields, `bands`, `weight` or
+    /// `group`, since a row could not tell the two apart.
+    pub fn keyed(key: &'a str) -> Self {
+        assert!(!ROW_FIELDS.contains(&key), "a spawn file's rows cannot name their kind by {key:?}, which is a field of every row");
+        Self { key, deepest: None }
+    }
+
+    /// Refuses any row whose bands reach past `band`.
+    pub fn deepest(mut self, band: i32) -> Self {
+        self.deepest = Some(band);
+        self
+    }
+}
+
+/// Keyed `monster`, with no deepest band: what [`load_spawns`] reads.
+impl Default for SpawnFile<'_> {
+    fn default() -> Self {
+        Self::keyed("monster")
+    }
+}
+
+/// The fields of a row besides the one that names its kind.
+const ROW_FIELDS: [&str; 3] = ["bands", "weight", "group"];
 
 /// Loads where a game's actors turn up from a spawn file, a RON list of
 /// rows, each naming one of the game's own `defs`, which `names` must
@@ -194,9 +310,11 @@ struct Authored<D: 'static> {
 /// A kind may have several rows, so its groups grow with depth, and one
 /// with none never turns up by itself. Rows keep the order they are
 /// written in, which is the order a draw walks them, so moving one changes
-/// what a seed builds. Names that resolve to nothing are reported together
-/// first; once every name resolves, every other problem in the file is
-/// reported at once.
+/// what a seed builds. Every problem in the file is reported at once,
+/// names that resolve to nothing first.
+///
+/// The same as [`load_spawn_rows`] with [`SpawnFile::default`]; a table
+/// keyed by another word, or held to a deepest band, reads through that.
 ///
 /// ```
 /// use atglyph_rules::{Named, Names, Registry, load_spawns};
@@ -222,28 +340,303 @@ struct Authored<D: 'static> {
 /// assert!(!table.covers(10));
 /// ```
 pub fn load_spawns<D: Named + 'static>(text: &str, names: &Names<'_>, defs: &Registry<D>) -> Result<BandedTable<Id<D>>, ContentError> {
-    let authored: Vec<Authored<D>> = names.load_list(text)?;
-    let mut errors = Vec::new();
-    let mut table = BandedTable::default();
-    for (i, a) in authored.iter().enumerate() {
-        let id = a.monster.id();
-        let at = format!("entry {} ({})", i + 1, defs.get(id).name());
-        if a.bands.0 > a.bands.1 {
-            errors.push(format!("{at}: bands {} to {} is no range at all", a.bands.0, a.bands.1));
+    load_spawn_rows(text, SpawnFile::default(), names, defs)
+}
+
+/// Loads a spawn file of one kind a row, keyed by `file`'s word, into a
+/// table of ids whose [`BandedEntry::group`] is the row's dice.
+///
+/// A row is written `(item: "lamp", bands: (1, 4), weight: 3, group:
+/// "1d2")` when `file` is keyed `item`, its fields as [`load_spawns`]
+/// gives them. A row listing several kinds is refused, since a table of
+/// one id a row has nowhere to keep them; [`load_spawn_groups`] reads
+/// those. `names` resolves the names to `defs`, which says what they are.
+///
+/// ```
+/// use atglyph_rules::{Named, Names, Registry, SpawnFile, load_spawn_rows};
+///
+/// struct Ware(&'static str);
+/// impl Named for Ware {
+///     fn name(&self) -> &str {
+///         self.0
+///     }
+/// }
+///
+/// let wares = Registry::from_defs(vec![Ware("lamp"), Ware("rope")]).unwrap();
+/// let names = Names::new().with("item", &wares);
+/// let text = r#"[(item: "lamp", bands: (1, 4), weight: 3), (item: "rope", bands: (2, 6), weight: 1, group: "1d2")]"#;
+/// let table = load_spawn_rows(text, SpawnFile::keyed("item"), &names, &wares).unwrap();
+/// assert_eq!(table.entries()[1].item, wares.expect("rope"));
+/// assert_eq!(table.entries()[1].group, atglyph_core::DiceRoll::new(1, 2));
+/// ```
+pub fn load_spawn_rows<D: Named + 'static>(text: &str, file: SpawnFile<'_>, names: &Names<'_>, defs: &Registry<D>) -> Result<BandedTable<Id<D>>, ContentError> {
+    // `defs` says what the names are; `names` is what resolves them.
+    let _ = defs;
+    let rows = read_spawn_file::<D>(text, file, Kinds::One, names)?;
+    Ok(BandedTable::new(
+        rows.into_iter()
+            .map(|row| {
+                let (id, dice) = row.members[0];
+                BandedEntry::new(id).bands(row.bands.0, row.bands.1).weight(row.weight).group(dice)
+            })
+            .collect(),
+    ))
+}
+
+/// Loads a spawn file whose rows may each bring several kinds together,
+/// keyed by `file`'s word, into a table of [`SpawnGroup`]s.
+///
+/// A row is one kind, written as [`load_spawn_rows`] reads it and read as
+/// a group of that one kind with its dice, or a list of kinds in `group`
+/// and no name field: `(group: [("wolf", "1"), ("rat", "1d3")], bands: (1,
+/// 5), weight: 1)`, each kind with its own dice, the first written leading.
+/// Every count must come to at least one. A group is the row's whole draw,
+/// so each entry's [`BandedEntry::group`] is one.
+///
+/// ```
+/// use atglyph_rules::{Named, Names, Registry, SpawnFile, load_spawn_groups};
+///
+/// struct Beast(&'static str);
+/// impl Named for Beast {
+///     fn name(&self) -> &str {
+///         self.0
+///     }
+/// }
+///
+/// let beasts = Registry::from_defs(vec![Beast("rat"), Beast("wolf")]).unwrap();
+/// let names = Names::new().with("monster", &beasts);
+/// let text = r#"[
+///     (monster: "rat", bands: (1, 3), weight: 4, group: "1d3"),
+///     (group: [("wolf", "1"), ("rat", "1d2")], bands: (2, 5), weight: 1),
+/// ]"#;
+/// let table = load_spawn_groups(text, SpawnFile::default(), &names, &beasts).unwrap();
+/// assert_eq!(table.entries()[0].item.members(), &[(beasts.expect("rat"), atglyph_core::DiceRoll::new(1, 3))]);
+/// assert_eq!(*table.entries()[1].item.leader(), beasts.expect("wolf"));
+/// ```
+pub fn load_spawn_groups<D: Named + 'static>(
+    text: &str,
+    file: SpawnFile<'_>,
+    names: &Names<'_>,
+    defs: &Registry<D>,
+) -> Result<BandedTable<SpawnGroup<Id<D>>>, ContentError> {
+    let _ = defs;
+    let rows = read_spawn_file::<D>(text, file, Kinds::Several, names)?;
+    Ok(BandedTable::new(
+        rows.into_iter().map(|row| BandedEntry::new(SpawnGroup { members: row.members }).bands(row.bands.0, row.bands.1).weight(row.weight)).collect(),
+    ))
+}
+
+/// Whether a loader keeps a row of several kinds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kinds {
+    One,
+    Several,
+}
+
+/// A spawn row read and checked: never empty, the leader first.
+struct Row<D> {
+    members: Vec<(Id<D>, DiceRoll)>,
+    bands: (i32, i32),
+    weight: u32,
+}
+
+/// Every row of a spawn file, or every problem in it: what could not be
+/// read or names nothing first, then what breaks a rule.
+fn read_spawn_file<D: 'static>(text: &str, file: SpawnFile<'_>, kinds: Kinds, names: &Names<'_>) -> Result<Vec<Row<D>>, ContentError> {
+    let options = crate::names::options();
+    let written: Vec<Box<RawValue>> = options.from_str(text).map_err(|e| ContentError::Parse(e.to_string()))?;
+    let mut problems = Problems::default();
+    let mut rows = Vec::new();
+    for (i, raw) in written.iter().enumerate() {
+        match options.from_str::<Fields>(raw.get_ron()) {
+            Ok(fields) => rows.extend(read_row(&fields, i + 1, file, kinds, names, &mut problems)),
+            Err(e) => problems.unread.push(format!("entry {}: {}", i + 1, e.code)),
         }
-        if a.weight == 0 {
-            errors.push(format!("{at}: a weight of nothing is never drawn; leave the row out instead"));
-        }
-        let group = a.group.unwrap_or(DiceRoll::flat(1));
-        if group.min() < 1 {
-            errors.push(format!("{at}: a group of {group} could come to no group at all"));
-        }
-        table.push(BandedEntry::new(id).bands(a.bands.0, a.bands.1).weight(a.weight).group(group));
     }
-    if !errors.is_empty() {
-        return Err(ContentError::Invalid(errors));
+    if problems.unread.is_empty() && problems.broken.is_empty() {
+        Ok(rows)
+    } else {
+        Err(ContentError::Invalid(problems.unread.into_iter().chain(problems.broken).collect()))
     }
-    Ok(table)
+}
+
+/// What is wrong in a spawn file, in the two runs it is reported in.
+#[derive(Default)]
+struct Problems {
+    /// Fields that do not parse, are unknown or missing, and names that
+    /// resolve to nothing.
+    unread: Vec<String>,
+    /// Rows that read but break a rule.
+    broken: Vec<String>,
+}
+
+/// The group a row writes: dice for its one kind, or a list of kinds.
+enum Written {
+    Dice(DiceRoll),
+    List(Vec<(String, DiceRoll)>),
+}
+
+/// A row's fields as written, each read on its own so the field that names
+/// the kind can be the caller's word, which serde's derive cannot take.
+struct Fields(Vec<(String, Box<RawValue>)>);
+
+impl Fields {
+    /// Whether the row writes `field` at all, read or not.
+    fn wrote(&self, field: &str) -> bool {
+        self.0.iter().any(|(f, _)| f == field)
+    }
+}
+
+impl<'de> Deserialize<'de> for Fields {
+    fn deserialize<De: Deserializer<'de>>(deserializer: De) -> Result<Self, De::Error> {
+        struct Visit;
+        impl<'de> Visitor<'de> for Visit {
+            type Value = Fields;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a spawn row, `(field: value, ..)`")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Fields, M::Error> {
+                let mut fields = Vec::new();
+                while let Some(field) = map.next_key::<String>()? {
+                    fields.push((field, map.next_value::<Box<RawValue>>()?));
+                }
+                Ok(Fields(fields))
+            }
+        }
+        deserializer.deserialize_struct("row", &[], Visit)
+    }
+}
+
+/// A row's fields once each has been read, before any rule is checked.
+#[derive(Default)]
+struct Read {
+    name: Option<String>,
+    group: Option<Written>,
+    bands: Option<(i32, i32)>,
+    weight: Option<u32>,
+}
+
+impl Read {
+    /// Reads each of `fields` as `file` names them, with what could not be
+    /// read: a field that does not parse, an unknown or repeated one, and a
+    /// required one left out.
+    fn of(fields: &Fields, file: SpawnFile<'_>) -> (Self, Vec<String>) {
+        let options = crate::names::options();
+        let mut read = Read::default();
+        let mut unread = Vec::new();
+        for (i, (field, raw)) in fields.0.iter().enumerate() {
+            if fields.0[..i].iter().any(|(earlier, _)| earlier == field) {
+                unread.push(format!("`{field}` is written twice"));
+                continue;
+            }
+            let text = raw.get_ron();
+            let parsed = match field.as_str() {
+                f if f == file.key => options.from_str(text).map(|n| read.name = Some(n)),
+                "bands" => options.from_str(text).map(|b| read.bands = Some(b)),
+                "weight" => options.from_str(text).map(|w| read.weight = Some(w)),
+                "group" if text.trim_start().starts_with('[') => options.from_str(text).map(|l| read.group = Some(Written::List(l))),
+                "group" => options.from_str(text).map(|d| read.group = Some(Written::Dice(d))),
+                other => {
+                    unread.push(format!("unknown field `{other}`; a row writes `{}`, `bands`, `weight` and `group`", file.key));
+                    Ok(())
+                }
+            };
+            if let Err(e) = parsed {
+                unread.push(format!("`{field}`: {}", e.code));
+            }
+        }
+        for (field, missing) in [("bands", read.bands.is_none()), ("weight", read.weight.is_none())] {
+            if missing && !fields.wrote(field) {
+                unread.push(format!("`{field}` is missing"));
+            }
+        }
+        (read, unread)
+    }
+
+    /// What the row is called in a message: its kind, or its leader's.
+    fn label(&self, entry: usize) -> String {
+        let leader = match (&self.name, &self.group) {
+            (Some(name), _) => Some(name),
+            (None, Some(Written::List(list))) => list.first().map(|(name, _)| name),
+            _ => None,
+        };
+        match leader {
+            Some(name) => format!("entry {entry} ({name})"),
+            None => format!("entry {entry}"),
+        }
+    }
+}
+
+/// Reads one row, the `entry`th, and checks it against every rule a spawn
+/// row keeps, the one place those rules are: the row, or `None` with every
+/// problem in it added to `problems`, each naming the entry.
+///
+/// A row whose kind resolves to nothing is still checked for the rest, so
+/// a file is fixed in one round.
+fn read_row<D: 'static>(fields: &Fields, entry: usize, file: SpawnFile<'_>, kinds: Kinds, names: &Names<'_>, problems: &mut Problems) -> Option<Row<D>> {
+    let (read, mut unread) = Read::of(fields, file);
+    let at = read.label(entry);
+    let key = file.key;
+    let mut broken = Vec::new();
+    let written: Vec<(String, DiceRoll)> = match (read.name, read.group) {
+        (Some(name), None) => vec![(name, DiceRoll::flat(1))],
+        (Some(name), Some(Written::Dice(dice))) => {
+            if dice.min() < 1 {
+                broken.push(format!("a group of {dice} could come to no group at all"));
+            }
+            vec![(name, dice)]
+        }
+        (Some(_), Some(Written::List(_))) => {
+            broken.push(format!("both a {key} and a list of kinds in its group; write one or the other"));
+            Vec::new()
+        }
+        (None, Some(Written::List(list))) if list.is_empty() => {
+            broken.push("a group of no kinds".to_string());
+            Vec::new()
+        }
+        (None, Some(Written::List(list))) => {
+            if kinds == Kinds::One {
+                broken.push("a group of several kinds needs load_spawn_groups".to_string());
+            }
+            for (kind, dice) in &list {
+                if DiceRoll::min(*dice) < 1 {
+                    broken.push(format!("{kind} at {dice} could come to none of it"));
+                }
+            }
+            list
+        }
+        (None, group) if matches!(group, Some(Written::Dice(_))) || !(fields.wrote(key) || fields.wrote("group")) => {
+            broken.push(format!("neither a {key} nor a list of kinds in its group"));
+            Vec::new()
+        }
+        // What it wrote did not read, which is already said.
+        (None, _) => Vec::new(),
+    };
+    let mut members = Vec::new();
+    for (kind, dice) in written {
+        match names.id::<D>(&kind) {
+            Ok(id) => members.push((id, dice)),
+            Err(e) => unread.push(e),
+        }
+    }
+    if let Some((shallowest, deepest)) = read.bands {
+        if shallowest > deepest {
+            broken.push(format!("bands {shallowest} to {deepest} is no range at all"));
+        }
+        if let Some(last) = file.deepest.filter(|last| deepest > *last) {
+            broken.push(format!("bands reach {deepest}, past the deepest band {last}"));
+        }
+    }
+    if read.weight == Some(0) {
+        broken.push("a weight of nothing is never drawn; leave the row out instead".to_string());
+    }
+    let fine = unread.is_empty() && broken.is_empty();
+    problems.unread.extend(unread.into_iter().map(|e| format!("{at}: {e}")));
+    problems.broken.extend(broken.into_iter().map(|e| format!("{at}: {e}")));
+    match (fine, read.bands, read.weight) {
+        (true, Some(bands), Some(weight)) => Some(Row { members, bands, weight }),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -370,5 +763,115 @@ mod tests {
         let ranged = load_spawns(r#"[(monster: "rat", bands: (1, 3), weight: 1, group: (2, 4))]"#, &names, &beasts);
         assert!(ranged.is_err(), "a group is dice now, not a range");
         assert!(load_spawns(r#"[(monster: "rat", floors: (1, 2), weight: 1)]"#, &names, &beasts).is_err(), "a band under a name of a game's own");
+    }
+
+    /// The made-up registry every spawn-file test reads against.
+    fn beasts() -> Registry<Beast> {
+        Registry::from_defs(vec![Beast("rat"), Beast("wolf")]).unwrap()
+    }
+
+    /// What a refused file says, every line of it.
+    fn refusal<T: std::fmt::Debug>(loaded: Result<T, ContentError>) -> Vec<String> {
+        match loaded {
+            Err(ContentError::Invalid(errors)) => errors,
+            other => panic!("not refused line by line: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_row_is_keyed_by_the_callers_word() {
+        let beasts = beasts();
+        let names = Names::new().with("item", &beasts);
+        let text = r#"[(item: "rat", bands: (1, 3), weight: 2)]"#;
+        let table = load_spawn_rows(text, SpawnFile::keyed("item"), &names, &beasts).unwrap();
+        assert_eq!(table.entries()[0].item, beasts.expect("rat"));
+        assert_eq!((table.entries()[0].min_band, table.entries()[0].max_band, table.entries()[0].weight), (1, 3, 2));
+        assert_eq!(table.entries()[0].group, DiceRoll::flat(1));
+        let errors = refusal(load_spawn_rows(text, SpawnFile::keyed("monster"), &names, &beasts));
+        assert!(errors.iter().any(|e| e.contains("item")), "{errors:?}");
+        assert!(refusal(load_spawns(text, &names, &beasts)).iter().any(|e| e.contains("item")), "load_spawns still reads monster:");
+    }
+
+    #[test]
+    fn a_group_of_several_kinds_rolls_its_leader_first() {
+        let beasts = beasts();
+        let names = Names::new().with("monster", &beasts);
+        let text = r#"[(group: [("wolf", "1"), ("rat", "1d3")], bands: (1, 5), weight: 1)]"#;
+        let table = load_spawn_groups(text, SpawnFile::default(), &names, &beasts).unwrap();
+        let group = &table.entries()[0].item;
+        let (wolf, rat) = (beasts.expect("wolf"), beasts.expect("rat"));
+        assert_eq!(*group.leader(), wolf);
+        assert_eq!(group.members(), &[(wolf, DiceRoll::flat(1)), (rat, DiceRoll::new(1, 3))]);
+        let mut rng = StdRng::seed_from_u64(3);
+        let mut counts = Vec::new();
+        for _ in 0..200 {
+            let rolled = group.roll(&mut rng);
+            assert_eq!(rolled[0], wolf, "{rolled:?}");
+            assert!(rolled[1..].iter().all(|id| *id == rat), "{rolled:?}");
+            counts.push(rolled.len() - 1);
+        }
+        assert!(counts.iter().all(|n| (1..=3).contains(n)), "{counts:?}");
+        assert!([1, 2, 3].iter().all(|n| counts.contains(n)), "{counts:?}");
+        let errors = refusal(load_spawn_rows(text, SpawnFile::default(), &names, &beasts));
+        assert!(errors[0].contains("a group of several kinds needs load_spawn_groups"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_lone_kind_with_dice_is_a_group_of_one_kind() {
+        let beasts = beasts();
+        let names = Names::new().with("monster", &beasts);
+        let text = r#"[(monster: "rat", group: "1d3+1", bands: (1, 5), weight: 1)]"#;
+        let table = load_spawn_groups(text, SpawnFile::default(), &names, &beasts).unwrap();
+        assert_eq!(table.entries()[0].item.members(), &[(beasts.expect("rat"), DiceRoll::between(2, 4))]);
+    }
+
+    #[test]
+    fn every_problem_in_a_group_file_is_reported() {
+        let beasts = beasts();
+        let names = Names::new().with("monster", &beasts);
+        let text = r#"[
+            (monster: "rat", group: [("wolf", "1")], bands: (1, 3), weight: 1),
+            (bands: (1, 3), weight: 1),
+            (group: [], bands: (1, 3), weight: 1),
+            (group: [("wolf", "1d2-1")], bands: (1, 3), weight: 1),
+            (monster: "rat", bands: (5, 2), weight: 1),
+            (monster: "wolf", bands: (1, 3), weight: 0),
+        ]"#;
+        let errors = refusal(load_spawn_groups(text, SpawnFile::default(), &names, &beasts));
+        assert_eq!(errors.len(), 6, "{errors:?}");
+        for (i, e) in errors.iter().enumerate() {
+            assert!(e.starts_with(&format!("entry {}", i + 1)), "{errors:?}");
+        }
+        assert!(errors[0].contains("one or the other"), "{errors:?}");
+        assert!(errors[1].contains("neither"), "{errors:?}");
+        assert!(errors[2].contains("no kinds"), "{errors:?}");
+        assert!(errors[3].contains("1d2-1"), "{errors:?}");
+        assert!(errors[4].contains("bands 5 to 2"), "{errors:?}");
+        assert!(errors[5].contains("weight of nothing"), "{errors:?}");
+    }
+
+    #[test]
+    fn an_unknown_kind_in_a_list_is_named() {
+        let beasts = beasts();
+        let names = Names::new().with("monster", &beasts);
+        let text = r#"[
+            (monster: "rat", bands: (4, 2), weight: 1),
+            (group: [("wolf", "1"), ("wyrm", "1")], bands: (1, 3), weight: 1),
+        ]"#;
+        let errors = refusal(load_spawn_groups(text, SpawnFile::default(), &names, &beasts));
+        assert_eq!(errors.len(), 2, "the unknown name and the band beside it: {errors:?}");
+        assert!(errors[0].starts_with("entry 2") && errors[0].contains("\"wyrm\""), "unknown names first: {errors:?}");
+        assert!(errors[1].starts_with("entry 1 (rat): bands 4 to 2"), "{errors:?}");
+    }
+
+    #[test]
+    fn the_deepest_band_is_checked() {
+        let beasts = beasts();
+        let names = Names::new().with("monster", &beasts);
+        let file = SpawnFile::default().deepest(10);
+        assert!(load_spawn_rows(r#"[(monster: "rat", bands: (1, 10), weight: 1)]"#, file, &names, &beasts).is_ok());
+        let errors = refusal(load_spawn_groups(r#"[(monster: "rat", bands: (9, 11), weight: 1)]"#, file, &names, &beasts));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].starts_with("entry 1 (rat)") && errors[0].contains("11") && errors[0].contains("10"), "{errors:?}");
     }
 }

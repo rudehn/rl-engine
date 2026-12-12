@@ -187,7 +187,7 @@ pub use ai::{
     PredictAt, RangeRules, Repertoire, Sense, Snapshot, Standard, StandardBrain, StealthStats, Tactic, TacticCtx, UseView, Vitals, Wits, notices,
 };
 pub use balance::{BandRow, Report, ThreatSubject, threat};
-pub use content::{BandedEntry, BandedTable, ContentError, Named, Registry, load_spawns};
+pub use content::{BandedEntry, BandedTable, ContentError, Named, Registry, SpawnFile, SpawnGroup, load_spawn_groups, load_spawn_rows, load_spawns};
 pub use cycle::{Cycle, CycleCursor, CycleState};
 pub use damage::{DamageKind, DamageStage, Hit, Resistances, TieredResistance, resolve};
 pub use dressing::DressingDef;
@@ -222,7 +222,7 @@ pub mod prelude {
         PredictAt, RangeRules, Repertoire, Sense, Snapshot, Standard, StandardBrain, StealthStats, Tactic, TacticCtx, UseView, Vitals, Wits, notices,
     };
     pub use crate::balance::{BandRow, Report, ThreatSubject, threat};
-    pub use crate::content::{BandedEntry, BandedTable, ContentError, Named, Registry, load_spawns};
+    pub use crate::content::{BandedEntry, BandedTable, ContentError, Named, Registry, SpawnFile, SpawnGroup, load_spawn_groups, load_spawn_rows, load_spawns};
     pub use crate::cycle::{Cycle, CycleCursor, CycleState};
     pub use crate::damage::{DamageKind, DamageStage, Hit, Resistances, TieredResistance, resolve};
     pub use crate::equip::{EquipError, EquipShape, Equipment, SlotDef, SlotId, Swap};
