@@ -23,7 +23,7 @@
             crates/atglyph-rules/src/ai/band.rs
             crates/atglyph-rules/src/ai/valuation.rs
             crates/atglyph-bevy/src/falling.rs
-     fingerprint: a7b959a7 -->
+     fingerprint: 6bc5d4d5 -->
 
 # Minds
 

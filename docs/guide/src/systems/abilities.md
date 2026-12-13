@@ -25,7 +25,7 @@
             crates/atglyph-bevy/src/turn.rs
             crates/atglyph-rules/src/ai/valuation.rs
             crates/atglyph-rules/src/ai/brain.rs
-     fingerprint: 16b5df3a -->
+     fingerprint: 4d581740 -->
 
 # Abilities
 

@@ -158,12 +158,24 @@ impl WatchPace {
 /// Who is standing where on the current map. Only entities with
 /// [`Blocks`] are indexed. Other maps' indexes are kept aside and swapped
 /// in when the player goes there.
-#[derive(Resource, Debug, Default, Deref, DerefMut)]
+///
+/// A body stands in one place, so the index holds each entity at most
+/// once, across every map: indexing one already indexed moves it rather
+/// than adding a second entry. Two writers that each index the same body,
+/// as a continued run's restore and the first frame's admission both do,
+/// would otherwise leave a phantom behind when it steps away, since a
+/// removal takes out one entry. Reads go through to the current map's
+/// [`SpatialGrid`]; writes go through here, which keeps the reverse index
+/// that makes the rule cheap.
+#[derive(Resource, Debug, Default, Deref)]
 pub struct Occupancy {
     #[deref]
     grid: SpatialGrid<Entity>,
     current: MapId,
     stash: std::collections::BTreeMap<MapId, SpatialGrid<Entity>>,
+    /// Where each indexed entity stands. A `BTreeMap` for an order that is
+    /// the same every run.
+    standing: std::collections::BTreeMap<Entity, (MapId, Point)>,
 }
 
 impl Occupancy {
@@ -173,21 +185,52 @@ impl Occupancy {
     }
 
     /// Indexes `e` at `p` on `map`, whether or not that is the current map.
+    /// One already indexed is moved: off wherever it stood, onto `p`, and
+    /// indexing it where it already stands changes nothing.
     pub fn insert_on(&mut self, map: MapId, p: Point, e: Entity) {
-        if map == self.current {
-            self.grid.insert(p, e);
-        } else {
-            self.stash.entry(map).or_default().insert(p, e);
+        if let Some((was_map, was)) = self.standing.insert(e, (map, p)) {
+            if (was_map, was) == (map, p) {
+                return;
+            }
+            self.grid_mut(was_map).remove(was, e);
         }
+        self.grid_mut(map).insert(p, e);
+    }
+
+    /// Indexes `e` at `p` on the current map, moving it if it stood
+    /// anywhere else, as [`insert_on`](Self::insert_on).
+    pub fn insert(&mut self, p: Point, e: Entity) {
+        self.insert_on(self.current, p, e);
     }
 
     /// Takes `e` off `p` on `map`, whether or not that is the current map.
-    pub(crate) fn remove_on(&mut self, map: MapId, p: Point, e: Entity) {
-        if map == self.current {
-            self.grid.remove(p, e);
-        } else if let Some(grid) = self.stash.get_mut(&map) {
-            grid.remove(p, e);
+    /// Returns whether it stood there.
+    pub(crate) fn remove_on(&mut self, map: MapId, p: Point, e: Entity) -> bool {
+        if self.standing.get(&e) != Some(&(map, p)) {
+            return false;
         }
+        self.standing.remove(&e);
+        self.grid_mut(map).remove(p, e)
+    }
+
+    /// Takes `e` off `p` on the current map. Returns whether it stood there.
+    pub fn remove(&mut self, p: Point, e: Entity) -> bool {
+        self.remove_on(self.current, p, e)
+    }
+
+    /// Moves `e` from `from` to `to` on the current map. Returns whether it
+    /// stood at `from`; one that did not is left where it was.
+    pub fn relocate(&mut self, e: Entity, from: Point, to: Point) -> bool {
+        if !self.remove(from, e) {
+            return false;
+        }
+        self.insert(to, e);
+        true
+    }
+
+    /// The index of `map`, made empty if it had none.
+    fn grid_mut(&mut self, map: MapId) -> &mut SpatialGrid<Entity> {
+        if map == self.current { &mut self.grid } else { self.stash.entry(map).or_default() }
     }
 
     /// Whether anything stands on `p` on `map`, whether or not that is the
@@ -1089,6 +1132,23 @@ mod tests {
     use crate::status::ApplyStatus;
     use crate::testing::headless_app;
     use atglyph_rules::{Op, Registry, StatDef, StatusDef, StatusId, UNTIL_CURED};
+
+    #[test]
+    fn a_body_indexed_twice_stands_in_the_occupancy_index_once_wherever_it_was_indexed() {
+        let (e, p, q) = (Entity::from_bits(7), Point::new(2, 2), Point::new(5, 5));
+        let mut occupancy = Occupancy::default();
+        occupancy.insert(p, e);
+        occupancy.insert_on(MapId::ZERO, p, e);
+        assert_eq!(occupancy.iter().collect::<Vec<_>>(), vec![(p, e)], "indexed again where it stands, it is there once");
+        occupancy.insert_on(MapId(3), q, e);
+        assert!(!occupancy.is_occupied(p), "indexed on another map, it left this one");
+        assert!(occupancy.is_occupied_on(MapId(3), q));
+        assert!(!occupancy.remove(p, e), "nothing is taken off a cell it no longer stands on");
+        occupancy.insert(q, e);
+        assert!(!occupancy.is_occupied_on(MapId(3), q), "and back here, it left the other map");
+        assert!(occupancy.relocate(e, q, p) && occupancy.remove(p, e));
+        assert!(occupancy.iter().next().is_none(), "one removal empties a body indexed twice");
+    }
 
     /// A world with statuses in it and a stat, `quickness`, that `hasted`
     /// adds a hundred to and `slowed` takes fifty from, read as speed when

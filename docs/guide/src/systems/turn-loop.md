@@ -8,7 +8,7 @@
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-ui/src/player_keys.rs
-     fingerprint: 2f322382 -->
+     fingerprint: f5f27e45 -->
 
 # The turn loop
 

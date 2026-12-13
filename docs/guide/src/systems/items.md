@@ -26,7 +26,7 @@
             crates/atglyph-ui/src/player_keys.rs
             crates/atglyph-ui/src/narrate.rs
             crates/atglyph-ui/src/layout.rs
-     fingerprint: a300070a -->
+     fingerprint: e2d6928a -->
 
 # Items and equipment
 

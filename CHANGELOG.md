@@ -6,6 +6,10 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
+### Fixed
+
+- A continued run no longer leaves a phantom blocker on every cell a body stood on when the run was saved, which turned a warp onto it aside and refused a step into it: `Occupancy` holds each entity at most once across every map, so indexing one already indexed moves it, its writes (`insert`, `remove`, `relocate`, `insert_on`) are its own rather than the `SpatialGrid`'s it reads through, and a restore puts a body with no `OnMap` on the current map, as the first frame does.
+
 ## [0.8.0] - 2026-12-12
 
 ### Added

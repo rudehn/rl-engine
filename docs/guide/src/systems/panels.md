@@ -43,7 +43,7 @@
             crates/atglyph-bevy/src/turn.rs
             crates/atglyph-render/src/terminal.rs
             crates/atglyph-render/src/map_view.rs
-     fingerprint: b34e2580 -->
+     fingerprint: 00a35f49 -->
 
 # Panels
 

@@ -2191,6 +2191,40 @@ mod tests {
         assert_eq!(w.query::<&Transition>().iter(w).count(), 1, "and no second transition beside it");
     }
 
+    /// Every body of a continued run stands in the occupancy index once,
+    /// though the restore indexes it and the first frame's admission sees
+    /// it as newly blocking, so the cell the player steps off is free
+    /// rather than held by a phantom of where it stood when saved.
+    #[test]
+    fn a_continued_run_indexes_each_body_once_and_the_cell_it_leaves_is_free() {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30)));
+        app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(0, 3)), Health::full(20)));
+        play(&mut app);
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let standing = |w: &World| {
+            let mut entries: Vec<Entity> = w.resource::<Occupancy>().iter().map(|(_, e)| e).collect();
+            entries.sort();
+            entries
+        };
+        let w = back.world_mut();
+        let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
+        let ada = w.query_filtered::<Entity, With<Person>>().single(w).unwrap();
+        let mut bodies = vec![me, ada];
+        bodies.sort();
+        assert_eq!(standing(back.world()), bodies, "each body is indexed once after the first frames");
+        back.world_mut().write_message(Intent::new(me, Step(atglyph_core::Direction::East)));
+        back.update();
+        assert_eq!(back.world().get::<Position>(me).map(|p| p.0), Some(start.offset(1, 0)), "the step was taken");
+        assert!(!back.world().resource::<Occupancy>().is_occupied(start), "the cell it left is free");
+        assert_eq!(standing(back.world()), bodies, "and nothing stands anywhere twice");
+    }
+
     /// A trader's stock is its pack, so it comes back as any actor's pack
     /// does: the same things in the same order, a pile with its count,
     /// with nothing written by the game about what it sells.

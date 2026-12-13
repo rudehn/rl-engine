@@ -234,7 +234,7 @@ impl EngineSave {
     /// Restores the engine's state into `world`. The game's entities must
     /// be spawned and bound in `remap` already; queue entries for ids
     /// not bound are dropped, and the occupancy index is rebuilt from
-    /// whatever blocks stand on the current map.
+    /// whatever blocks, on whichever map it stands.
     pub(crate) fn restore(&self, world: &mut World, remap: &EntityRemap) {
         world.resource_mut::<WorldMap>().import(self.map.clone());
         world.resource_mut::<Knowledge>().import(self.knowledge.clone());
@@ -259,9 +259,12 @@ impl EngineSave {
         let current = self.map.current;
         let mut occupancy = Occupancy::default();
         occupancy.switch(current);
+        // One with no map yet is on the current one, as the first frame
+        // tags it and admission indexes it, so the two agree on where it
+        // stands and the second indexing is the same as the first.
         let mut standing = world.query_filtered::<(Entity, &atglyph_bevy::Position, Option<&atglyph_bevy::OnMap>), With<atglyph_bevy::Blocks>>();
         for (e, pos, on) in standing.iter(world) {
-            occupancy.insert_on(on.map(|m| m.0).unwrap_or(atglyph_bevy::MapId::ZERO), pos.0, e);
+            occupancy.insert_on(on.map_or(current, |m| m.0), pos.0, e);
         }
         world.insert_resource(occupancy);
         world.resource_mut::<atglyph_bevy::FlowFields>().invalidate();
