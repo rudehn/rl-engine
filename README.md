@@ -17,7 +17,7 @@ The quickest start is the template, one file that plays from the first build:
 
 ```sh
 cargo install cargo-generate
-cargo generate --git https://github.com/rudehn/rl-engine --tag v0.8.0 templates/starter --name my-game
+cargo generate --git https://github.com/rudehn/rl-engine --tag v0.8.1 templates/starter --name my-game
 cd my-game
 cargo run
 ```
@@ -125,7 +125,7 @@ The `atglyph` crate is the facade that re-exports every other crate, and `atglyp
 
 ```toml
 [dependencies]
-atglyph = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.0" }
+atglyph = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
 bevy = "0.19"
 ```
 
@@ -154,9 +154,9 @@ The sample below uses three.
 
 ```toml
 [dependencies]
-atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.0" }
-atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.0" }
-atglyph-mapgen = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.0" }
+atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
+atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
+atglyph-mapgen = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
 ```
 
 This builds a dungeon floor from a seed, computes what is visible from the start, and finds the path to the exit, all without Bevy.

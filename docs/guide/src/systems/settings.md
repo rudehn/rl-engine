@@ -7,7 +7,7 @@
             crates/atglyph-ui/src/panel/title.rs
             crates/atglyph-save/src/settings.rs
             crates/atglyph/src/lib.rs
-     fingerprint: b12ce06b -->
+     fingerprint: 43d57ced -->
 
 # Settings
 
