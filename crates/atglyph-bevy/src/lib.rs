@@ -171,7 +171,10 @@ pub use props::{
 };
 pub use records::{RecordOutcome, RecordRun, RecordSection, RecordsPlugin, RunRecord, RunRecords};
 pub use registries::Registries;
-pub use remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, RevivalTwin, ReviveCommands, Revived, revive};
+pub use remains::{
+    LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, RevivalTwin, ReviveCommands, Revived, RisesAfter, Rising, Rose, Scattered,
+    revive,
+};
 pub use replay::{Pressed, Recording};
 pub use search::{Search, SearchDomain, SearchPlugin, SearchRng, Searched};
 pub use secrets::Secret;
@@ -262,7 +265,9 @@ pub mod prelude {
     pub use crate::records::{RecordOutcome, RecordRun, RecordSection, RecordsPlugin, RunRecord, RunRecords};
 
     pub use crate::registries::Registries;
-    pub use crate::remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived};
+    pub use crate::remains::{
+        LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived, RisesAfter, Rising, Rose, Scattered,
+    };
 
     pub use crate::search::{Search, SearchPlugin, Searched};
     pub use crate::seed::{LaunchArgs, Seed};

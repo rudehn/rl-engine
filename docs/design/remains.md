@@ -1,6 +1,6 @@
 # Remains
 
-Status: built 2026-09-21, against `main` at `43660f9`; revival (§9) designed 2026-09-23 and built 2026-09-29.
+Status: built 2026-09-21, against `main` at `43660f9`; revival (§9) designed 2026-09-23 and built 2026-09-29; rising (§10) designed 2026-12-15 and built 2026-12-16.
 The reasoning is here; `docs/OVERVIEW.md` lists what exists.
 
 ## 0. Summary
@@ -185,3 +185,61 @@ A game that wants a revived actor to forget something answers `Revived` in `Turn
 - A body continued from a save can be revived.
 - A looted body comes back without what was looted, worn or carried; one whose bag was taken away comes back with none; and no item is ever in two bags.
 - Nothing carried or contained is lost to a revival.
+
+## 10. Rising
+
+Status: designed 2026-12-15 with `docs/superpowers/specs/2026-12-15-ally-grapple-rise-design.md`, built 2026-12-16.
+
+[Dungeon Crawler](https://github.com/rudehn/dungeon-crawler) wants remains that stand up on their own after a few turns unless a foe treads on them first.
+A game could count the turns and call `revive` itself, but every game that wants this would write the same timer, the same scattering and the same line on the rail, so the count is the engine's.
+It is still opt-in per kind: §3's rule that the engine never revives of its own accord now reads "never unless the kind asked for it".
+
+### 10.1 The model
+
+- `LeavesRemains::rising(turns)` spawns `LeavesRemains` and `RisesAfter(turns)` beside it.
+  Two components rather than a field on `LeavesRemains`, so a game that spawns the unit marker as it always did changes by nothing.
+- When such an actor is laid down by a death, its body carries `Rising { done: 0, needed }`.
+  Not when it is laid down by a continued save: the save puts back the count it was saved at.
+- `Rising` comes off with `Remains`, through the same hook that takes the twin, so a body revived any other way, consumed or turned into something else rises no more.
+  A revival takes it off anyway, since the twin never had it.
+
+### 10.2 The count
+
+`settle_rises` runs in `TurnSet::React` and counts one for each `TurnEnd` of the pass, which is once per 100 of the clock's time, the unit a status turn is.
+It counts only bodies on the map the player is on, as statuses tick: bones left on another floor are where they were when the player comes back, and nothing stands up on a map that is not loaded.
+`done` never passes `needed`.
+
+### 10.3 Scattering
+
+An actor hostile to the body's side standing on its cell at the end of any pass scatters it: `Rising` comes off, `Scattered { body, by }` is written, and the body stays remains for good.
+The check reads who stands there, not how they got there, so a step, a swap, a knock, a blink, a fall and a warp all scatter alike, and a foe can never stand on the bones through a pass and hold the rise without scattering it.
+It is asked before the rise, so a foe arriving the pass the bones come due, the player among them, scatters them rather than being stood up beside.
+
+The body's side is its twin's, the side it died on; hostility is the faction table's, read without the spared-side softening a blow takes, since treading on bones is not a blow.
+With no table, or a stander or body of no side, nobody is a foe.
+
+Rejected: scattering only on a step onto the cell.
+A body knocked onto, or a foe warped onto, would then hold the rise and be stood up beside, which reads as the bones ignoring whoever stood on them.
+
+### 10.4 The rise
+
+Due, the body is stood up through `revive` at its twin's most health, which writes `Revived` as every revival does, and `Rose { body }` beside it, so a game's answers to `Revived` run on a rise too.
+
+A due rise whose cell holds anyone who is not a foe, or a cell that has come to block, waits, counting nothing more, and rises the first pass the cell is free.
+It never relies on `revive`'s standing room to stand up beside its cell: a pile of bones getting up a cell away reads as something else getting up.
+A rise `revive` refuses all the same comes off, rather than being tried and warned of every pass.
+
+### 10.5 Saving
+
+`EntityState::rising` keeps `done` and `needed` beside `remains`, and is put back after the body is laid down again.
+It defaults, so a save written before it reads with no rise, and that body lies there for good.
+
+### 10.6 Tests
+
+- A body rises after its turns, through the real turn loop, at its twin's most health, telling `Rose` and `Revived`; at one turn short it is still remains.
+- A foe on the cell scatters it, stepped onto or warped there, and it stays remains past its turns.
+- The player on bones as they come due scatters them, also in the very pass they come due.
+- A friend on the cell, or a cell walled off, holds a due rise without counting, and it rises on its own cell once free.
+- A rise does not count off the player's map.
+- A rise saved at two of five rises three turns after the continue; an older save reads with none.
+- A body revived by a game, or whose remains a game takes away, loses its rise.

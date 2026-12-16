@@ -50,7 +50,7 @@ use atglyph_bevy::EngineApp;
 use atglyph_bevy::{
     AbandonRun, ActiveStatuses, ActorMaker, ApplyStatus, Burning, ContinueRun, ContinueSaved, Counters, Dead, Emptied, EndOfFrame, EndRun, Ending, EngineState,
     Equipped, Faction, Ground, Health, Herd, Hidden, Inventory, ItemLevel, ItemMaker, JoinStamp, Leader, LeaveRun, MapId, Moves, OnMap, PlaceEntered, Player,
-    Position, PrepareRun, PropKind, Quests, Registries, Remains, Rounds, RunResumed, SavedRun, Seed, SideWas, Stack, Stair, Stocked, Transition, Turns,
+    Position, PrepareRun, PropKind, Quests, Registries, Remains, Rising, Rounds, RunResumed, SavedRun, Seed, SideWas, Stack, Stair, Stocked, Transition, Turns,
     Wearable, WorkKinds, Working,
 };
 use atglyph_core::{Id, Point};
@@ -602,6 +602,12 @@ pub struct EntityState {
     /// the thing was knows nothing of.
     #[serde(default)]
     pub remains_as: Option<String>,
+    /// How far a rising body is into its count, as turns lain and turns it
+    /// lies before it rises: its [`Rising`], put back once it is laid down
+    /// again, so it stands up when the unsaved run would have. `None` from
+    /// a save written before it was kept, and the body then does not rise.
+    #[serde(default)]
+    pub rising: Option<(u16, u16)>,
     /// How it moves when idle, for an actor given a `Moves`, so a guard still
     /// walks back to its cell after a load.
     #[serde(default)]
@@ -746,6 +752,7 @@ impl EntityState {
             transition: e.get::<Transition>().copied(),
             remains,
             remains_as,
+            rising: e.get::<Rising>().filter(|_| remains.is_some()).map(|r| (r.done, r.needed)),
             movement: e.get::<Moves>().map(|m| m.0),
             ground: e.get::<Ground>().map(|g| g.0),
             herd: e.get::<Herd>().map(|h| h.0),
@@ -887,6 +894,11 @@ impl EntityState {
             let dressed = self.remains_as.as_deref().and_then(|name| world.get_resource::<Registries>()?.props.id(name));
             if let (Some(kind), Ok(mut target)) = (dressed, world.get_entity_mut(entity)) {
                 target.insert(PropKind(kind));
+            }
+            // At the count it was saved at, which laying it down does not
+            // start: a death does that, and this one was counted already.
+            if let (Some((done, needed)), Ok(mut target)) = (self.rising, world.get_entity_mut(entity)) {
+                target.insert(Rising { done, needed });
             }
         }
         // By request, so each status installs its modifiers the way it did
@@ -1972,6 +1984,52 @@ mod tests {
         back.update();
         assert_eq!(back.world().get::<Health>(ada2).map(|h| h.current), Some(10));
         assert!(back.world().get::<Actor>(ada2).is_some(), "an actor again");
+    }
+
+    /// A rise saved is a rise continued: bones saved two turns of five into
+    /// their count stand up three turns after the continue, not five.
+    #[test]
+    fn a_rise_continues_its_count() {
+        let wait = |app: &mut App, me: Entity| {
+            app.world_mut().write_message(Intent::new(me, Wait));
+            app.update();
+            app.update();
+        };
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+        let ada = app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(0, 3)), Health::full(20), LeavesRemains::rising(5))).id();
+        play(&mut app);
+        let kind = app.world().resource::<Registries>().damage_kinds.expect("kinetic");
+        app.world_mut().write_message(DamageEvent::new(ada, atglyph_rules::Hit::by(me, kind, 99)));
+        app.update();
+        app.update();
+        wait(&mut app, me);
+        wait(&mut app, me);
+        assert_eq!(app.world().get::<Rising>(ada), Some(&Rising { done: 2, needed: 5 }), "two turns of five counted");
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let w = back.world_mut();
+        let ada2 = w.query_filtered::<Entity, With<Person>>().single(w).expect("Ada came back");
+        let me2 = w.query_filtered::<Entity, With<Player>>().single(w).expect("and so did I");
+        assert_eq!(back.world().get::<Rising>(ada2), Some(&Rising { done: 2, needed: 5 }), "still two of five");
+        wait(&mut back, me2);
+        wait(&mut back, me2);
+        assert!(back.world().get::<Remains>(ada2).is_some(), "two turns on, she still lies there");
+        wait(&mut back, me2);
+        assert!(back.world().get::<Actor>(ada2).is_some(), "and three turns on she stands");
+        assert_eq!(back.world().get::<Health>(ada2).map(|h| h.current), Some(20), "with her most health");
+    }
+
+    /// A save written before a rise was kept reads with none: the body
+    /// lies there as remains, and never rises.
+    #[test]
+    fn an_older_save_reads_with_no_rise() {
+        let old: EntityState = ron::from_str("(at: None, remains: Some((3, None)))").expect("an older state reads");
+        assert_eq!(old.rising, None);
     }
 
     /// Work saved is work continued, on the same target and as far along;

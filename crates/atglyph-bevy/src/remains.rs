@@ -40,6 +40,13 @@
 //! The engine never removes remains of its own accord. A game that wants a
 //! body to fade despawns it, because how long the dead linger is a rule
 //! about a world, not about an engine.
+//!
+//! The one revival the engine does of its own accord is a rise a game
+//! asked for. A kind spawned with [`LeavesRemains::rising`] carries
+//! [`RisesAfter`], and its body lies down [`Rising`]: counted a turn a
+//! turn on the player's map, it stands up through [`revive`] when due,
+//! writing [`Rose`] beside [`Revived`], unless a foe of its side stands on
+//! it first, which writes [`Scattered`] and leaves it remains for good.
 
 use crate::app::EngineApp;
 use atglyph_core::Point;
@@ -50,7 +57,7 @@ use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
 use bevy::prelude::*;
 
-use crate::combat::{Dead, DeathEvent, Health};
+use crate::combat::{Dead, DeathEvent, Faction, Health};
 use crate::components::{Actor, Blocks, MyTurn, Position, Viewshed};
 use crate::items::{Equipped, Inventory};
 use crate::minds::{Mind, Perception};
@@ -65,6 +72,71 @@ use crate::world::WorldMap;
 /// whatever it wants bodies from, and leaves it off the rest.
 #[derive(Component, Debug, Clone, Copy, Default)]
 pub struct LeavesRemains;
+
+impl LeavesRemains {
+    /// Remains that stand up on their own after `turns` turns, unless a
+    /// foe of theirs is on them first, which scatters them for good.
+    ///
+    /// Two components rather than a field on this one, so a game that
+    /// spawns `LeavesRemains` as it always did spawns nothing new: this
+    /// marker, and [`RisesAfter`] beside it, which a death reads to start
+    /// the body's [`Rising`].
+    pub fn rising(turns: u16) -> (LeavesRemains, RisesAfter) {
+        (LeavesRemains, RisesAfter(turns))
+    }
+}
+
+/// On a kind whose remains rise: how many turns they lie before standing
+/// up, through [`LeavesRemains::rising`].
+///
+/// On the actor, so the twin keeps it and a revived one that dies again
+/// lies down rising again. Read once, when the actor is laid down: a body
+/// continued from a save rises by the count it was saved with, and one
+/// saved before rising was kept does not rise.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RisesAfter(pub u16);
+
+/// A body that will stand up on its own: how many turns it has lain, and
+/// how many it lies before it rises.
+///
+/// Counted once a turn of the clock, a hundred of its time, as a status
+/// is, and only on the map the player is on, so bones left on another
+/// floor are where they were when the player comes back and nothing
+/// stands up on a map that is not loaded. A foe of its side on its cell at
+/// the end of any pass scatters it ([`Scattered`]); anyone else there when
+/// it is due holds it, counting nothing more, until the cell is free, so it
+/// never stands up on someone or beside its own cell. Due and free, it is
+/// revived through [`revive`] with its twin's most health and writes
+/// [`Rose`] beside [`Revived`]. Comes off with its remains, however they
+/// stop being remains.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rising {
+    /// Turns lain so far, never past `needed`.
+    pub done: u16,
+    /// Turns it lies before it rises.
+    pub needed: u16,
+}
+
+/// A rising body stood up on its own, this pass, after its turns.
+///
+/// Written beside the [`Revived`] every revival writes, so a game's answer
+/// to a revival runs on a rise too, and this is for what only a rise
+/// should say.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Rose {
+    /// The actor, which is the entity that was the body.
+    pub body: Entity,
+}
+
+/// A rising body was scattered, this pass, by a foe of its side standing
+/// on it: it stays remains, and rises no more.
+#[derive(Message, Debug, Clone, Copy)]
+pub struct Scattered {
+    /// The remains, which no longer rise.
+    pub body: Entity,
+    /// Who stood on them.
+    pub by: Entity,
+}
 
 /// What is left of an actor that died, on the entity that was the actor.
 ///
@@ -100,9 +172,9 @@ fn despawn_twin(mut world: DeferredWorld, ctx: HookContext) {
 }
 
 /// A body that stops being remains, however, stops keeping a life to
-/// return to.
+/// return to, and stops rising.
 fn end_life(mut world: DeferredWorld, ctx: HookContext) {
-    world.commands().entity(ctx.entity).try_remove::<RevivalTwin>();
+    world.commands().entity(ctx.entity).try_remove::<(RevivalTwin, Rising)>();
 }
 
 /// What `from` has that `to` does not, by name: the components a copy
@@ -488,8 +560,116 @@ pub(crate) fn leave_remains(
         // mechanism for bodies. It lies where it fell, which death took off.
         commands.entity(death.entity).insert(Position(death.at));
         let (entity, since, credit) = (death.entity, turns.now(), death.credit);
-        commands.queue(move |world: &mut World| lay_down(world, entity, since, credit));
+        commands.queue(move |world: &mut World| {
+            lay_down(world, entity, since, credit);
+            // Here and not in `lay_down`, which a continued save goes
+            // through too: a body from a save rises by the count it was
+            // saved with, not afresh.
+            if let Some(after) = world.get::<RisesAfter>(entity).map(|r| r.0) {
+                world.entity_mut(entity).insert(Rising { done: 0, needed: after });
+            }
+        });
         left.write(RemainsLeft { entity: death.entity, at: death.at });
+    }
+}
+
+/// A rising body as the pass that counts it reads it: where it lies, its
+/// side as a body and its twin.
+type Lying = (Entity, &'static mut Rising, &'static Position, Option<&'static OnMap>, Option<&'static Faction>, Option<&'static RevivalTwin>);
+
+/// Counts every rising body on the player's map a turn for each turn the
+/// clock crossed, scatters one a foe of its side stands on, and stands up
+/// one that is due on a cell that is free.
+///
+/// In [`TurnSet::React`](crate::plugin::TurnSet::React), after its
+/// settling and its statuses, once the pass's steps, swaps, knocks, blinks,
+/// falls and warps have all landed and its doors, tiles and sides stand as
+/// they will, so whoever stands on the bones at the end of the pass is
+/// asked however they got there, and a foe can never stand there through a
+/// pass and hold the rise without scattering it. The scattering is asked
+/// first, so a foe arriving the pass the bones come due scatters them
+/// rather than being stood up beside.
+///
+/// Its side is the one its twin had, which is the side it died on: a
+/// status that turned it, put back on the body since, does not change
+/// whose foe scatters it. A foe is hostile to that side by the faction
+/// table; with no table, or a stander or body of no side, nobody is, and
+/// whoever stands there only holds it. Anyone else on the cell, and a cell
+/// that has come to block, holds a rise that is due: it waits there
+/// rather than letting [`revive`] stand it up beside its cell, since a
+/// pile of bones getting up a cell away reads as something else.
+pub(crate) fn settle_rises(
+    mut commands: Commands,
+    mut ends: MessageReader<crate::turn::TurnEnd>,
+    mut scattered: MessageWriter<Scattered>,
+    mut lying: Query<Lying, With<Remains>>,
+    ground: Treading,
+) {
+    let turns = u16::try_from(ends.read().count()).unwrap_or(u16::MAX);
+    for (body, mut rising, at, on, side, twin) in &mut lying {
+        if !ground.here(on) {
+            continue;
+        }
+        rising.done = rising.done.saturating_add(turns).min(rising.needed);
+        let side = twin.and_then(|t| ground.twin_sides.get(t.0).ok()).or(side).map(|f| f.0);
+        let (foe, anyone) = ground.on(at.0, side);
+        if let Some(by) = foe {
+            commands.entity(body).remove::<Rising>();
+            scattered.write(Scattered { body, by });
+            continue;
+        }
+        if rising.done < rising.needed || anyone || !ground.map.is_walkable(at.0) {
+            continue;
+        }
+        commands.queue(move |world: &mut World| rise(world, body));
+    }
+}
+
+/// A living actor as a rise reads it: who, where, and on whose side.
+type Treader = (Entity, &'static Position, Option<&'static OnMap>, Option<&'static Faction>);
+
+/// What a rise asks of the ground it lies on: who stands where, on whose
+/// side, and whether the cell is open.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Treading<'w, 's> {
+    twin_sides: Query<'w, 's, &'static Faction, With<Disabled>>,
+    standing: Query<'w, 's, Treader, (With<Actor>, Without<Dead>)>,
+    map: Res<'w, WorldMap>,
+    rules: Option<Res<'w, crate::combat::CombatRules>>,
+}
+
+impl Treading<'_, '_> {
+    /// Whether something on `on` is on the map the player is on.
+    fn here(&self, on: Option<&OnMap>) -> bool {
+        on.map(|m| m.0).unwrap_or(MapId::ZERO) == self.map.current()
+    }
+
+    /// The first foe of `side` standing at `at`, and whether anyone is.
+    fn on(&self, at: Point, side: Option<atglyph_rules::FactionId>) -> (Option<Entity>, bool) {
+        let factions = self.rules.as_deref().map(|r| &r.factions);
+        let mut anyone = false;
+        for (who, p, on, theirs) in &self.standing {
+            if p.0 != at || !self.here(on) {
+                continue;
+            }
+            anyone = true;
+            if atglyph_rules::faction::stance(factions, theirs.map(|f| f.0), side) == Some(atglyph_rules::Relation::Hostile) {
+                return (Some(who), true);
+            }
+        }
+        (None, anyone)
+    }
+}
+
+/// Stands a due body up with its twin's most health, and says so; one
+/// that cannot be stood up rises no more, rather than being tried and
+/// warned of every pass.
+fn rise(world: &mut World, body: Entity) {
+    let most = world.get::<RevivalTwin>(body).and_then(|t| world.get::<Health>(t.0)).map_or(1, |h| h.max);
+    if revive(world, body, most) {
+        world.write_message(Rose { body });
+    } else if let Ok(mut lying) = world.get_entity_mut(body) {
+        lying.remove::<Rising>();
     }
 }
 
@@ -527,10 +707,18 @@ impl Plugin for RemainsPlugin {
         use crate::plugin::{CleanupSet, Turn};
         app.add_message::<RemainsLeft>()
             .add_message::<Revived>()
+            .add_message::<Rose>()
+            .add_message::<Scattered>()
             .init_resource::<RemainsNaming>()
             .init_resource::<RevivalRules>()
             .add_systems(Turn, keep_life.in_set(crate::plugin::ResolveSet::Damage).after(crate::combat::apply_damage))
-            .add_systems(Turn, leave_remains.in_set(CleanupSet::Remove).after(crate::combat::process_deaths));
+            .add_systems(Turn, leave_remains.in_set(CleanupSet::Remove).after(crate::combat::process_deaths))
+            // Once the pass's map edits and sides are settled, so a door
+            // shut or a side turned back this pass is read as it stands.
+            .add_systems(
+                Turn,
+                settle_rises.in_set(crate::plugin::TurnSet::React).after(crate::plugin::ReactSet::Settle).after(crate::plugin::ReactSet::Statuses),
+            );
     }
 
     fn finish(&self, app: &mut App) {
@@ -543,6 +731,7 @@ mod tests {
     use super::*;
     use crate::combat::{BonusDamage, CombatPlugin, DamageEvent, Faction, Health};
     use crate::components::{Player, Viewshed};
+    use crate::places::{MapId, OnMap};
     use crate::state::EngineState;
     use crate::testing::headless_app;
     use crate::testing::{self, TwoSides};
@@ -1138,5 +1327,190 @@ mod tests {
         let (mut app, start, sides) = arena();
         let alive = victim(&mut app, start.offset(2, 0), sides, true);
         assert!(!revive(app.world_mut(), alive, 3), "a living actor has no life to return to");
+    }
+
+    /// What the rises of a test told: who rose, who was revived, and who
+    /// scattered whom, in the order written.
+    #[derive(Resource, Default)]
+    struct RiseLog {
+        rose: Vec<Entity>,
+        revived: Vec<Entity>,
+        scattered: Vec<(Entity, Entity)>,
+    }
+
+    fn log_rises(mut rose: MessageReader<Rose>, mut revived: MessageReader<Revived>, mut scattered: MessageReader<Scattered>, mut log: ResMut<RiseLog>) {
+        log.rose.extend(rose.read().map(|r| r.body));
+        log.revived.extend(revived.read().map(|r| r.entity));
+        log.scattered.extend(scattered.read().map(|s| (s.body, s.by)));
+    }
+
+    /// A player at `start` and, `at`, the body of one of the other side
+    /// that rises after `turns`, laid down this moment.
+    fn bones(turns: u16, off: i32) -> (App, TwoSides, Entity, Entity, Point) {
+        let (mut app, start, sides) = arena();
+        app.init_resource::<RiseLog>().add_systems(Last, log_rises);
+        let player = watcher(&mut app, start, sides);
+        let at = start.offset(off, 0);
+        let body = victim(&mut app, at, sides, false);
+        app.world_mut().entity_mut(body).insert(LeavesRemains::rising(turns));
+        kill(&mut app, body, sides);
+        (app, sides, player, body, at)
+    }
+
+    /// The player steps east, as the key does.
+    fn step_east(app: &mut App, player: Entity) {
+        app.world_mut().write_message(crate::turn::Intent::new(player, crate::turn::Step(atglyph_core::Direction::East)));
+        app.update();
+        app.update();
+    }
+
+    fn rise_log(app: &App) -> (Vec<Entity>, Vec<Entity>, Vec<(Entity, Entity)>) {
+        let log = app.world().resource::<RiseLog>();
+        (log.rose.clone(), log.revived.clone(), log.scattered.clone())
+    }
+
+    /// A kind that rises lies down rising, counts a turn a turn, and at
+    /// its count stands up where it lay with its twin's most health,
+    /// told as a rise and as the revival it is.
+    #[test]
+    fn a_body_rises_after_its_turns() {
+        let (mut app, _, player, body, at) = bones(5, 2);
+        assert_eq!(app.world().get::<Rising>(body), Some(&Rising { done: 0, needed: 5 }), "it lies down rising");
+        for _ in 0..4 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some(), "at four turns of five it is still remains");
+        assert_eq!(app.world().get::<Rising>(body).map(|r| r.done), Some(4), "four counted");
+        take_a_turn(&mut app, player);
+        let world = app.world();
+        assert!(world.get::<Remains>(body).is_none() && world.get::<Actor>(body).is_some(), "at five it stands up");
+        assert!(world.get::<Rising>(body).is_none(), "and rises no more");
+        assert_eq!(world.get::<Health>(body).map(|h| (h.current, h.max)), Some((4, 4)), "with its twin's most health");
+        assert_eq!(world.get::<Position>(body).map(|p| p.0), Some(at), "where it lay");
+        assert_eq!(rise_log(&app), (vec![body], vec![body], vec![]), "told as a rise and as a revival, once");
+    }
+
+    /// A foe of the body's side on its cell scatters it, however it got
+    /// there: stepped onto, or put there by a warp. It stays remains past
+    /// its turns.
+    #[test]
+    fn a_hostile_on_the_cell_scatters_it() {
+        let (mut app, _, player, body, at) = bones(5, 2);
+        step_east(&mut app, player);
+        step_east(&mut app, player);
+        assert_eq!(testing::at(&app, player), at, "the player stands on the bones");
+        assert!(app.world().get::<Rising>(body).is_none(), "stepped onto, they rise no more");
+        assert_eq!(rise_log(&app).2, vec![(body, player)], "told as scattered by the player");
+        for _ in 0..6 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some(), "still remains past its turns");
+        assert!(rise_log(&app).0.is_empty(), "and nothing rose");
+
+        let (mut app, _, player, body, at) = bones(5, 3);
+        testing::stand_on(&mut app, player, at);
+        assert_eq!(testing::at(&app, player), at, "the player was put on the bones");
+        assert!(app.world().get::<Rising>(body).is_none(), "put there, it scatters them as surely");
+        assert_eq!(rise_log(&app).2, vec![(body, player)]);
+        for _ in 0..6 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some() && rise_log(&app).0.is_empty(), "and they never rise");
+    }
+
+    /// The player on bones as they come due scatters them: they never
+    /// stand up on the player, nor beside it.
+    #[test]
+    fn the_player_on_the_bones_when_they_are_due_scatters_them() {
+        let (mut app, _, player, body, at) = bones(5, 1);
+        for _ in 0..4 {
+            take_a_turn(&mut app, player);
+        }
+        step_east(&mut app, player);
+        take_a_turn(&mut app, player);
+        assert_eq!(testing::at(&app, player), at, "the player stands on them through the turn they were due");
+        assert!(app.world().get::<Remains>(body).is_some(), "they did not rise");
+        assert_eq!(rise_log(&app), (vec![], vec![], vec![(body, player)]), "they were scattered, by the player");
+
+        // Due the very pass the player arrives: the scattering wins.
+        let (mut app, _, player, body, at) = bones(5, 3);
+        app.world_mut().entity_mut(body).insert(Rising { done: 5, needed: 5 });
+        testing::stand_on(&mut app, player, at);
+        assert!(app.world().get::<Remains>(body).is_some(), "due and stood on, they stay down");
+        assert_eq!(rise_log(&app), (vec![], vec![], vec![(body, player)]));
+    }
+
+    /// Someone not its foe on the cell when it is due holds the rise: it
+    /// counts nothing more and stands up the first turn the cell is free,
+    /// on its own cell, never on someone or beside them. A cell that has
+    /// come to block holds it the same.
+    #[test]
+    fn a_friendly_actor_on_the_cell_delays_the_rise() {
+        let (mut app, sides, player, body, at) = bones(3, 2);
+        let friend = app.world_mut().spawn((Actor, Blocks, Position(at), Health::full(4), Faction(sides.theirs))).id();
+        for _ in 0..6 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some(), "held while its friend stands there");
+        assert_eq!(app.world().get::<Rising>(body), Some(&Rising { done: 3, needed: 3 }), "counting nothing past its turns");
+        assert!(rise_log(&app).2.is_empty(), "and a friend scatters nothing");
+        let aside = at.offset(0, 3);
+        testing::stand_on(&mut app, friend, aside);
+        take_a_turn(&mut app, player);
+        assert!(app.world().get::<Actor>(body).is_some(), "it stood up once the cell was free");
+        assert_eq!(testing::at(&app, body), at, "on its own cell");
+        assert_eq!(rise_log(&app).0, vec![body]);
+
+        let (mut app, _, player, body, at) = bones(1, 2);
+        let floor = app.world().resource::<WorldMap>().tile(at).expect("the floor it lies on");
+        testing::wall_off(&mut app, &[at]);
+        for _ in 0..3 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some(), "a cell that blocks holds it too");
+        testing::lay_tile(&mut app, &[at], floor);
+        take_a_turn(&mut app, player);
+        assert_eq!(app.world().get::<Actor>(body).map(|_| testing::at(&app, body)), Some(at), "and it stands up there once it is open");
+    }
+
+    /// A rise counts only on the map the player is on: bones left on
+    /// another stand at their count until the player is back.
+    #[test]
+    fn a_rise_does_not_count_off_the_players_map() {
+        let (mut app, _, player, body, _) = bones(3, 2);
+        app.world_mut().entity_mut(body).insert(OnMap(MapId(1)));
+        for _ in 0..5 {
+            take_a_turn(&mut app, player);
+        }
+        assert_eq!(app.world().get::<Rising>(body).map(|r| r.done), Some(0), "nothing counted off the player's map");
+        assert!(app.world().get::<Remains>(body).is_some(), "and nothing rose there");
+        app.world_mut().entity_mut(body).insert(OnMap(MapId::ZERO));
+        for _ in 0..3 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Actor>(body).is_some(), "back on the player's map it counts, and rises");
+    }
+
+    /// A body stood up any other way, by a game's `revive`, rises no more:
+    /// its rise goes with its remains, and so it does when a game takes
+    /// its remains away.
+    #[test]
+    fn a_body_revived_by_a_game_loses_its_rise() {
+        let (mut app, _, player, body, _) = bones(5, 2);
+        take_a_turn(&mut app, player);
+        assert!(app.world().get::<Rising>(body).is_some(), "rising while it lies");
+        assert!(stand_up(&mut app, body, 2));
+        assert!(app.world().get::<Rising>(body).is_none(), "revived, it is rising no more");
+        for _ in 0..6 {
+            take_a_turn(&mut app, player);
+        }
+        assert_eq!(app.world().get::<Health>(body).map(|h| h.current), Some(2), "and nothing stood it up again at its count");
+        assert!(rise_log(&app).0.is_empty(), "no rise was told");
+
+        let (mut app, _, _, body, _) = bones(5, 2);
+        assert!(app.world().get::<Rising>(body).is_some(), "rising while it lies");
+        app.world_mut().entity_mut(body).remove::<Remains>();
+        app.update();
+        assert!(app.world().get::<Rising>(body).is_none(), "remains taken away take the rise");
     }
 }

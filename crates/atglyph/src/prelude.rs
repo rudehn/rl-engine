@@ -168,7 +168,9 @@ pub mod world {
         AsksFirst, Container, Emptied, FillContainer, Finding, Hidden, Interact, Interacted, Offer, OfferChooser, OfferFilter, OfferedHere, Offering, Offers,
         Prop, PropKind, PropSet, PropsPlugin, Refused, Scenery, SpotBonus, SpotRules, Spotted, Take, VerbId, Verbs, spawn_prop,
     };
-    pub use atglyph_bevy::remains::{LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived};
+    pub use atglyph_bevy::remains::{
+        LeavesRemains, Remains, RemainsLeft, RemainsNaming, RemainsPlugin, RevivalRules, ReviveCommands, Revived, RisesAfter, Rising, Rose, Scattered,
+    };
     pub use atglyph_bevy::search::{Search, SearchPlugin, Searched};
     pub use atglyph_bevy::seed::LaunchArgs;
     pub use atglyph_bevy::state::{Ending, EngineState, Outcome, Restart, RunOver};
