@@ -816,14 +816,16 @@ pub(crate) fn sweep_unclaimed<A: Action>(mut intents: MessageReader<Intent<A>>, 
 /// stat named, every actor is as fast as its own `Speed`.
 ///
 /// By default one speed times every turn, its `Speed` with haste on top,
+/// the haste stat's adds a percent of it and its multipliers scaling it,
 /// and a worn [`AttackSpeed`] slows a blow on
 /// top of that. [`split_paces`](Self::split_paces) gives each [`Pace`] a
 /// speed of its own instead, as [`Speeds::pace`] reads them.
 #[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
 pub struct TurnRules {
-    /// The stat whose value is a percentage added to the hundred of every
-    /// actor's [`Speed`], if any: haste and slowness, which quicken every
-    /// pace alike when paces are split.
+    /// The stat whose adds are a percentage added to the hundred of every
+    /// actor's [`Speed`], and whose multipliers scale the sum, if any:
+    /// haste and slowness, which quicken every pace alike when paces are
+    /// split.
     pub speed: Option<StatId>,
     /// The bounds of each split pace, or `None` for one speed timing every
     /// turn.
@@ -933,14 +935,16 @@ impl TurnRules {
     }
 
     /// Reads `stat` as how much faster an actor is than its own [`Speed`]:
-    /// its value is a percentage added to the hundred of it, so a hundred
+    /// its adds are a percentage added to the hundred of it, so a hundred
     /// is twice as fast and minus fifty half as fast, whatever the actor's
-    /// own speed. A stat whose base is nought, then, so an actor with
-    /// nothing on it is as fast as it always was; the stat's own bounds are
-    /// where a game says how fast is fastest and how slow is slowest. With
-    /// paces split its adds are added to every pace's total instead, the
-    /// same percent of the common hundred each, and its multipliers scale
-    /// every pace.
+    /// own speed, and its `MulPct`s then scale the sum, so `MulPct(50)`
+    /// halves it, `MulPct(200)` doubles it, and the two compound to as fast
+    /// as it was. A stat whose base is nought, then, so an actor with
+    /// nothing on it is as fast as it always was; the stat's own bounds,
+    /// which hold its adds, are where a game says how fast is fastest and
+    /// how slow is slowest. With paces split its adds are added to every
+    /// pace's total instead, the same percent of the common hundred each,
+    /// and its multipliers scale every pace.
     pub fn speed_stat(mut self, stat: StatId) -> Self {
         self.speed = Some(stat);
         self
@@ -967,10 +971,12 @@ pub struct Speeds<'w, 's> {
 
 impl Speeds<'_, '_> {
     /// `who`'s speed in percent of normal: its own [`Speed`], a hundred
-    /// when it has none, with the value of the stat [`TurnRules`] names
-    /// added as a percentage of it, and nothing added when no stat is
-    /// named or `who` has no stats. With paces split, its movement pace,
-    /// since its `Speed` is then how fast it moves.
+    /// when it has none, with the adds of the stat [`TurnRules`] names
+    /// added as a percentage of it and the sum scaled by the stat's
+    /// multipliers, read with [`Stats::change`](atglyph_rules::Stats::change),
+    /// and nothing changed when no stat is named or `who` has no stats.
+    /// With paces split, its movement pace, since its `Speed` is then how
+    /// fast it moves.
     ///
     /// Never below one, the slowest the queue deals a turn to: an actor
     /// that is not to act at all is held by a status, not slowed to
@@ -980,7 +986,7 @@ impl Speeds<'_, '_> {
             return self.pace(who, Pace::Move);
         }
         let own = self.actors.get(who).ok().and_then(|(speed, _)| speed).map_or(Speed::default().0, |s| s.0);
-        quickened(own, self.stat(who, self.rules.as_deref().and_then(|r| r.speed)))
+        quickened(own, self.change(who, self.rules.as_deref().and_then(|r| r.speed)))
     }
 
     /// `who`'s speed at `pace`, in percent of normal: what an action timed
@@ -1025,24 +1031,21 @@ impl Speeds<'_, '_> {
             _ => StatChange::NONE,
         }
     }
-
-    /// The value of `stat` on `who`, or nought when no stat is named,
-    /// there is no registry, or `who` has no stats.
-    fn stat(&self, who: Entity, stat: Option<StatId>) -> i32 {
-        let stats = self.actors.get(who).ok().and_then(|(_, stats)| stats);
-        match (stat, self.registries.as_deref(), stats) {
-            (Some(stat), Some(registries), Some(stats)) => stats.value(stat, &registries.stats),
-            _ => 0,
-        }
-    }
 }
 
-/// `speed` with `percent` of it added: a hundred doubles it, minus fifty
-/// halves it, and nothing takes it below one, as
-/// [`scaled_cost`] already reads a speed of nothing.
-fn quickened(speed: u32, percent: i32) -> u32 {
-    let scaled = i64::from(speed) * (100 + i64::from(percent)) / 100;
-    scaled.clamp(1, i64::from(u32::MAX)) as u32
+/// `speed` changed by the haste stat when paces are not split: its adds
+/// a percent of `speed` itself, so a hundred doubles it and minus fifty
+/// halves it, then the sum scaled by its multipliers, so `MulPct(50)`
+/// halves it too and two multipliers compound. Nothing takes it below
+/// one, as [`scaled_cost`] already reads a speed of nothing.
+///
+/// The adds are turned into points of `speed` rounded down, then
+/// [`paced`] does the rest as it does for a split pace; rounded down
+/// before the sum, so a stat with no multiplier gives exactly the
+/// `speed * (100 + add) / 100` it always did.
+fn quickened(speed: u32, change: StatChange) -> u32 {
+    let added = (i64::from(speed) * i64::from(change.add)).div_euclid(100);
+    paced(i64::from(speed), added, i64::from(change.pct), 1..=u32::MAX)
 }
 
 /// Requeues actors that finished, keeps the turn of actors that were
@@ -1379,6 +1382,80 @@ mod tests {
         assert_eq!(slowed_step(120, Op::Add(-50)), scaled_cost(BASE_ACTION_COST, 70), "fifty points off 120 is 70");
     }
 
+    /// How fast `Speeds::of` reads a player of `speed` holding one status
+    /// for each of `ops`, every one on the haste stat, with the paces not
+    /// split; and what a step east then costs it on the clock, so the queue
+    /// is seen to agree.
+    fn unsplit_speed(speed: u32, ops: &[Op]) -> (u32, u32) {
+        let mut app = headless_app();
+        let start = crate::testing::ground(&mut app);
+        let stats = Registry::from_defs(vec![StatDef::new("haste", 0)]).unwrap();
+        let haste = stats.expect("haste");
+        let defs = ops.iter().enumerate().map(|(i, &op)| StatusDef::new(format!("status {i}")).modifies(haste, op)).collect();
+        let statuses = Registry::from_defs(defs).unwrap();
+        let held: Vec<_> = (0..ops.len()).map(|i| statuses.expect(&format!("status {i}"))).collect();
+        app.init_resource::<Registries>();
+        {
+            let mut registries = app.world_mut().resource_mut::<Registries>();
+            registries.stats = stats;
+            registries.statuses = statuses;
+        }
+        app.insert_resource(TurnRules::new().speed_stat(haste));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(8), Health::full(30), Speed(speed))).id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        app.update();
+        for status in held {
+            afflict(&mut app, player, status);
+        }
+        app.update();
+        let mut state: bevy::ecs::system::SystemState<Speeds> = bevy::ecs::system::SystemState::new(app.world_mut());
+        let read = state.get(app.world()).expect("every input is optional").of(player);
+        let before = app.world().resource::<Turns>().now();
+        app.world_mut().write_message(Intent::new(player, Step(Direction::East)));
+        app.update();
+        assert!(app.world().get::<MyTurn>(player).is_some(), "the step was spent and the player holds its next turn");
+        (read, app.world().resource::<Turns>().now() - before)
+    }
+
+    /// Without split paces a multiplier on the haste stat scales the
+    /// actor's own speed, so halving and doubling are statuses, and two of
+    /// them compound rather than add: 75% and 200% make 150%.
+    #[test]
+    fn without_split_paces_a_multiplier_on_the_speed_stat_scales_the_actors_own_speed() {
+        for (speed, ops, expected, why) in [
+            (100, vec![Op::MulPct(50)], 50, "a hundred halved"),
+            (120, vec![Op::MulPct(50)], 60, "120 halved"),
+            (100, vec![Op::MulPct(200)], 200, "a hundred doubled"),
+            (75, vec![Op::MulPct(200)], 150, "75 doubled"),
+            (100, vec![Op::MulPct(75), Op::MulPct(200)], 150, "a hundred chilled and hastened"),
+            (75, vec![Op::MulPct(75), Op::MulPct(200)], 112, "75 chilled and hastened, rounded down"),
+            (100, vec![Op::Add(50), Op::MulPct(50)], 75, "the add first, as a percent of its own, then the multiplier"),
+        ] {
+            let (read, step) = unsplit_speed(speed, &ops);
+            assert_eq!(read, expected, "{why}");
+            assert_eq!(step, scaled_cost(BASE_ACTION_COST, expected), "{why}: the queue times the step at the speed read");
+        }
+    }
+
+    /// A status that only adds to the haste stat gives exactly what it
+    /// gave before multipliers counted, and nothing takes a speed below
+    /// one.
+    #[test]
+    fn without_split_paces_an_add_on_the_speed_stat_is_a_percent_of_the_actors_own_speed() {
+        for (speed, ops, expected) in [
+            (100, vec![Op::Add(-25)], 75),
+            (75, vec![Op::Add(-25)], 56),
+            (75, vec![Op::Add(-25), Op::Add(100)], 131),
+            (150, vec![Op::Add(-50)], 75),
+            (100, vec![Op::Add(-100)], 1),
+            (100, vec![Op::MulPct(0)], 1),
+            (100, vec![], 100),
+        ] {
+            assert_eq!(unsplit_speed(speed, &ops).0, expected, "{speed} with {ops:?}");
+        }
+    }
+
     /// A turn nobody spends is charged a wait at the common pace, so with
     /// paces split a fast mover left standing is dealt no more turns than
     /// anyone else; without them it is dealt twice as many.
@@ -1405,15 +1482,46 @@ mod tests {
         let _ = TurnRules::new().split_paces(0..=300, 25..=400);
     }
 
+    /// What the haste stat's `add` and multiplier `pct` make of a speed.
+    fn quick(speed: u32, add: i32, pct: i32) -> u32 {
+        quickened(speed, StatChange { add, pct })
+    }
+
     #[test]
     fn a_speed_stat_is_a_percentage_of_the_actors_own_speed_and_never_takes_it_below_the_slowest_there_is() {
-        assert_eq!(quickened(100, 0), 100);
-        assert_eq!(quickened(150, 100), 300);
-        assert_eq!(quickened(150, -50), 75);
-        assert_eq!(quickened(100, -100), 1, "an actor that is not to act is held, not slowed to nothing");
-        assert_eq!(quickened(100, -500), 1);
-        assert_eq!(quickened(0, 0), 1, "as `scaled_cost` reads a speed of nothing");
-        assert_eq!(quickened(u32::MAX, 100), u32::MAX, "and nothing wraps");
+        assert_eq!(quick(100, 0, 100), 100);
+        assert_eq!(quick(150, 100, 100), 300);
+        assert_eq!(quick(150, -50, 100), 75);
+        assert_eq!(quick(100, -100, 100), 1, "an actor that is not to act is held, not slowed to nothing");
+        assert_eq!(quick(100, -500, 100), 1);
+        assert_eq!(quick(0, 0, 100), 1, "as `scaled_cost` reads a speed of nothing");
+        assert_eq!(quick(u32::MAX, 100, 100), u32::MAX, "and nothing wraps");
+        assert_eq!(quick(u32::MAX, 0, 200), u32::MAX, "nor does a multiplier");
+        assert_eq!(quick(100, 0, 0), 1, "a multiplier of nothing is held at one too");
+    }
+
+    /// A stat with no multiplier makes of every speed exactly what the
+    /// percent-of-own formula always did, rounding and the floor of one
+    /// included, so a game that only adds sees no change.
+    #[test]
+    fn a_speed_stat_with_no_multiplier_quickens_exactly_as_its_value_always_did() {
+        for speed in 0..=400u32 {
+            for add in -250..=400i32 {
+                let before = (i64::from(speed) * (100 + i64::from(add)) / 100).clamp(1, i64::from(u32::MAX)) as u32;
+                assert_eq!(quick(speed, add, 100), before, "speed {speed}, add {add}");
+            }
+        }
+    }
+
+    /// Multipliers scale the sum after the adds, and compound: 75% and
+    /// 200% make 150% of a speed of 75 and of 100, rounded down.
+    #[test]
+    fn a_speed_stats_multipliers_scale_the_quickened_speed() {
+        assert_eq!(quick(100, 0, 50), 50);
+        assert_eq!(quick(100, 0, 200), 200);
+        let both = StatChange { add: 0, pct: 75 }.and(StatChange { add: 0, pct: 200 });
+        assert_eq!((quickened(75, both), quickened(100, both)), (112, 150));
+        assert_eq!(quick(100, 50, 50), 75, "the add first, then the multiplier");
     }
 
     /// A player passing what `passes` says, alone on the test ground, and
