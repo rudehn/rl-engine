@@ -8,7 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Changed
 
-- **Breaking:** `Aim::Ally` no longer counts the user; write `AllyOrSelf` where an ability means the user too.
+- **Breaking:** `Aim::Ally` no longer counts the user; write `AllyOrSelf` where an ability means the user too, and a game that matches on `Aim` adds the `AllyOrSelf` arm.
 
 ### Fixed
 

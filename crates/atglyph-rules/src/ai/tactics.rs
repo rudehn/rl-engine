@@ -1490,10 +1490,9 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
 /// on a thing that mends, meant for allies. One aimed at anyone says
 /// nothing of whether it helps or harms whoever it lands on, and a wand
 /// that copies what it strikes is aimed at anyone like one that sends it
-/// away; one aimed at the ground may
-/// carry its user to the cell, as a blink does, which no tactic has
-/// weighed. An ability's author chose to give it to the mind; a thing a
-/// mind picked up nobody chose for it. What it chooses is answered by
+/// away; one aimed at the ground may carry its user to the cell, as a
+/// blink does, which no tactic has weighed. An ability's author chose to
+/// give it to the mind; a thing a mind picked up nobody chose for it. What it chooses is answered by
 /// the resolver that answers the player's use of the same thing, so it is
 /// refused whatever the player's would be; and it chooses nothing that
 /// resolver would refuse, since it is told only of what it may use and

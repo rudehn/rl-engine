@@ -2474,8 +2474,9 @@ mod uses {
     fn the_preview_of_an_aimed_use_names_exactly_who_it_lands_on() {
         use atglyph_core::seed::position_hash;
         // How many aims of each kind the span met, so a property that held
-        // only because every aim was refused, or landed on nobody, fails.
-        let (mut took, mut refused, mut struck_someone) = (0, 0, 0);
+        // only because every aim was refused, or landed on nobody, fails,
+        // and how often a burst aimed at allies alone covered its user.
+        let (mut took, mut refused, mut struck_someone, mut over_user) = (0, 0, 0, 0);
         for seed in 0..12u64 {
             // A small deterministic stream: one hash per draw.
             let mut draw = 0;
@@ -2488,6 +2489,7 @@ mod uses {
                 carry(&mut stage, "bolt", r#"[(on: "use", targeting: (mode: Bolt(range: 6)), effects: [(kind: "Struck")])]"#),
                 carry(&mut stage, "burst", BURST),
                 carry(&mut stage, "salve", r#"[(on: "use", targeting: (mode: Ball(range: 6, radius: 1), aim: AllyOrSelf), effects: [(kind: "Struck")])]"#),
+                carry(&mut stage, "lift", r#"[(on: "use", targeting: (mode: Ball(range: 6, radius: 1), aim: Ally), effects: [(kind: "Struck")])]"#),
             ];
             let player = stage.player;
             if roll(2) == 0 {
@@ -2514,7 +2516,7 @@ mod uses {
             stage.tick();
 
             for _ in 0..6 {
-                let item = rods[roll(3) as usize];
+                let item = rods[roll(4) as usize];
                 let aim = stage.at.offset(roll(13) - 6, roll(13) - 6);
                 stage.app.world_mut().write_message(AimUse { user: player, item });
                 stage.tick();
@@ -2523,6 +2525,7 @@ mod uses {
                 let view = stage.app.world().resource::<TargetView>();
                 assert!(view.aiming(), "seed {seed}: the cursor is up");
                 let (legal, why) = (view.legal, view.why.clone());
+                let covers_user = item == rods[3] && view.cells.contains(&stage.at);
                 let mut shown: Vec<Entity> = view.targets.iter().map(|r| r.entity).collect();
                 shown.sort();
 
@@ -2542,6 +2545,10 @@ mod uses {
                     assert_eq!(hit, shown, "seed {seed}: the box listed other than who it landed on");
                     took += 1;
                     struck_someone += usize::from(!hit.is_empty());
+                    if covers_user {
+                        assert!(!hit.contains(&player), "seed {seed}: a burst aimed at allies alone landed on its user");
+                        over_user += 1;
+                    }
                 } else {
                     assert!(!used, "seed {seed}: the resolver took an aim the preview refused ({why:?})");
                     assert!(hit.is_empty(), "seed {seed}: a refused use landed on {hit:?}");
@@ -2550,5 +2557,6 @@ mod uses {
             }
         }
         assert!(took > 0 && refused > 0 && struck_someone > 0, "the span met {took} taken, {refused} refused, {struck_someone} landing on someone");
+        assert!(over_user > 0, "and no burst aimed at allies alone was taken over its user");
     }
 }
