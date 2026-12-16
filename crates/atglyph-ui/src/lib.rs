@@ -92,7 +92,8 @@
 //!    No `Color`, no [`GridRect`](atglyph_core::GridRect), no string the game did not
 //!    supply. Anything a game might phrase differently is a [`Facet`].
 //!    What an actor is working at is a [`WorkRow`] on its row, read by any
-//!    collector through `Workings`.
+//!    collector through `Workings`, and how far a body that will stand up
+//!    again has come is a [`RiseRow`].
 //! 2. A collector system in [`ViewSet::Collect`], and a plugin that adds
 //!    it and declares what it needs with [`EngineApp::needs`],
 //!    saying how a game makes each piece.
@@ -175,8 +176,8 @@ pub use view::{
     AbilityRow, AbilityView, AbilityViewPlugin, AimAsk, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin,
     EndingSection, EndingView, EndingViewPlugin, FallsShort, GearLine, GearSlot, GearView, GearViewPlugin, GroundRow, GroundView, GroundViewPlugin, HotbarRow,
     HotbarView, HotbarViewPlugin, InspectView, InspectViewPlugin, InventoryView, InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView,
-    NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin, OpenContainer, PartyView, PartyViewPlugin, Row, Seems, SheetView, SheetViewPlugin, TargetView,
-    TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin, VitalsView, VitalsViewPlugin, WorkRow, target_modal,
+    NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin, OpenContainer, PartyView, PartyViewPlugin, RiseRow, Row, Seems, SheetView, SheetViewPlugin,
+    TargetView, TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin, VitalsView, VitalsViewPlugin, WorkRow, target_modal,
 };
 
 use atglyph_bevy::EngineApp;
@@ -368,8 +369,8 @@ pub mod prelude {
         AbilityRow, AbilityView, AbilityViewPlugin, AimAsk, AimAt, AimFire, AimRange, AimThrow, AimUse, Asking, Bar, ContainerView, ContainerViewPlugin,
         EndingSection, EndingView, FallsShort, GearView, GearViewPlugin, HotbarRow, HotbarView, HotbarViewPlugin, InspectView, InspectViewPlugin,
         InventoryView, InventoryViewPlugin, ItemRow, NearbyFollowers, NearbyStatuses, NearbyView, NearbyViewPlugin, OfferRow, OffersView, OffersViewPlugin,
-        OpenContainer, PartyView, PartyViewPlugin, Row, Seems, SheetView, SheetViewPlugin, TargetView, TargetViewPlugin, TradeRow, TradeView, TradeViewPlugin,
-        VitalsView, VitalsViewPlugin, WorkRow, target_modal,
+        OpenContainer, PartyView, PartyViewPlugin, RiseRow, Row, Seems, SheetView, SheetViewPlugin, TargetView, TargetViewPlugin, TradeRow, TradeView,
+        TradeViewPlugin, VitalsView, VitalsViewPlugin, WorkRow, target_modal,
     };
 
     pub use crate::{UiPlugin, ViewSet};

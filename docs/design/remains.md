@@ -235,7 +235,18 @@ A rise `revive` refuses all the same comes off, rather than being tried and warn
 `EntityState::rising` keeps `done` and `needed` beside `remains`, and is put back after the body is laid down again.
 It defaults, so a save written before it reads with no rise, and that body lies there for good.
 
-### 10.6 Tests
+### 10.6 On the rail and in the log
+
+A rising body's row on the nearby rail says what it is doing as work is said, in the game's word, and how soon on a bar: `% skeleton bones  reassembling ██░░░`.
+The word is the game's, `RemainsPlugin::rising_word("reassembling")`, inserted as `RisingWord`; with none, a rising body is listed as any remains are, so a game that names no word sees nothing new.
+The view carries it as `Row::rise`, a `RiseRow { doing, done, needed }`, a field rather than a facet for the reason `WorkRow` is one.
+The bar is one cell a turn, five at most, filled in proportion to `done` and rounded down, so it reads full only on the turn the body is due; filled cells read in the row's tone and empty ones muted, the rail's own bar cells.
+A rail too narrow for the row gives up the name first, to its last character, since which bones they are can be read off the map and how soon they stand cannot.
+
+The narrator tells the player's scattering, "You scatter the skeleton bones.", as `Phrase::YouScatter`, naming the body by its remains name as every line about remains does.
+A monster's scattering is nobody's news, and a rise is told as any revival is, by whatever a game says to `Revived`.
+
+### 10.7 Tests
 
 - A body rises after its turns, through the real turn loop, at its twin's most health, telling `Rose` and `Revived`; at one turn short it is still remains.
 - A foe on the cell scatters it, stepped onto or warped there, and it stays remains past its turns.
@@ -245,3 +256,5 @@ It defaults, so a save written before it reads with no rise, and that body lies 
 - A rise does not count off the player's map.
 - A rise saved at two of five rises three turns after the continue; an older save reads with none.
 - A body revived by a game, or whose remains a game takes away, loses its rise.
+- The rail draws the word and the bar at 0, 2, 4 and 5 of 5 and at 3 and 9 of 10, rendered to text, clips the name before either, and draws nothing new with no word.
+- The player's scattering is told and a monster's is not.

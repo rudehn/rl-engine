@@ -47,6 +47,7 @@
 //! turn on the player's map, it stands up through [`revive`] when due,
 //! writing [`Rose`] beside [`Revived`], unless a foe of its side stands on
 //! it first, which writes [`Scattered`] and leaves it remains for good.
+//! What a panel calls a rise is the game's [`RisingWord`].
 
 use crate::app::EngineApp;
 use atglyph_core::Point;
@@ -726,10 +727,40 @@ impl RemainsPlugin {
         let naming = naming.into();
         move |app: &mut App| {
             app.insert_resource(naming.clone());
-            app.add_plugins(RemainsPlugin);
+            if !app.is_plugin_added::<RemainsPlugin>() {
+                app.add_plugins(RemainsPlugin);
+            }
+        }
+    }
+
+    /// Sets the word a [`Rising`] body is shown at work by on a panel,
+    /// `"reassembling"` or `"rebooting"`, beside a bar of how far it has
+    /// come.
+    ///
+    /// Inserted as [`RisingWord`]. Without one a rising body is listed as
+    /// any remains are, with no word and no bar, since the engine has no
+    /// word for what standing up again is in a world. Adds the plugin if
+    /// the game has not, so it goes with [`naming`](Self::naming) in
+    /// either order.
+    pub fn rising_word(word: impl Into<String>) -> impl Plugin {
+        let word = RisingWord(word.into());
+        move |app: &mut App| {
+            app.insert_resource(word.clone());
+            if !app.is_plugin_added::<RemainsPlugin>() {
+                app.add_plugins(RemainsPlugin);
+            }
         }
     }
 }
+
+/// What a [`Rising`] body is said to be doing on a panel, in the game's
+/// own word, through [`RemainsPlugin::rising_word`].
+///
+/// A resource rather than a field of [`Rising`], since the word is one per
+/// game and a save need not carry it. Absent, a panel shows a rising body
+/// as plain remains.
+#[derive(Resource, Debug, Clone, PartialEq, Eq)]
+pub struct RisingWord(pub String);
 
 impl Plugin for RemainsPlugin {
     fn build(&self, app: &mut App) {
@@ -815,6 +846,23 @@ mod tests {
         app.world_mut().write_message(DamageEvent::new(who, hit));
         app.update();
         app.update();
+    }
+
+    /// A game names its bodies and its rising word in whichever order it
+    /// likes, and gets one plugin with both.
+    #[test]
+    fn a_rising_word_goes_with_a_naming_in_either_order() {
+        for word_first in [true, false] {
+            let mut app = headless_app();
+            app.add_plugins(CombatPlugin);
+            if word_first {
+                app.add_plugins((RemainsPlugin::rising_word("reassembling"), RemainsPlugin::naming("{what} bones")));
+            } else {
+                app.add_plugins((RemainsPlugin::naming("{what} bones"), RemainsPlugin::rising_word("reassembling")));
+            }
+            assert_eq!(app.world().get_resource::<RisingWord>(), Some(&RisingWord("reassembling".into())));
+            assert!(app.is_plugin_added::<RemainsPlugin>());
+        }
     }
 
     /// The whole of the opt-in, in one property: the marker decides, and

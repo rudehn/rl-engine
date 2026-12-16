@@ -164,6 +164,9 @@ pub enum Phrase {
     YouDestroy,
     /// Somebody else broke one.
     Destroys,
+    /// You stood on remains that would have stood up again, and they will
+    /// not now. Anyone else's scattering is nobody's news.
+    YouScatter,
     /// One broke with nobody to credit.
     IsDestroyed,
     /// Someone killed someone else.
@@ -641,6 +644,7 @@ impl Plugin for NarrationViewPlugin {
             .add_message::<Reflected>()
             .add_message::<Travelled>()
             .add_message::<Tell>()
+            .add_message::<Scattered>()
             .add_systems(Turn, collect_narration.in_set(TurnSet::Record));
     }
 
@@ -672,6 +676,7 @@ pub struct NarratedEvents<'w, 's> {
     statuses: MessageReader<'w, 's, StatusEvent>,
     endured: MessageReader<'w, 's, Endured>,
     deaths: MessageReader<'w, 's, DeathEvent>,
+    scattered: MessageReader<'w, 's, Scattered>,
     noticed: MessageReader<'w, 's, Noticed>,
     lights: MessageReader<'w, 's, LightEvent>,
     fires: MessageReader<'w, 's, FireEvent>,
@@ -1310,6 +1315,13 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
         said.seen = d.was_player || witness.seen(Some(d.at), &[d.credit]);
         rows.push(said);
     }
+    // Bones the player trod on are named as remains are, by the name the
+    // body goes by, since the body is what was scattered.
+    for s in heard.scattered.read() {
+        if witness.is_you(s.by) {
+            rows.push(say(Phrase::YouScatter, Some(s.by), Some(s.body)));
+        }
+    }
     let mut first: Vec<Said> = Vec::new();
     for n in heard.noticed.read() {
         if witness.is_you(n.subject) {
@@ -1415,7 +1427,7 @@ pub struct Phrasebook {
 impl Default for Phrasebook {
     fn default() -> Self {
         use Phrase::*;
-        let table: [(Phrase, &str, ToneId); 107] = [
+        let table: [(Phrase, &str, ToneId); 108] = [
             (YouHit, "You hit {whom} for {n}.", Tones::HIT),
             (YouHitNothing, "You hit {whom}, to no effect.", Tones::MUTED),
             (HitsYou, "{Who} hits you for {n}.", Tones::BAD),
@@ -1462,6 +1474,7 @@ impl Default for Phrasebook {
             (YouKill, "You kill {whom}!", Tones::KILL),
             (YouDestroy, "You destroy {whom}.", Tones::KILL),
             (Destroys, "{Who} destroys {whom}.", Tones::TEXT),
+            (YouScatter, "You scatter {whom}.", Tones::KILL),
             (IsDestroyed, "{Who} is destroyed.", Tones::TEXT),
             (Kills, "{Who} kills {whom}.", Tones::TEXT),
             (Dies, "{Who} dies.", Tones::GOOD),
@@ -3265,5 +3278,27 @@ mod tests {
         stage.tick();
         let said: Vec<String> = lines(&stage).into_iter().map(|(text, _)| text).collect();
         assert!(said.contains(&"The loiterer is in the way.".to_string()), "{said:?}");
+    }
+
+    /// The player treading on bones that would have stood up is told it
+    /// scattered them, by the name the bones go by; a monster's scattering
+    /// is nobody's news.
+    #[test]
+    fn a_scattering_is_told_for_the_player_and_not_for_a_monster() {
+        let mut stage = Stage::new(NarratorPlugin::default());
+        let player = stage.player;
+        let rat = stage.actor("rat", 'r', 2, 0);
+        let at = stage.at.offset(1, 0);
+        let bones = stage.app.world_mut().spawn((Position(at), Name::new("skeleton bones"), atglyph_render::Glyph::new('%', Color::WHITE))).id();
+        let more = stage.app.world_mut().spawn((Position(at), Name::new("skeleton bones"), atglyph_render::Glyph::new('%', Color::WHITE))).id();
+        stage.app.world_mut().write_message(atglyph_bevy::Scattered { body: more, by: rat });
+        stage.app.world_mut().write_message(Intent::new(player, Wait));
+        stage.tick();
+        assert!(lines(&stage).iter().all(|(t, _)| !t.contains("scatter")), "a monster's is untold: {:?}", lines(&stage));
+        stage.app.world_mut().write_message(atglyph_bevy::Scattered { body: bones, by: player });
+        stage.app.world_mut().write_message(Intent::new(player, Wait));
+        stage.tick();
+        let told: Vec<String> = lines(&stage).into_iter().map(|(t, _)| t).filter(|t| t.contains("scatter")).collect();
+        assert_eq!(told, ["You scatter the skeleton bones."], "{:?}", lines(&stage));
     }
 }

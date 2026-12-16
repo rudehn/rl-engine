@@ -373,11 +373,26 @@ fn draw_row(terminal: &mut Terminal, line: GridRect, row: &Row, focused: bool, b
         .map(|w| w.doing.as_str())
         .or_else(|| row.doing.and_then(|tactic| layout.activities.get(tactic)))
         .or_else(|| row.alert.and_then(|alert| layout.alerts.get(alert)));
-    let state = state.map(|word| format!(" ({word})")).unwrap_or_default();
+    let mut state = state.map(|word| format!(" ({word})")).unwrap_or_default();
+    // A body that will stand up again says so as work is said, and how
+    // soon on a bar of the rail's own cells. How soon is the part a
+    // player cannot read off the map, so the name gives way to it
+    // first, to its last character.
+    let mut kept_of_name = NAME_KEPT;
+    let mut empty = 0;
+    if let Some(rise) = &row.rise {
+        let (cells, filled) = rise.filled();
+        state = format!("  {}", rise.doing);
+        if cells > 0 {
+            state.push(' ');
+            state.extend((0..cells).map(|i| if i < filled { crate::panel::BAR_FILLED } else { crate::panel::BAR_EMPTY }));
+        }
+        (kept_of_name, empty) = (1, usize::from(cells - filled));
+    }
     // Something that knows of nothing reads muted, so the names in their
     // own colour are the ones that know you are there.
     let tone = if row.alert == Some(Alert::Unaware) { Tones::MUTED } else { relation_tone(row.relation) };
-    let text = clip_keeping(&name, &state, (line.width - 2).max(0) as usize);
+    let text = clip_keeping_at(&name, &state, (line.width - 2).max(0) as usize, kept_of_name);
     // Where the name was clipped, its last cell is the clip's mark, and
     // nothing after it is the facet it was.
     let kept = if text.chars().count() < name.chars().count() + state.chars().count() {
@@ -385,7 +400,12 @@ fn draw_row(terminal: &mut Terminal, line: GridRect, row: &Row, focused: bool, b
     } else {
         usize::MAX
     };
-    let toned: Vec<(usize, usize, ToneId)> = toned.into_iter().filter(|(from, ..)| *from < kept).map(|(from, to, t)| (from, to.min(kept), t)).collect();
+    let mut toned: Vec<(usize, usize, ToneId)> = toned.into_iter().filter(|(from, ..)| *from < kept).map(|(from, to, t)| (from, to.min(kept), t)).collect();
+    // A bar's empty cells read muted, as every bar's do, while it is whole.
+    if empty > 0 && text.ends_with(&state) {
+        let end = text.chars().count();
+        toned.push((end - empty, end, Tones::MUTED));
+    }
     paint_row(terminal, line, row, base, Words { text: &text, tone, toned: &toned }, palette);
 }
 
@@ -512,11 +532,17 @@ const NAME_KEPT: usize = 4;
 /// row too narrow to keep [`NAME_KEPT`] of the name beside the tail is
 /// clipped from the end as a whole instead.
 pub(crate) fn clip_keeping(name: &str, tail: &str, width: usize) -> String {
+    clip_keeping_at(name, tail, width, NAME_KEPT)
+}
+
+/// [`clip_keeping`], keeping the tail whole while `kept` of the name's own
+/// characters, its ellipsis included, still fit beside it.
+fn clip_keeping_at(name: &str, tail: &str, width: usize, kept: usize) -> String {
     let (named, told) = (name.chars().count(), tail.chars().count());
     if named + told <= width {
         return format!("{name}{tail}");
     }
-    if width >= told + NAME_KEPT {
+    if width >= told + kept {
         return format!("{}{tail}", clip(name, width - told));
     }
     clip(&format!("{name}{tail}"), width)
@@ -889,5 +915,68 @@ mod tests {
         let rows = stage.rows();
         assert!(rows[4].starts_with("e eel"), "the eel is shown last: {rows:?}");
         assert!(rows[2].starts_with("c cat"), "and the list starts late enough: {rows:?}");
+    }
+
+    /// `row` drawn alone on a line `width` cells wide, as text.
+    fn drawn(row: &Row, width: i32) -> String {
+        let palette = Palette::default();
+        let mut terminal = Terminal::new(width, 1, bevy::math::Vec2::ONE);
+        draw_row(&mut terminal, GridRect::new(0, 0, width, 1), row, false, &Beneath::none(), &NearbyPanel::new(GridRect::new(0, 0, width, 10)).0, &palette);
+        (0..width).filter_map(|x| terminal.get(x, 0).map(|c| c.glyph)).collect::<String>().trim_end().to_string()
+    }
+
+    /// Bones lying `done` of `needed` turns, in the game's word.
+    fn bones(done: u16, needed: u16) -> Row {
+        let mut row = Row::new(Entity::PLACEHOLDER, "skeleton bones", atglyph_render::Glyph::new('%', Color::WHITE));
+        row.rise = Some(crate::view::RiseRow { doing: "reassembling".into(), done, needed });
+        row
+    }
+
+    /// A rising body's row says what it is doing in the game's word and how
+    /// far it has come on a bar of one cell a turn, five at most, filled in
+    /// proportion and rounded down, so it reads full only when it is due.
+    #[test]
+    fn a_rising_body_shows_its_word_and_bar() {
+        assert_eq!(drawn(&bones(0, 5), 40), "% skeleton bones  reassembling \u{2591}\u{2591}\u{2591}\u{2591}\u{2591}");
+        assert_eq!(drawn(&bones(2, 5), 40), "% skeleton bones  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}");
+        assert_eq!(drawn(&bones(4, 5), 40), "% skeleton bones  reassembling \u{2588}\u{2588}\u{2588}\u{2588}\u{2591}");
+        assert_eq!(drawn(&bones(5, 5), 40), "% skeleton bones  reassembling \u{2588}\u{2588}\u{2588}\u{2588}\u{2588}");
+        assert_eq!(drawn(&bones(3, 10), 40), "% skeleton bones  reassembling \u{2588}\u{2591}\u{2591}\u{2591}\u{2591}", "ten turns on five cells");
+        assert_eq!(drawn(&bones(9, 10), 40), "% skeleton bones  reassembling \u{2588}\u{2588}\u{2588}\u{2588}\u{2591}", "full only when due");
+        assert_eq!(drawn(&bones(1, 3), 40), "% skeleton bones  reassembling \u{2588}\u{2591}\u{2591}", "a short rise, a cell a turn");
+        let mut plain = bones(2, 5);
+        plain.rise = None;
+        assert_eq!(drawn(&plain, 40), "% skeleton bones", "remains with no rise read as remains");
+
+        // Through the collector: the word is the game's, and the filled
+        // cells read in the row's tone and the rest muted, as a bar does.
+        let mut stage = Stage::new_with(NearbyPanel::new(GridRect::new(0, 0, 40, 10)).titled(""), |app| {
+            app.insert_resource(atglyph_bevy::RisingWord("reassembling".into()));
+        })
+        .screen(40, 10);
+        let body = stage.thing("skeleton bones", '%', 1, 0);
+        stage.app.world_mut().entity_mut(body).insert(atglyph_bevy::Rising { done: 2, needed: 5 });
+        stage.tick();
+        let rows = stage.rows();
+        assert_eq!(rows[2], "% skeleton bones  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}", "{rows:?}");
+        let (text, muted) = {
+            let palette = stage.app.world().resource::<Palette>();
+            (palette.get(Tones::TEXT), palette.get(Tones::MUTED))
+        };
+        let terminal = stage.app.world().resource::<Terminal>();
+        let fg = |x: i32| terminal.get(x, 2).map(|c| c.fg);
+        assert_eq!((fg(31), fg(32), fg(33)), (Some(text), Some(text), Some(muted)), "filled, filled, then empty");
+    }
+
+    /// A rail too narrow for the whole row gives up the body's name before
+    /// its word or its bar: which bones they are can be read off the map,
+    /// how soon they stand cannot.
+    #[test]
+    fn a_rising_row_clips_its_name_before_its_word_and_bar() {
+        assert_eq!(drawn(&bones(2, 5), 30), "% skeleto\u{2026}  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}");
+        assert_eq!(drawn(&bones(2, 5), 24), "% s\u{2026}  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}");
+        for width in 20..40 {
+            assert!(drawn(&bones(2, 5), width).chars().count() <= width as usize, "fits {width}");
+        }
     }
 }

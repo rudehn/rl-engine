@@ -231,6 +231,10 @@ pub struct Row {
     /// What it is working at, when it is at work. Written where the alert
     /// would be: what it is busy doing is what a player needs to know.
     pub work: Option<WorkRow>,
+    /// How far a body that will stand up again has come, for a thing that
+    /// is one, while the game names a word for it. Shown as work is, since
+    /// it is a body's own many-turn business, though a body is no actor.
+    pub rise: Option<RiseRow>,
     /// The name of the tactic that decided its last turn, for a panel to
     /// say in the game's words what it is doing; `None` for a thing, for an
     /// actor with no mind, and for a turn no tactic decided.
@@ -251,6 +255,39 @@ pub struct WorkRow {
     pub target: Option<String>,
     /// Of the worker's own turns, how many are left.
     pub left: u16,
+}
+
+/// How far a rising body has come, as a panel reads it.
+///
+/// A field of the view rather than a facet for the reason [`WorkRow`] is:
+/// the engine counts the rise, and every game with one would push the
+/// same note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiseRow {
+    /// The word the game names a rise by, its
+    /// [`RisingWord`](atglyph_bevy::RisingWord).
+    pub doing: String,
+    /// Turns lain so far.
+    pub done: u16,
+    /// Turns it lies before it stands up.
+    pub needed: u16,
+}
+
+impl RiseRow {
+    /// How many cells wide a bar of it is: one a turn, five at most, so a
+    /// long rise reads as a fraction and never crowds out the name.
+    pub const CELLS: u16 = 5;
+
+    /// The bar's width and how many of its cells are filled: in proportion
+    /// to `done`, rounded down, so it reads full only on the turn it is
+    /// due.
+    pub fn filled(&self) -> (u16, u16) {
+        if self.needed == 0 {
+            return (0, 0);
+        }
+        let cells = self.needed.min(Self::CELLS);
+        (cells, (u32::from(self.done.min(self.needed)) * u32::from(cells) / u32::from(self.needed)) as u16)
+    }
 }
 
 /// Reads what an entity is working at, for any collector.
@@ -277,7 +314,19 @@ impl Workings<'_, '_> {
 impl Row {
     /// A row for `entity` with nothing but a name and a glyph.
     pub fn new(entity: Entity, label: impl Into<String>, glyph: Glyph) -> Self {
-        Self { entity, label: label.into(), glyph, distance: 0, relation: None, health: None, alert: None, work: None, doing: None, facets: Vec::new() }
+        Self {
+            entity,
+            label: label.into(),
+            glyph,
+            distance: 0,
+            relation: None,
+            health: None,
+            alert: None,
+            work: None,
+            rise: None,
+            doing: None,
+            facets: Vec::new(),
+        }
     }
 
     /// The same row, `distance` tiles away.

@@ -131,6 +131,12 @@ pub fn section(terminal: &mut Terminal, rect: GridRect, y: i32, title: &str, cou
     }
 }
 
+/// A filled cell of a [`bar`], in the bar's tone.
+pub(crate) const BAR_FILLED: char = '\u{2588}';
+
+/// An empty cell of a [`bar`], muted.
+pub(crate) const BAR_EMPTY: char = '\u{2591}';
+
 /// Draws a bar `width` cells wide, filled to `fraction` in `tone`.
 ///
 /// Rounds the filled length up, so anything left at all shows as at least
@@ -142,7 +148,7 @@ pub fn section(terminal: &mut Terminal, rect: GridRect, y: i32, title: &str, cou
 pub fn bar(terminal: &mut Terminal, x: i32, y: i32, width: i32, fraction: f32, tone: ToneId, palette: &Palette) {
     let filled = if fraction <= 0.0 { 0 } else { ((fraction.clamp(0.0, 1.0) * width as f32).ceil() as i32).min(width).max(1) };
     for i in 0..width {
-        let (glyph, color) = if i < filled { ('\u{2588}', palette.get(tone)) } else { ('\u{2591}', palette.get(Tones::MUTED)) };
+        let (glyph, color) = if i < filled { (BAR_FILLED, palette.get(tone)) } else { (BAR_EMPTY, palette.get(Tones::MUTED)) };
         let under = terminal.get(x + i, y).map_or(palette.get(Tones::SURFACE), |cell| cell.bg);
         terminal.set(x + i, y, Cell::new(glyph, color).on(under));
     }

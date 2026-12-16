@@ -220,8 +220,28 @@ pub(crate) struct Around<'w, 's> {
     work: crate::view::Workings<'w, 's>,
     doing: Query<'w, 's, &'static atglyph_bevy::LastTactic>,
     bodies: Query<'w, 's, (), With<atglyph_bevy::Remains>>,
+    rises: Rises<'w, 's>,
     props: Business<'w, 's>,
     following: Following<'w, 's>,
+}
+
+/// How far each rising body has come, in the game's word for it.
+///
+/// Empty in a game that names no [`RisingWord`](atglyph_bevy::RisingWord):
+/// with no word to show, a rising body is listed as plain remains.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Rises<'w, 's> {
+    rising: Query<'w, 's, &'static atglyph_bevy::Rising>,
+    word: Option<Res<'w, atglyph_bevy::RisingWord>>,
+}
+
+impl Rises<'_, '_> {
+    /// How far `entity` has come, if it is a body that will stand up.
+    fn row(&self, entity: Entity) -> Option<crate::view::RiseRow> {
+        let word = self.word.as_deref()?;
+        let rising = self.rising.get(entity).ok()?;
+        Some(crate::view::RiseRow { doing: word.0.clone(), done: rising.done, needed: rising.needed })
+    }
 }
 
 /// Who follows whom, and whether the list leaves followers out.
@@ -314,6 +334,9 @@ pub(crate) fn collect_nearby(mut view: ResMut<NearbyView>, around: Around) {
             };
             row.work = around.work.row(sighting.entity);
             row.doing = around.doing.get(sighting.entity).ok().and_then(|d| d.0);
+        }
+        if !sighting.actor {
+            row.rise = around.rises.row(sighting.entity);
         }
         if sighting.actor { view.actors.push(row) } else { view.things.push(row) }
     }
@@ -821,5 +844,28 @@ mod tests {
         let (stage, [held, _, sleeper, _]) = held_stage(None);
         assert_eq!(said(&stage, held), Vec::<String>::new());
         assert_eq!(row(&stage, sleeper).doing, None);
+    }
+
+    /// A body that will stand up again carries how far it has come, in the
+    /// game's word, and only while the game names one: a game that wrote
+    /// no word lists its bones as plain remains.
+    #[test]
+    fn a_rising_body_carries_its_rise_only_where_the_game_named_a_word() {
+        let rise = |word: Option<&str>| {
+            let mut stage = Stage::new_with(NearbyViewPlugin, |app| {
+                if let Some(word) = word {
+                    app.insert_resource(atglyph_bevy::RisingWord(word.into()));
+                }
+            });
+            let bones = stage.thing("skeleton bones", '%', 2, 0);
+            stage.app.world_mut().entity_mut(bones).insert(atglyph_bevy::Rising { done: 2, needed: 5 });
+            stage.thing("a coin", '$', 1, 0);
+            stage.tick();
+            let view = stage.app.world().resource::<NearbyView>();
+            view.things.iter().map(|r| (r.label.clone(), r.rise.clone())).collect::<Vec<_>>()
+        };
+        let reassembling = crate::view::RiseRow { doing: "reassembling".into(), done: 2, needed: 5 };
+        assert_eq!(rise(Some("reassembling")), [("a coin".into(), None), ("skeleton bones".into(), Some(reassembling))]);
+        assert_eq!(rise(None), [("a coin".into(), None), ("skeleton bones".into(), None)], "no word, no rise");
     }
 }
