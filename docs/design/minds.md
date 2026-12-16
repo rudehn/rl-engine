@@ -237,7 +237,8 @@ The rail's saying of it is `NearbyStatuses`, off unless a game asks with `Nearby
 ### A grapple
 
 A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s zombie) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
-The held goes nowhere of its own will, not even to another cell beside its grappler: no step, no swap, no way through to another map, no leap into a chasm and no floundering out of water. It still strikes, uses things and waits.
+The held goes nowhere of its own will, not even to another cell beside its grappler: no step, no swap, no way through to another map, no leap into a chasm and no floundering out of water.
+It still strikes, uses things and waits.
 The grappler is the status's existing `source` rather than a field of its own, so a grapple ends when the one who made it is no longer there to hold, and a save that keeps the source keeps the grapple.
 
 One rule says who holds an actor, `Grips::holder`, and every resolver of an actor's own movement asks it before anything else about the move: `resolve_moves`, `resolve_swaps`, `resolve_leaps` and `resolve_flounders`, and `resolve_warps` for a `GoThrough`.

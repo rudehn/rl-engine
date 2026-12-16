@@ -225,7 +225,8 @@ A body knocked onto, or a foe warped onto, would then hold the rise and be stood
 
 Due, the body is stood up through `revive` at its twin's most health, which writes `Revived` as every revival does, and `Rose { body }` beside it, so a game's answers to `Revived` run on a rise too.
 
-A due rise whose cell holds anyone who is not a foe, or a cell that has come to block, waits, counting nothing more, and rises the first pass the cell is free.
+A due rise whose cell holds anyone who is not a foe, anything that blocks, an actor or a prop, or a cell that has come to block, waits, counting nothing more, and rises the first pass the cell is free.
+Two bodies due on one cell in one pass rise one at a time, the first laid down first: a body stood up enters the occupancy index only when it is admitted, so the pass keeps the cells it has queued a rise on, and the second waits under the first as under any friend.
 It never relies on `revive`'s standing room to stand up beside its cell: a pile of bones getting up a cell away reads as something else getting up.
 A rise `revive` refuses all the same comes off, rather than being tried and warned of every pass.
 
@@ -239,7 +240,8 @@ It defaults, so a save written before it reads with no rise, and that body lies 
 - A body rises after its turns, through the real turn loop, at its twin's most health, telling `Rose` and `Revived`; at one turn short it is still remains.
 - A foe on the cell scatters it, stepped onto or warped there, and it stays remains past its turns.
 - The player on bones as they come due scatters them, also in the very pass they come due.
-- A friend on the cell, or a cell walled off, holds a due rise without counting, and it rises on its own cell once free.
+- A friend on the cell, a blocking prop on it, or a cell walled off, holds a due rise without counting, and it rises on its own cell once free.
+- Two bodies due on one cell rise one at a time, and never stand on one cell together.
 - A rise does not count off the player's map.
 - A rise saved at two of five rises three turns after the continue; an older save reads with none.
 - A body revived by a game, or whose remains a game takes away, loses its rise.

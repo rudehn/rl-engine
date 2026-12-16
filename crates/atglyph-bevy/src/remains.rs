@@ -573,9 +573,9 @@ pub(crate) fn leave_remains(
     }
 }
 
-/// A rising body as the pass that counts it reads it: where it lies, its
-/// side as a body and its twin.
-type Lying = (Entity, &'static mut Rising, &'static Position, Option<&'static OnMap>, Option<&'static Faction>, Option<&'static RevivalTwin>);
+/// A rising body as the pass that counts it reads it: when it was laid
+/// down, where it lies, its side as a body and its twin.
+type Lying = (Entity, &'static mut Rising, &'static Remains, &'static Position, Option<&'static OnMap>, Option<&'static Faction>, Option<&'static RevivalTwin>);
 
 /// Counts every rising body on the player's map a turn for each turn the
 /// clock crossed, scatters one a foe of its side stands on, and stands up
@@ -594,10 +594,12 @@ type Lying = (Entity, &'static mut Rising, &'static Position, Option<&'static On
 /// status that turned it, put back on the body since, does not change
 /// whose foe scatters it. A foe is hostile to that side by the faction
 /// table; with no table, or a stander or body of no side, nobody is, and
-/// whoever stands there only holds it. Anyone else on the cell, and a cell
-/// that has come to block, holds a rise that is due: it waits there
-/// rather than letting [`revive`] stand it up beside its cell, since a
-/// pile of bones getting up a cell away reads as something else.
+/// whoever stands there only holds it. Anyone else on the cell, anything
+/// there that blocks, and a cell that has come to block, holds a rise that
+/// is due: it waits there rather than letting [`revive`] stand it up
+/// beside its cell, since a pile of bones getting up a cell away reads as
+/// something else. Of two due on one cell, the first laid down rises and
+/// the other waits under it.
 pub(crate) fn settle_rises(
     mut commands: Commands,
     mut ends: MessageReader<crate::turn::TurnEnd>,
@@ -605,22 +607,33 @@ pub(crate) fn settle_rises(
     mut lying: Query<Lying, With<Remains>>,
     ground: Treading,
 ) {
+    // Read whether or not anything rises, so turns that ended while
+    // nothing did are never counted against a body laid down later.
     let turns = u16::try_from(ends.read().count()).unwrap_or(u16::MAX);
-    for (body, mut rising, at, on, side, twin) in &mut lying {
-        if !ground.here(on) {
-            continue;
-        }
+    if lying.is_empty() {
+        return;
+    }
+    let standers = ground.by_cell();
+    // In the order they were laid down, so of two due on one cell the
+    // same one rises every run.
+    let mut here: Vec<_> = lying.iter_mut().filter(|(_, _, _, _, on, ..)| ground.here(*on)).collect();
+    here.sort_by_key(|(body, _, remains, ..)| (remains.since, *body));
+    // Cells a rise was queued on this pass: the one that rises is not in
+    // the index until it is admitted, so a second due there waits for it.
+    let mut claimed: Vec<Point> = Vec::new();
+    for (body, mut rising, _, at, _, side, twin) in here {
         rising.done = rising.done.saturating_add(turns).min(rising.needed);
         let side = twin.and_then(|t| ground.twin_sides.get(t.0).ok()).or(side).map(|f| f.0);
-        let (foe, anyone) = ground.on(at.0, side);
-        if let Some(by) = foe {
+        let there = standers.get(&at.0).map_or(&[][..], Vec::as_slice);
+        if let Some(by) = ground.foe_among(there, side) {
             commands.entity(body).remove::<Rising>();
             scattered.write(Scattered { body, by });
             continue;
         }
-        if rising.done < rising.needed || anyone || !ground.map.is_walkable(at.0) {
+        if rising.done < rising.needed || !there.is_empty() || claimed.contains(&at.0) || !ground.open(at.0) {
             continue;
         }
+        claimed.push(at.0);
         commands.queue(move |world: &mut World| rise(world, body));
     }
 }
@@ -635,6 +648,7 @@ pub(crate) struct Treading<'w, 's> {
     twin_sides: Query<'w, 's, &'static Faction, With<Disabled>>,
     standing: Query<'w, 's, Treader, (With<Actor>, Without<Dead>)>,
     map: Res<'w, WorldMap>,
+    occupancy: Res<'w, Occupancy>,
     rules: Option<Res<'w, crate::combat::CombatRules>>,
 }
 
@@ -644,20 +658,30 @@ impl Treading<'_, '_> {
         on.map(|m| m.0).unwrap_or(MapId::ZERO) == self.map.current()
     }
 
-    /// The first foe of `side` standing at `at`, and whether anyone is.
-    fn on(&self, at: Point, side: Option<atglyph_rules::FactionId>) -> (Option<Entity>, bool) {
-        let factions = self.rules.as_deref().map(|r| &r.factions);
-        let mut anyone = false;
-        for (who, p, on, theirs) in &self.standing {
-            if p.0 != at || !self.here(on) {
-                continue;
-            }
-            anyone = true;
-            if atglyph_rules::faction::stance(factions, theirs.map(|f| f.0), side) == Some(atglyph_rules::Relation::Hostile) {
-                return (Some(who), true);
+    /// Every living actor on the map the player is on, by the cell it
+    /// stands on, with its side: gathered once a pass, so a pass with
+    /// many bones and many actors reads each actor once. A `BTreeMap`,
+    /// for an order that is the same every run.
+    fn by_cell(&self) -> std::collections::BTreeMap<Point, Vec<(Entity, Option<atglyph_rules::FactionId>)>> {
+        let mut cells: std::collections::BTreeMap<Point, Vec<_>> = std::collections::BTreeMap::new();
+        for (who, at, on, side) in &self.standing {
+            if self.here(on) {
+                cells.entry(at.0).or_default().push((who, side.map(|f| f.0)));
             }
         }
-        (None, anyone)
+        cells
+    }
+
+    /// The first of `there` hostile to `side`, by the faction table.
+    fn foe_among(&self, there: &[(Entity, Option<atglyph_rules::FactionId>)], side: Option<atglyph_rules::FactionId>) -> Option<Entity> {
+        let factions = self.rules.as_deref().map(|r| &r.factions);
+        there.iter().find(|(_, theirs)| atglyph_rules::faction::stance(factions, *theirs, side) == Some(atglyph_rules::Relation::Hostile)).map(|(who, _)| *who)
+    }
+
+    /// Whether a body may stand up on `at`: walkable, and nothing that
+    /// blocks there, an actor or a prop.
+    fn open(&self, at: Point) -> bool {
+        self.map.is_walkable(at) && !self.occupancy.is_occupied_on(self.map.current(), at)
     }
 }
 
@@ -665,6 +689,11 @@ impl Treading<'_, '_> {
 /// that cannot be stood up rises no more, rather than being tried and
 /// warned of every pass.
 fn rise(world: &mut World, body: Entity) {
+    // Despawned or taken up by a game since the pass queued this: nothing
+    // to stand up, and nothing to warn of.
+    if world.get::<Remains>(body).is_none() {
+        return;
+    }
     let most = world.get::<RevivalTwin>(body).and_then(|t| world.get::<Health>(t.0)).map_or(1, |h| h.max);
     if revive(world, body, most) {
         world.write_message(Rose { body });
@@ -1512,5 +1541,51 @@ mod tests {
         app.world_mut().entity_mut(body).remove::<Remains>();
         app.update();
         assert!(app.world().get::<Rising>(body).is_none(), "remains taken away take the rise");
+    }
+
+    /// Two bodies due the same pass on one cell never stand up there
+    /// together: one rises, and the other waits under it as under any
+    /// friend.
+    #[test]
+    fn two_bodies_due_on_one_cell_rise_one_at_a_time() {
+        let (mut app, sides, player, first, at) = bones(3, 2);
+        // Laid down a turn apart, so the order they rise in is the order
+        // they fell in.
+        take_a_turn(&mut app, player);
+        let second = victim(&mut app, at, sides, false);
+        app.world_mut().entity_mut(second).insert(LeavesRemains::rising(3));
+        kill(&mut app, second, sides);
+        app.world_mut().entity_mut(first).insert(Rising { done: 2, needed: 3 });
+        app.world_mut().entity_mut(second).insert(Rising { done: 2, needed: 3 });
+        for _ in 0..5 {
+            take_a_turn(&mut app, player);
+            let world = app.world_mut();
+            let standing = world.query_filtered::<&Position, With<Actor>>().iter(world).filter(|p| p.0 == at).count();
+            assert!(standing <= 1, "never two standing on one cell");
+        }
+        let world = app.world();
+        let risen: Vec<bool> = [first, second].iter().map(|b| world.get::<Actor>(*b).is_some()).collect();
+        assert_eq!(risen, vec![true, false], "the first laid down rose, and the other waits");
+        assert_eq!(world.get::<Rising>(second), Some(&Rising { done: 3, needed: 3 }), "due, under the one that rose");
+        assert_eq!(rise_log(&app).0, vec![first]);
+    }
+
+    /// Something that blocks and is not an actor, a crate set down on the
+    /// bones, holds the rise as anyone does: it never stands up beside it.
+    #[test]
+    fn a_blocking_prop_on_the_cell_holds_the_rise() {
+        let (mut app, _, player, body, at) = bones(2, 2);
+        let crate_ = app.world_mut().spawn((crate::props::Prop, Blocks, Position(at))).id();
+        take_a_turn(&mut app, player);
+        assert!(app.world().resource::<crate::turn::Occupancy>().is_occupied(at), "the crate holds the cell");
+        for _ in 0..4 {
+            take_a_turn(&mut app, player);
+        }
+        assert!(app.world().get::<Remains>(body).is_some(), "held under the crate, not stood up beside it");
+        app.world_mut().despawn(crate_);
+        let lift = app.world_mut().resource_mut::<crate::turn::Occupancy>().remove(at, crate_);
+        assert!(lift, "the crate came out of the index");
+        take_a_turn(&mut app, player);
+        assert_eq!(app.world().get::<Actor>(body).map(|_| testing::at(&app, body)), Some(at), "and it rises on its own cell once it is gone");
     }
 }
