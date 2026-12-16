@@ -102,8 +102,8 @@ pub struct RisesAfter(pub u16);
 ///
 /// Counted once a turn of the clock, a hundred of its time, as a status
 /// is, and only on the map the player is on, so a body left on another
-/// floor are where they were when the player comes back and nothing
-/// stands up on a map that is not loaded. A foe of its side on its cell at
+/// floor is where it was when the player comes back and nothing stands
+/// up on a map that is not loaded. A foe of its side on its cell at
 /// the end of any pass scatters it ([`Scattered`]); anyone else there when
 /// it is due holds it, counting nothing more, until the cell is free, so it
 /// never stands up on someone or beside its own cell. Due and free, it is

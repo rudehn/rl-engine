@@ -206,7 +206,7 @@ It is still opt-in per kind, so §3's rule holds: the engine never removes remai
 ### 10.2 The count
 
 `settle_rises` runs in `TurnSet::React` and counts one for each `TurnEnd` of the pass, which is once per 100 of the clock's time, the unit a status turn is.
-It counts only bodies on the map the player is on, as statuses tick: a body left on another floor is where they were when the player comes back, and nothing stands up on a map that is not loaded.
+It counts only bodies on the map the player is on, as statuses tick: a body left on another floor is where it was when the player comes back, and nothing stands up on a map that is not loaded.
 `done` never passes `needed`.
 
 ### 10.3 Scattering

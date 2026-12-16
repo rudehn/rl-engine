@@ -982,7 +982,7 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
     // Why the player's step or swap came to nothing, once a press; anyone
     // else's refusal is a wait nobody needs told.
     for g in heard.grappled.read() {
-        if witness.is_you(g.actor) {
+        if witness.is_you(g.actor) && g.mover == g.actor {
             rows.push(say(Phrase::HoldsYou, Some(g.by), Some(g.actor)));
         } else if witness.is_you(g.mover) {
             rows.push(say(Phrase::HoldsThem, Some(g.by), Some(g.actor)));
@@ -3129,7 +3129,9 @@ mod tests {
     /// A grappled player's every refused press says who holds it, once a
     /// press, three in a row folding into one line; a monster's refused
     /// step is told nothing, striking the grappler is told as a blow, and a
-    /// swap of the player's refused for the other being held says who holds it.
+    /// swap of the player's refused for the other being held says who holds
+    /// it, while a monster's swap refused for the player being held is not
+    /// told.
     #[test]
     fn a_refused_move_says_who_holds_you() {
         let mut stage = Stage::new_with(NarratorPlugin::default(), |app| {
@@ -3158,6 +3160,13 @@ mod tests {
         stage.app.world_mut().write_message(Grappled { actor: rat, by: zombie, mover: player });
         stage.tick();
         assert!(spoken(&stage, &["The zombie holds the rat."]).len() == 1, "{:?}", lines(&stage));
+        // A monster's swap refused for the player being held is the
+        // monster's wait, and the player pressed nothing.
+        let holds = |stage: &Stage| lines(stage).into_iter().filter(|(t, _)| t.contains("holds")).count();
+        let before = holds(&stage);
+        stage.app.world_mut().write_message(Grappled { actor: player, by: zombie, mover: rat });
+        stage.tick();
+        assert_eq!(holds(&stage), before, "{:?}", lines(&stage));
     }
 
     /// A cloud keeps its status on whoever breathes it by putting it on
