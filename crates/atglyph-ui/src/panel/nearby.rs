@@ -373,38 +373,36 @@ fn draw_row(terminal: &mut Terminal, line: GridRect, row: &Row, focused: bool, b
         .map(|w| w.doing.as_str())
         .or_else(|| row.doing.and_then(|tactic| layout.activities.get(tactic)))
         .or_else(|| row.alert.and_then(|alert| layout.alerts.get(alert)));
-    let mut state = state.map(|word| format!(" ({word})")).unwrap_or_default();
-    // A body that will stand up again says so as work is said, and how
-    // soon on a bar of the rail's own cells. How soon is the part a
-    // player cannot read off the map, so the name gives way to it
-    // first, to its last character.
-    let mut kept_of_name = NAME_KEPT;
-    let mut empty = 0;
-    if let Some(rise) = &row.rise {
-        let (cells, filled) = rise.filled();
-        state = format!("  {}", rise.doing);
-        if cells > 0 {
-            state.push(' ');
-            state.extend((0..cells).map(|i| if i < filled { crate::panel::BAR_FILLED } else { crate::panel::BAR_EMPTY }));
-        }
-        (kept_of_name, empty) = (1, usize::from(cells - filled));
-    }
+    let state = state.map(|word| format!(" ({word})")).unwrap_or_default();
     // Something that knows of nothing reads muted, so the names in their
     // own colour are the ones that know you are there.
     let tone = if row.alert == Some(Alert::Unaware) { Tones::MUTED } else { relation_tone(row.relation) };
-    let text = clip_keeping_at(&name, &state, (line.width - 2).max(0) as usize, kept_of_name);
-    // Where the name was clipped, its last cell is the clip's mark, and
-    // nothing after it is the facet it was.
-    let kept = if text.chars().count() < name.chars().count() + state.chars().count() {
-        text.chars().count().saturating_sub(state.chars().count() + 1)
-    } else {
-        usize::MAX
+    let width = (line.width - 2).max(0) as usize;
+    // A body that will stand up again says so as work is said, and how
+    // soon on a bar, which gives way last.
+    let (text, kept) = match &row.rise {
+        Some(rise) => {
+            let (text, named, clipped) = clip_rise(&name, rise, width);
+            (text, if clipped { named.saturating_sub(1) } else { usize::MAX })
+        }
+        None => {
+            let text = clip_keeping(&name, &state, width);
+            // Where the name was clipped, its last cell is the clip's
+            // mark, and nothing after it is the facet it was.
+            let kept = if text.chars().count() < name.chars().count() + state.chars().count() {
+                text.chars().count().saturating_sub(state.chars().count() + 1)
+            } else {
+                usize::MAX
+            };
+            (text, kept)
+        }
     };
     let mut toned: Vec<(usize, usize, ToneId)> = toned.into_iter().filter(|(from, ..)| *from < kept).map(|(from, to, t)| (from, to.min(kept), t)).collect();
-    // A bar's empty cells read muted, as every bar's do, while it is whole.
-    if empty > 0 && text.ends_with(&state) {
-        let end = text.chars().count();
-        toned.push((end - empty, end, Tones::MUTED));
+    // A bar's empty cells read muted, as every bar's do, however much of
+    // it the row has room for.
+    if row.rise.is_some() {
+        let after = if kept == usize::MAX { name.chars().count() } else { kept + 1 };
+        toned.extend(text.chars().enumerate().filter(|(i, ch)| *i >= after && *ch == crate::panel::BAR_EMPTY).map(|(i, _)| (i, i + 1, Tones::MUTED)));
     }
     paint_row(terminal, line, row, base, Words { text: &text, tone, toned: &toned }, palette);
 }
@@ -532,20 +530,44 @@ const NAME_KEPT: usize = 4;
 /// row too narrow to keep [`NAME_KEPT`] of the name beside the tail is
 /// clipped from the end as a whole instead.
 pub(crate) fn clip_keeping(name: &str, tail: &str, width: usize) -> String {
-    clip_keeping_at(name, tail, width, NAME_KEPT)
-}
-
-/// [`clip_keeping`], keeping the tail whole while `kept` of the name's own
-/// characters, its ellipsis included, still fit beside it.
-fn clip_keeping_at(name: &str, tail: &str, width: usize, kept: usize) -> String {
     let (named, told) = (name.chars().count(), tail.chars().count());
     if named + told <= width {
         return format!("{name}{tail}");
     }
-    if width >= told + kept {
+    if width >= told + NAME_KEPT {
         return format!("{}{tail}", clip(name, width - told));
     }
     clip(&format!("{name}{tail}"), width)
+}
+
+/// A rising body's `name`, its word and its bar within `width`, and how
+/// many of the characters are the name's, its ellipsis included, and
+/// whether it was clipped.
+///
+/// Gives way in order: the name, down to [`NAME_KEPT`], with word and bar
+/// whole; then the word, the bar kept beside whatever room the name is
+/// left, never less than [`NAME_KEPT`]; then the end, as any row is clipped.
+/// How soon the bones stand is what the map cannot say, which bones they
+/// are it can, and the word says least, since the bar is read as it.
+fn clip_rise(name: &str, rise: &crate::view::RiseRow, width: usize) -> (String, usize, bool) {
+    let (cells, filled) = rise.filled();
+    let bar: String = (0..cells).map(|i| if i < filled { crate::panel::BAR_FILLED } else { crate::panel::BAR_EMPTY }).collect();
+    let worded = if bar.is_empty() { format!("  {}", rise.doing) } else { format!("  {} {bar}", rise.doing) };
+    let bare = if bar.is_empty() { String::new() } else { format!("  {bar}") };
+    let named = name.chars().count();
+    for tail in [&worded, &bare] {
+        let told = tail.chars().count();
+        if named + told <= width {
+            return (format!("{name}{tail}"), named, false);
+        }
+        if width >= told + NAME_KEPT {
+            let room = width - told;
+            return (format!("{}{tail}", clip(name, room)), room, true);
+        }
+    }
+    let text = clip(&format!("{name}{bare}"), width);
+    let shown = text.chars().count();
+    (text, named.min(shown), named >= shown && shown > 0)
 }
 
 #[cfg(test)]
@@ -968,15 +990,43 @@ mod tests {
         assert_eq!((fg(31), fg(32), fg(33)), (Some(text), Some(text), Some(muted)), "filled, filled, then empty");
     }
 
-    /// A rail too narrow for the whole row gives up the body's name before
-    /// its word or its bar: which bones they are can be read off the map,
-    /// how soon they stand cannot.
+    /// A rail too narrow for the whole row gives up the body's name first,
+    /// down to [`NAME_KEPT`], then the word, keeping the bar beside what
+    /// room the name is left, and only then clips from the end: which bones
+    /// they are can be read off the map, how soon they stand cannot. Walked
+    /// down every width, nothing given up comes back.
     #[test]
     fn a_rising_row_clips_its_name_before_its_word_and_bar() {
-        assert_eq!(drawn(&bones(2, 5), 30), "% skeleto\u{2026}  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}");
-        assert_eq!(drawn(&bones(2, 5), 24), "% s\u{2026}  reassembling \u{2588}\u{2588}\u{2591}\u{2591}\u{2591}");
-        for width in 20..40 {
-            assert!(drawn(&bones(2, 5), width).chars().count() <= width as usize, "fits {width}");
+        let (bar, word) = ("\u{2588}\u{2588}\u{2591}\u{2591}\u{2591}", "  reassembling ");
+        assert_eq!(drawn(&bones(2, 5), 30), format!("% skeleto\u{2026}{word}{bar}"));
+        assert_eq!(drawn(&bones(2, 5), 26), format!("% ske\u{2026}{word}{bar}"), "the name down to four, the word whole");
+        assert_eq!(drawn(&bones(2, 5), 25), format!("% skeleton bones  {bar}"), "then the word goes, and the name has the room");
+        assert_eq!(drawn(&bones(2, 5), 13), format!("% ske\u{2026}  {bar}"));
+        assert_eq!(drawn(&bones(2, 5), 12), "% skeleton \u{2026}", "then the end, as any row");
+
+        let (mut worded, mut barred) = (true, true);
+        for width in (10..=40).rev() {
+            let said = drawn(&bones(2, 5), width);
+            let text: String = said.chars().skip(2).collect();
+            assert!(said.chars().count() <= width as usize, "fits {width}: {said:?}");
+            let has_word = text.contains(word.trim());
+            let has_bar = text.ends_with(bar);
+            assert!(worded || !has_word, "the word came back at {width}: {said:?}");
+            assert!(barred || !has_bar, "the bar came back at {width}: {said:?}");
+            (worded, barred) = (has_word, has_bar);
+            assert_eq!(has_bar, width - 2 >= 7 + NAME_KEPT as i32, "the bar is whole wherever it fits beside a kept name, at {width}: {said:?}");
+            if has_word {
+                let name = text.split("  ").next().unwrap();
+                assert!(name.chars().count() >= NAME_KEPT, "the name never under four beside the word, at {width}: {said:?}");
+            }
         }
+
+        // The empty cells read muted on the bar without its word too.
+        let mut terminal = Terminal::new(25, 1, bevy::math::Vec2::ONE);
+        let palette = Palette::default();
+        draw_row(&mut terminal, GridRect::new(0, 0, 25, 1), &bones(2, 5), false, &Beneath::none(), &NearbyPanel::new(GridRect::new(0, 0, 25, 10)).0, &palette);
+        let fg = |x: i32| terminal.get(x, 0).map(|c| c.fg);
+        let (text, muted) = (palette.get(Tones::TEXT), palette.get(Tones::MUTED));
+        assert_eq!((fg(18), fg(19), fg(20), fg(22)), (Some(text), Some(text), Some(muted), Some(muted)), "filled, filled, then empty");
     }
 }

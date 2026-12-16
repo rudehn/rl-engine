@@ -3301,4 +3301,36 @@ mod tests {
         let told: Vec<String> = lines(&stage).into_iter().map(|(t, _)| t).filter(|t| t.contains("scatter")).collect();
         assert_eq!(told, ["You scatter the skeleton bones."], "{:?}", lines(&stage));
     }
+
+    /// Through the real turns: the player kills a skeleton that leaves
+    /// rising bones, steps onto them, and is told once, by the bones' name,
+    /// that it scattered them; standing there after says nothing more.
+    #[test]
+    fn stepping_onto_rising_bones_is_told_as_a_scattering_once() {
+        let mut stage = Stage::new_with(NarratorPlugin::default(), |app| {
+            app.add_plugins((atglyph_bevy::props::PropsPlugin, atglyph_bevy::remains::RemainsPlugin::naming("{what} bones")));
+            app.insert_resource(Seed(atglyph_bevy::testing::TEST_SEED));
+        });
+        let (player, theirs) = (stage.player, stage.theirs);
+        let skeleton = stage
+            .app
+            .world_mut()
+            .spawn((
+                (Actor, Blocks, Position(stage.at.offset(1, 0)), Health::full(1), Faction(theirs)),
+                (Name::new("skeleton"), atglyph_render::Glyph::new('s', Color::WHITE), LeavesRemains::rising(5)),
+            ))
+            .id();
+        stage.tick();
+        stage.app.world_mut().write_message(Intent::new(player, Attack(skeleton)));
+        stage.tick();
+        assert!(stage.app.world().get::<atglyph_bevy::Rising>(skeleton).is_some(), "the bones lie rising");
+        stage.app.world_mut().write_message(Intent::new(player, Step(atglyph_core::Direction::East)));
+        stage.tick();
+        for _ in 0..2 {
+            stage.app.world_mut().write_message(Intent::new(player, Wait));
+            stage.tick();
+        }
+        let told: Vec<String> = lines(&stage).into_iter().map(|(t, _)| t).filter(|t| t.contains("scatter")).collect();
+        assert_eq!(told, ["You scatter the skeleton bones."], "{:?}", lines(&stage));
+    }
 }

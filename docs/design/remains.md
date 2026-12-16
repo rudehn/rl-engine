@@ -241,7 +241,8 @@ A rising body's row on the nearby rail says what it is doing as work is said, in
 The word is the game's, `RemainsPlugin::rising_word("reassembling")`, inserted as `RisingWord`; with none, a rising body is listed as any remains are, so a game that names no word sees nothing new.
 The view carries it as `Row::rise`, a `RiseRow { doing, done, needed }`, a field rather than a facet for the reason `WorkRow` is one.
 The bar is one cell a turn, five at most, filled in proportion to `done` and rounded down, so it reads full only on the turn the body is due; filled cells read in the row's tone and empty ones muted, the rail's own bar cells.
-A rail too narrow for the row gives up the name first, to its last character, since which bones they are can be read off the map and how soon they stand cannot.
+A rail too narrow for the row gives way in order: the name, down to four characters with its ellipsis, then the word, the bar kept beside whatever room the name is left, `% skeleton bones  ██░░░`, and only then the end, as any row is clipped.
+Which bones they are can be read off the map and how soon they stand cannot, and the bar says what the word does.
 
 The narrator tells the player's scattering, "You scatter the skeleton bones.", as `Phrase::YouScatter`, naming the body by its remains name as every line about remains does.
 A monster's scattering is nobody's news, and a rise is told as any revival is, by whatever a game says to `Revived`.
@@ -256,5 +257,5 @@ A monster's scattering is nobody's news, and a rise is told as any revival is, b
 - A rise does not count off the player's map.
 - A rise saved at two of five rises three turns after the continue; an older save reads with none.
 - A body revived by a game, or whose remains a game takes away, loses its rise.
-- The rail draws the word and the bar at 0, 2, 4 and 5 of 5 and at 3 and 9 of 10, rendered to text, clips the name before either, and draws nothing new with no word.
-- The player's scattering is told and a monster's is not.
+- The rail draws the word and the bar at 0, 2, 4 and 5 of 5 and at 3 and 9 of 10, rendered to text, gives up the name, then the word, then the end, with nothing given up coming back as the rail narrows, and draws nothing new with no word.
+- The player's scattering is told and a monster's is not, and stepping onto rising bones through the real turns is told once, by their name.
