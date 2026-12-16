@@ -1,4 +1,4 @@
-# Ally aims, a tethering status, and remains that rise
+# Ally aims, a grappling status, and remains that rise
 
 Written 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s undead, its "project 3".
 The game's own design is its `docs/superpowers/specs/2026-12-14-monster-spells-design.md`, and its bestiary is `docs/bestiary.md`.
@@ -8,13 +8,13 @@ The game's own design is its `docs/superpowers/specs/2026-12-14-monster-spells-d
 Dungeon Crawler's undead need three things a game cannot honestly build on the engine's public API, and any other game would want them too.
 
 - A necromancer's haste is aimed at an ally and must never land on the necromancer itself; today `Aim::Ally` counts the user as its own ally.
-- A zombie's blow may grab: for a few turns the one it grabbed cannot step out of the zombie's reach.
+- A zombie's blow may grab: for a few turns the one it grabbed is grappled and cannot move at all.
 - A fallen skeleton reassembles: its bones lie on the floor, the rail shows them "reassembling" with a progress bar, and after 5 turns it stands up, unless an enemy steps on the pile and scatters it.
 
 ## Decided by Nate
 
 - `Aim::Ally` comes to mean an ally that is not the user, and a new `Aim::AllyOrSelf` takes today's meaning.
-- The grab is a status: while it is held, a step that would end out of the grabber's reach is refused.
+- The grab is a grapple: while it is held, its holder cannot move of its own will, not even to another cell beside the grabber.
 - The rise is a property of remains, counted by the engine, shown on the rail with the word and a bar.
 - Idle looks and looks on melee and ranged attacks wait for a monster that needs them; they are not part of this or the looks project.
 - The order: this project first, then the game's part 2 on top of it, built against a local engine checkout through a `[patch]` (the game's `AGENTS.md`); the looks project after it, alongside the game.
@@ -23,7 +23,7 @@ Dungeon Crawler's undead need three things a game cannot honestly build on the e
 ## Goals
 
 - A game can aim an ability at allies only, or at allies and the user, and the ability tactic and the targeting cursor treat each as written.
-- A status can tether its holder to whoever put it on, from data, with no game code.
+- A status can grapple its holder, held in place by whoever put it on, from data, with no game code.
 - Remains can rise on their own after a number of turns, can be scattered, and say so on the rail, from data, with no game code.
 - Each survives a save and a continue.
 
@@ -52,13 +52,13 @@ Dungeon Crawler's undead need three things a game cannot honestly build on the e
 
 For the grab:
 
-1. **A status that tethers (chosen).**
-   One field on `StatusDef`, read where steps are resolved and where a mind's steps are offered.
-   The status's existing `source` names the grabber, so no new link is needed.
-2. **A tether component a game puts on.**
-   More general (a chain, a leash on a pet), but a game would have to put it on and take it off in code, where a status already has turns, a source, a save and a display.
-3. **A move-speed of nought while held.**
-   Wrong: the held could not step to another cell beside the grabber, and the rail would read it as slowness.
+1. **A status that grapples (chosen).**
+   One field on `StatusDef`, read where an actor's own moves are resolved and where a mind's steps are offered.
+   The status's existing `source` names the grappler, so the grapple ends when the grappler is no longer there to hold.
+2. **A status that only roots, with no grappler.**
+   Simpler, but a grab would outlast the zombie that made it: kill it or blink it away and the player still could not move.
+3. **A tether that allows steps within reach of the grabber.**
+   Considered first and set aside by Nate: a grab means the held cannot move.
 
 For the rise:
 
@@ -80,22 +80,22 @@ For the rise:
 - The changelog line is `**Breaking:**`, and says a game rewrites `Ally` as `AllyOrSelf` where it meant the user too.
   The engine's own examples and tests move the same way.
 
-### A tethering status
+### A grappling status
 
-- `StatusDef` gains `tethers: Option<u8>`, written `tethers: 1` in a status file: the reach, in Chebyshev cells, from the status's source.
+- `StatusDef` gains `grapples: bool`, written `grapples: true` in a status file.
   Left out, nothing changes.
-- While its holder has a live instance whose source is a living actor on the same map, a step whose end is farther than the reach from that source is refused.
-  A step that stays within reach is allowed, so the held can circle the grabber.
-  The check is one rule, called from every resolver that moves an actor of its own will: `resolve_moves` and `resolve_swaps` (a held player cannot trade places with an ally out of reach either).
-  Being moved (knocked back, blinked by another) is not refused, and ends the hold if it leaves the reach (my call).
-- A refused step costs no time, as a step into a wall costs none, and is told: the narrator says "{source} holds you." for the player, and nothing for a monster.
-- The instance ends early, the pass it is found so, when its source is dead, gone, on another map, or farther than the reach (blinked, knocked away), as a held status ends when its holder is not worn.
-- A mind sees it: the snapshot marks the steps the tether refuses, so a held monster's tactics do not choose them (fleeing, keeping away, wandering).
-- An instance put on with no source tethers nothing.
-- A second tethering instance of the same status takes over the source: the newest grabber holds, as `held_by` already follows the newest holder on a refresh (my call).
-  Only a status with `tethers` changes its source on a refresh.
+- While its holder has a live instance whose source is a living actor beside it on the same map, the holder cannot move of its own will: every step and every swap it asks for is refused.
+  The check is one rule, called from every resolver that moves an actor of its own will, `resolve_moves` and `resolve_swaps`.
+  It can still attack, use things and wait.
+- Being moved by something else (knocked back, blinked by another) is not refused, and ends the grapple once the holder is no longer beside its source (my call).
+- A refused move costs no time, as a step into a wall costs none, and is told: the narrator says "{source} holds you." for the player, and nothing for a monster.
+- The instance ends early, the pass it is found so, when its source is dead, gone, on another map, or no longer beside its holder (blinked, knocked away, or stepped off), as a held status ends when its holder is not worn.
+- A mind sees it: the snapshot says the actor cannot move, so a grappled monster's tactics choose no step (fleeing, keeping away, wandering), and it fights or acts in place.
+- An instance put on with no source grapples nothing.
+- A second grappling instance of the same status takes over the source: the newest grappler holds, as `held_by` already follows the newest holder on a refresh (my call).
+  Only a status with `grapples` changes its source on a refresh.
 - Saved with its source.
-  Today a save keeps a status's name and turns and drops its `source`, so every status comes back from a continue with no source, which loses a tick's credit as well as a tether.
+  Today a save keeps a status's name and turns and drops its `source`, so every status comes back from a continue with no source, which loses a tick's credit as well as a grapple.
   The save keeps the source of every status, as an entity the save already maps (my call: a continue should play as the unsaved run would).
   The changelog line is `Fixed`, and a save written before reads with no source, as today.
 
@@ -123,7 +123,7 @@ For the rise:
 ## Tests
 
 - Ally: an `Ally` heal or boon never lands on its user, with and without an ally in reach; an `AllyOrSelf` one does as `Ally` did, in every existing test moved to it; the targeting cursor offers the user for `AllyOrSelf` only; the ability panel's words.
-- Tether: a held player's step or swap out of reach is refused at no time with the line told, and one within reach is taken; a second grabber takes over the hold; a held monster never tries a refused step; the status ends the pass its source dies, leaves the map, or ends up out of reach; a save and a continue keep it, with its source.
+- Grapple: a grappled player's every step and swap is refused at no time with the line told, while it can still attack and wait; a second grappler takes over the hold; a grappled monster tries no step; the status ends the pass its source dies, leaves the map, or is no longer beside it; a save and a continue keep it, with its source.
 - Rise: a body rises after its turns, through the real turn loop, at its twin's most health, and sends `Rose`; a hostile on the cell scatters it however it got there, and it stays remains; a friendly one does not; it does not count while the player is on another floor; an occupied cell delays it; a save and a continue keep `done`; the rail row draws the word and bar, rendered to text.
 - A game that writes none of the new fields changes by nothing (the existing suites).
 
