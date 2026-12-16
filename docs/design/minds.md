@@ -238,6 +238,7 @@ The rail's saying of it is `NearbyStatuses`, off unless a game asks with `Nearby
 
 A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s zombie) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
 The held goes nowhere of its own will, not even to another cell beside its grappler: no step, no swap, no way through to another map, no leap into a chasm and no floundering out of water.
+Nor is it swapped with: a swap moves both, so `resolve_swaps` refuses one whose other party is held as it refuses one whose actor is, the actor asked first.
 It still strikes, uses things and waits.
 The grappler is the status's existing `source` rather than a field of its own, so a grapple ends when the one who made it is no longer there to hold, and a save that keeps the source keeps the grapple.
 
@@ -245,7 +246,8 @@ One rule says who holds an actor, `Grips::holder`, and every resolver of an acto
 A follower that is held stays behind when the one it follows goes through, untold, since nobody pressed anything for it.
 A warp is not the held's own will, and takes it anywhere.
 The walk key at a chasm comes to a step for one that is held, so the player hears who holds it rather than the balk.
-A refused move costs the player no time, as a step into a wall costs none, and is written as `Grappled { actor, by }` for each refusal, which the narrator tells the player as "{Who} holds you." and tells nothing of for anyone else.
+A refused move costs the player no time, as a step into a wall costs none, and is written as `Grappled { actor, by, mover }` for each refusal, `actor` the held and `mover` whose move it was, the held itself or the one who would have swapped with it.
+The narrator tells the player held as "{Who} holds you." (`Phrase::HoldsYou`), the player whose swap was refused as "{Who} holds {whom}." (`Phrase::HoldsThem`), naming the grappler and the held, and tells nothing of anyone else's.
 A monster refused is charged a wait, as for any refused step, so it never retries for free.
 A mind is offered no step at all while it is held: `can_step` answers no for every cell, so a fleeing or keeping-away tactic chooses nothing and the mind falls through to a blow or a wait, rather than choosing a step the resolver would refuse every turn.
 Nor is it told of any way out (`sense_ways`), since a fleeing tactic standing on one chooses to go through before it asks about a step.

@@ -52,7 +52,7 @@ There is no name, no glyph, no rot timer, no loot table, and no answer to whethe
 `Remains` carries two fields: what the clock read when it died, and who got the credit.
 Both are things the engine already knew at the moment of death and neither is a claim about a world.
 
-The engine also never removes remains of its own accord; revival (§9) happens only when a game asks for it.
+The engine also never removes remains of its own accord: a body is revived (§9) only when a game asks for it, and stands up by itself (§10) only when its kind asked for that.
 How long the dead linger is a rule about a world, so a game that wants a body to fade despawns it on a clock of its own.
 An engine-side decay timer would be a default every game would either accept without meaning to or have to switch off.
 
@@ -192,7 +192,7 @@ Status: designed 2026-12-15 with `docs/superpowers/specs/2026-12-15-ally-grapple
 
 [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler) wants remains that stand up on their own after a few turns unless a foe treads on them first.
 A game could count the turns and call `revive` itself, but every game that wants this would write the same timer, the same scattering and the same line on the rail, so the count is the engine's.
-It is still opt-in per kind: §3's rule that the engine never revives of its own accord now reads "never unless the kind asked for it".
+It is still opt-in per kind, so §3's rule holds: the engine never removes remains of its own accord, and a body stands up by itself only when its kind asked for that.
 
 ### 10.1 The model
 
@@ -206,28 +206,31 @@ It is still opt-in per kind: §3's rule that the engine never revives of its own
 ### 10.2 The count
 
 `settle_rises` runs in `TurnSet::React` and counts one for each `TurnEnd` of the pass, which is once per 100 of the clock's time, the unit a status turn is.
-It counts only bodies on the map the player is on, as statuses tick: bones left on another floor are where they were when the player comes back, and nothing stands up on a map that is not loaded.
+It counts only bodies on the map the player is on, as statuses tick: a body left on another floor is where they were when the player comes back, and nothing stands up on a map that is not loaded.
 `done` never passes `needed`.
 
 ### 10.3 Scattering
 
 An actor hostile to the body's side standing on its cell at the end of any pass scatters it: `Rising` comes off, `Scattered { body, by }` is written, and the body stays remains for good.
-The check reads who stands there, not how they got there, so a step, a swap, a knock, a blink, a fall and a warp all scatter alike, and a foe can never stand on the bones through a pass and hold the rise without scattering it.
-It is asked before the rise, so a foe arriving the pass the bones come due, the player among them, scatters them rather than being stood up beside.
+The check reads who stands there, not how they got there, so a step, a swap, a knock, a blink, a fall and a warp all scatter alike, and a foe can never stand on the body through a pass and hold the rise without scattering it.
+It is asked before the rise, so a foe arriving the pass the body comes due, the player among them, scatters it rather than being stood up beside.
 
-The body's side is its twin's, the side it died on; hostility is the faction table's, read without the spared-side softening a blow takes, since treading on bones is not a blow.
+The body's side is its twin's, the side it died on; hostility is the faction table's, read without the spared-side softening a blow takes, since treading on a body is not a blow.
 With no table, or a stander or body of no side, nobody is a foe.
 
 Rejected: scattering only on a step onto the cell.
-A body knocked onto, or a foe warped onto, would then hold the rise and be stood up beside, which reads as the bones ignoring whoever stood on them.
+A body knocked onto, or a foe warped onto, would then hold the rise and be stood up beside, which reads as the body ignoring whoever stood on it.
 
 ### 10.4 The rise
 
 Due, the body is stood up through `revive` at its twin's most health, which writes `Revived` as every revival does, and `Rose { body }` beside it, so a game's answers to `Revived` run on a rise too.
+It stands up with none of the statuses it died with: what each lent its stats and the side one turned it to come off, and nothing is told.
+A run saved and continued while the body lay takes the twin from the body made alive again, with no statuses, so without this an unsaved run's rise would stand up with the twin's death-time statuses and a continued one's with none.
+Only the rise does it: `revive` called by a game still stands an actor up exactly as it died.
 
 A due rise whose cell holds anyone who is not a foe, anything that blocks, an actor or a prop, or a cell that has come to block, waits, counting nothing more, and rises the first pass the cell is free.
 Two bodies due on one cell in one pass rise one at a time, the first laid down first: a body stood up enters the occupancy index only when it is admitted, so the pass keeps the cells it has queued a rise on, and the second waits under the first as under any friend.
-It never relies on `revive`'s standing room to stand up beside its cell: a pile of bones getting up a cell away reads as something else getting up.
+It never relies on `revive`'s standing room to stand up beside its cell: remains getting up a cell away read as something else getting up.
 A rise `revive` refuses all the same comes off, rather than being tried and warned of every pass.
 
 ### 10.5 Saving
@@ -242,7 +245,7 @@ The word is the game's, `RemainsPlugin::rising_word("reassembling")`, inserted a
 The view carries it as `Row::rise`, a `RiseRow { doing, done, needed }`, a field rather than a facet for the reason `WorkRow` is one.
 The bar is one cell a turn, five at most, filled in proportion to `done` and rounded down, so it reads full only on the turn the body is due; filled cells read in the row's tone and empty ones muted, the rail's own bar cells.
 A rail too narrow for the row gives way in order: the name, down to four characters with its ellipsis, then the word, the bar kept beside whatever room the name is left, `% skeleton bones  ██░░░`, and only then the end, as any row is clipped.
-Which bones they are can be read off the map and how soon they stand cannot, and the bar says what the word does.
+Which remains they are can be read off the map and how soon they stand cannot, and the bar says what the word does.
 
 The narrator tells the player's scattering, "You scatter the skeleton bones.", as `Phrase::YouScatter`, naming the body by its remains name as every line about remains does.
 A monster's scattering is nobody's news, and a rise is told as any revival is, by whatever a game says to `Revived`.
@@ -251,11 +254,12 @@ A monster's scattering is nobody's news, and a rise is told as any revival is, b
 
 - A body rises after its turns, through the real turn loop, at its twin's most health, telling `Rose` and `Revived`; at one turn short it is still remains.
 - A foe on the cell scatters it, stepped onto or warped there, and it stays remains past its turns.
-- The player on bones as they come due scatters them, also in the very pass they come due.
+- The player on a body as it comes due scatters it, also in the very pass it comes due.
 - A friend on the cell, a blocking prop on it, or a cell walled off, holds a due rise without counting, and it rises on its own cell once free.
 - Two bodies due on one cell rise one at a time, and never stand on one cell together.
 - A rise does not count off the player's map.
 - A rise saved at two of five rises three turns after the continue; an older save reads with none.
+- A body that died with statuses rises with none, its stats and side its own, saved and continued between or not.
 - A body revived by a game, or whose remains a game takes away, loses its rise.
 - The rail draws the word and the bar at 0, 2, 4 and 5 of 5 and at 3 and 9 of 10, rendered to text, gives up the name, then the word, then the end, with nothing given up coming back as the rail narrows, and draws nothing new with no word.
 - The player's scattering is told and a monster's is not, and stepping onto rising bones through the real turns is told once, by their name.

@@ -11,18 +11,18 @@
 //! The engine walks the world instead. A game implements [`Saveable`] on
 //! the component that marks a kind of thing it spawns, saying how to write
 //! one down and how to spawn one again from what was written, and
-//! registers it with [`SaveApp::save_kind`]. Everything the engine
-//! owns on that entity, where it stands, its health, what it carries and
-//! wears, its statuses with who put each on and which worn thing holds
-//! each held one, the side a status turned it from, its stack, the
-//! transition it is, how it moves, the ground and herd it keeps to, how
-//! long it has left alight, is the engine's to capture and put back, in
-//! [`EntityState`]. A
-//! resource a game keeps of the run goes through [`SaveableState`] and
-//! [`save_state`](SaveApp::save_state). A kind a game makes through
-//! its `ItemMaker` or its `ActorMaker` need not say how it is made again:
-//! [`SaveableItem`] and [`SaveableActor`] write it as its definition, make
-//! it through the maker, and put back only what else the game keeps.
+//! registers it with [`SaveApp::save_kind`]. Everything the engine owns
+//! on that entity, where it stands, its health, what it carries and wears,
+//! its statuses with who put each on and which worn thing holds each held
+//! one, the side a status turned it from, its stack, the transition it is,
+//! how it moves, the ground and herd it keeps to, how long it has left
+//! alight, how far a rising body has come, is the engine's to capture and
+//! put back, in [`EntityState`]. A resource a game keeps of the run goes
+//! through [`SaveableState`] and [`save_state`](SaveApp::save_state). A
+//! kind a game makes through its `ItemMaker` or its `ActorMaker` need not
+//! say how it is made again: [`SaveableItem`] and [`SaveableActor`] write
+//! it as its definition, make it through the maker, and put back only what
+//! else the game keeps.
 //!
 //! [`RunSave`] is the result: the engine's own [`EngineSave`], every kind's
 //! entries in the kind's own RON, the engine's state on each, and the
@@ -2022,6 +2022,50 @@ mod tests {
         wait(&mut back, me2);
         assert!(back.world().get::<Actor>(ada2).is_some(), "and three turns on she stands");
         assert_eq!(back.world().get::<Health>(ada2).map(|h| h.current), Some(20), "with her most health");
+    }
+
+    /// A body that died with a status on rises without it, whether the run
+    /// was saved and continued between or not.
+    #[test]
+    fn a_body_rises_without_the_status_it_died_with_saved_or_not() {
+        let wait = |app: &mut App, me: Entity| {
+            app.world_mut().write_message(Intent::new(me, Wait));
+            app.update();
+            app.update();
+        };
+        for continued in [false, true] {
+            let backend = std::sync::Arc::new(MemoryBackend::default());
+            let (mut app, start) = game(Saves(backend.clone()));
+            let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+            let ada =
+                app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(0, 3)), Health::full(20), LeavesRemains::rising(2))).id();
+            play(&mut app);
+            let dazed = app.world().resource::<Registries>().statuses.expect("dazed");
+            app.world_mut().write_message(ApplyStatus { target: ada, status: dazed, turns: 50, by: None, held_by: None });
+            app.update();
+            assert!(app.world().get::<ActiveStatuses>(ada).unwrap().has(dazed), "dazed while she lived");
+            let kind = app.world().resource::<Registries>().damage_kinds.expect("kinetic");
+            app.world_mut().write_message(DamageEvent::new(ada, atglyph_rules::Hit::by(me, kind, 99)));
+            app.update();
+            app.update();
+            assert!(app.world().get::<Remains>(ada).is_some(), "she lies there");
+            let (mut app, ada, me) = if continued {
+                save_run(app.world_mut()).unwrap();
+                let (mut back, _) = game(Saves(backend));
+                load_run(back.world()).unwrap().expect("a save").restore(back.world_mut()).unwrap();
+                play(&mut back);
+                let w = back.world_mut();
+                let ada = w.query_filtered::<Entity, With<Person>>().single(w).expect("Ada came back");
+                let me = w.query_filtered::<Entity, With<Player>>().single(w).expect("and so did I");
+                (back, ada, me)
+            } else {
+                (app, ada, me)
+            };
+            wait(&mut app, me);
+            wait(&mut app, me);
+            assert!(app.world().get::<Actor>(ada).is_some(), "continued {continued}: she stands");
+            assert!(!app.world().get::<ActiveStatuses>(ada).unwrap().has(dazed), "continued {continued}: and is not dazed");
+        }
     }
 
     /// A save written before a rise was kept reads with none: the body

@@ -547,7 +547,7 @@ pub(crate) fn clip_keeping(name: &str, tail: &str, width: usize) -> String {
 /// Gives way in order: the name, down to [`NAME_KEPT`], with word and bar
 /// whole; then the word, the bar kept beside whatever room the name is
 /// left, never less than [`NAME_KEPT`]; then the end, as any row is clipped.
-/// How soon the bones stand is what the map cannot say, which bones they
+/// How soon the body stands is what the map cannot say, which remains they
 /// are it can, and the word says least, since the bar is read as it.
 fn clip_rise(name: &str, rise: &crate::view::RiseRow, width: usize) -> (String, usize, bool) {
     let (cells, filled) = rise.filled();

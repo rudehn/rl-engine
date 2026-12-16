@@ -327,8 +327,8 @@ type Movers<'w, 's> = Query<'w, 's, (&'static mut Position, Option<&'static mut 
 /// Refused, for free to the player, when the other is not a step away,
 /// which is also what stops a swap through a corner a step could not cut,
 /// or when either would be put where it cannot stand: one that passes rock
-/// never trades a cell in it to one that does not; and when the actor is
-/// held in place by a grapple, told as [`Grappled`](crate::status::Grappled).
+/// never trades a cell in it to one that does not; and when either is held
+/// in place by a grapple, told as [`Grappled`](crate::status::Grappled).
 /// The other keeps its place in the queue; it was moved, not spent.
 pub(crate) fn resolve_swaps(
     mut intents: MessageReader<Intent<Swap>>,
@@ -346,7 +346,11 @@ pub(crate) fn resolve_swaps(
             continue;
         }
         let stands_at = |e: Entity| movers.get(e).ok().map(|(p, ..)| p.0);
-        if stands_at(actor).is_some_and(|at| held.refuses(actor, at, stands_at)) {
+        // Either held refuses the swap, since it would move both: the
+        // actor first, so one held itself is told so.
+        let held_fast = stands_at(actor).is_some_and(|at| held.refuses(actor, at, stands_at))
+            || stands_at(other).is_some_and(|at| held.refuses_for(actor, other, at, stands_at));
+        if held_fast {
             resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }

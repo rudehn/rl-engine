@@ -28,9 +28,10 @@
 //! falters loses its holder a share of its turns (`pass_held_turns`, on
 //! `FalterRng`). One that grapples holds its holder in place while its
 //! grappler stands beside it: the move and swap resolvers refuse the
-//! holder's own steps, written as [`Grappled`], a mind is offered none, and
-//! `end_loose_grapples` ends it the pass its grappler is not there to hold.
-//! Going through a way, a leap and a flounder are refused it as a step is.
+//! holder's own steps and anyone's swap with it, written as [`Grappled`], a
+//! mind is offered none, and `end_loose_grapples` ends it the pass its
+//! grappler is not there to hold. Going through a way, a leap and a
+//! flounder are refused it as a step is.
 //! Part of [`CorePlugin`](crate::plugin::CorePlugin): the statuses
 //! themselves are content, in [`Registries`], and a game that registers
 //! none has nothing to tick, so there is nothing to turn on. Without
@@ -178,11 +179,13 @@ pub enum StatusEvent {
     },
 }
 
-/// An actor's own step or swap was refused because `by` holds it in
-/// place: it carries a status that [`grapples`](atglyph_rules::StatusDef::grapples),
-/// put on by `by`, who stands beside it. Written by the move and swap
-/// resolvers, one for each refusal, for the player and anyone else alike;
-/// whether the refusal is told is the narrator's to say.
+/// A move was refused because `by` holds `actor` in place: it carries a
+/// status that [`grapples`](atglyph_rules::StatusDef::grapples), put on by
+/// `by`, who stands beside it. The move is the actor's own step, swap, way
+/// through or leap, or another's swap with it, which would move it as
+/// surely. Written by the move and swap resolvers, one for each refusal,
+/// for the player and anyone else alike; whether the refusal is told is the
+/// narrator's to say.
 ///
 /// A message of its own rather than a reason on [`ActionRefused`](crate::turn::ActionRefused),
 /// which is the player's alone: a monster refused a step is charged a
@@ -193,6 +196,9 @@ pub struct Grappled {
     pub actor: Entity,
     /// Who holds it.
     pub by: Entity,
+    /// Whose move was refused: `actor` itself, or the one who would have
+    /// changed places with it.
+    pub mover: Entity,
 }
 
 /// Who holds an actor in place, the one rule every resolver of an actor's
@@ -255,8 +261,16 @@ impl HeldInPlace<'_, '_> {
     /// `stands_at` says where an entity stands; when it is, the refusal is
     /// written, and the caller refuses the move as it refuses any.
     pub(crate) fn refuses(&mut self, actor: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> bool {
-        let Some(by) = self.grips.holder(actor, at, stands_at) else { return false };
-        self.told.write(Grappled { actor, by });
+        self.refuses_for(actor, actor, at, stands_at)
+    }
+
+    /// Whether `held`, standing at `at`, is held in place against a move
+    /// of `mover`'s that would move it too, a swap with it; when it is, the
+    /// refusal is written with both, so the narrator can tell the mover who
+    /// holds the other.
+    pub(crate) fn refuses_for(&mut self, mover: Entity, held: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> bool {
+        let Some(by) = self.grips.holder(held, at, stands_at) else { return false };
+        self.told.write(Grappled { actor: held, by, mover });
         true
     }
 
@@ -819,6 +833,36 @@ pub(crate) fn wake_on_sight(
 /// body is on reads this in place of the faction while it is here.
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SideWas(pub Faction);
+
+/// Takes every status off `who` at once, as though none had been put on:
+/// what each lent its stats, and what its kind's rule changes while it
+/// holds one, come off, the side one turned it to is given back, and what
+/// the passes keep of them goes. Nothing is told, since nothing ran out or
+/// was cured.
+///
+/// For a body that rises, whose twin keeps the statuses it died with: a
+/// continued run's twin is taken from a body made alive again, with none,
+/// so an unsaved run's rise stands up with none too. Not part of
+/// [`revive`](crate::remains::revive), which stands a game's revived actor
+/// up exactly as it died.
+pub(crate) fn strip(world: &mut World, who: Entity) {
+    let Ok(mut held) = world.get_entity_mut(who) else { return };
+    if let Some(mut statuses) = held.take::<ActiveStatuses>() {
+        let mut stats = held.take::<StatBlock>().unwrap_or_default();
+        let ids: Vec<StatusId> = statuses.iter().map(|s| s.id).collect();
+        for id in ids {
+            statuses.0.cure(id, &mut stats.0);
+        }
+        for (status, _) in held.get::<WhileHolding>().map(|r| r.0.clone()).unwrap_or_default() {
+            stats.0.remove_source(ModifierSource::Holding(status));
+        }
+        held.insert((statuses, stats));
+    }
+    if let Some(SideWas(side)) = held.take::<SideWas>() {
+        held.insert(side);
+    }
+    held.remove::<(StatusResists, Steadied, LostTurn)>();
+}
 
 /// Keeps every holder of a status that names a
 /// [`side`](atglyph_rules::StatusDef::side) on that side, and puts each back on
@@ -2547,7 +2591,7 @@ mod tests {
         }
         let told = grip.told();
         assert_eq!(told.len(), ways.len() + 8, "each refusal told once: {told:?}");
-        assert!(told.iter().all(|g| *g == Grappled { actor: player, by: grip.grabber }), "naming who holds: {told:?}");
+        assert!(told.iter().all(|g| *g == Grappled { actor: player, by: grip.grabber, mover: player }), "naming who holds: {told:?}");
         assert!(grip.held(), "still held");
     }
 
@@ -2565,6 +2609,31 @@ mod tests {
         grip.app.update();
         assert_eq!(grip.now(), now + 2 * BASE_ACTION_COST, "and a wait for another");
         assert!(grip.held() && grip.told().is_empty(), "held, and nothing refused");
+    }
+
+    /// A grappled ally is held from a swap too: the player bumping it, with
+    /// swapping allowed, changes places with nobody, spends no time, and is
+    /// told who holds the ally.
+    #[test]
+    fn a_grappled_ally_is_not_swapped_with() {
+        let mut grip = Grip::new();
+        let (player, ally, grabber, start) = (grip.player, grip.ally, grip.grabber, grip.start);
+        let here = grip.app.world().resource::<WorldMap>().current();
+        grip.app.world_mut().write_message(crate::places::WarpRequest {
+            actor: grabber,
+            to: crate::places::Destination::Place { map: here, arrive: crate::places::Arrive::At(start.offset(-2, 0)) },
+            after: None,
+        });
+        grip.app.update();
+        grip.app.world_mut().write_message(ApplyStatus { target: ally, status: grip.grabbed, turns: 20, by: Some(grabber), held_by: None });
+        grip.app.update();
+        assert!(grip.app.world().get::<ActiveStatuses>(ally).unwrap().has(grip.grabbed), "the ally is held");
+        let now = grip.now();
+        grip.press(Intent::new(player, Bump(Direction::West)));
+        assert_eq!((grip.at(player), grip.at(ally)), (start, start.offset(-1, 0)), "nobody changed places");
+        assert_eq!(grip.now(), now, "and it cost nothing");
+        assert!(grip.app.world().get::<MyTurn>(player).is_some(), "the turn is kept");
+        assert_eq!(grip.told(), vec![Grappled { actor: ally, by: grabber, mover: player }], "told who holds the ally");
     }
 
     /// A grapple ends the pass its grappler is no longer there to hold: the
@@ -2652,7 +2721,7 @@ mod tests {
             grip.app.update();
             if grappled {
                 assert_eq!((grip.at(player), grip.now()), (start, now), "held, it went nowhere, for nothing");
-                assert_eq!(grip.told(), vec![Grappled { actor: player, by: grip.grabber }], "and was told who holds it");
+                assert_eq!(grip.told(), vec![Grappled { actor: player, by: grip.grabber, mover: player }], "and was told who holds it");
             } else {
                 assert_eq!(grip.at(player), beyond, "free, it went through");
             }

@@ -154,7 +154,7 @@ pub enum Aim {
 A closed enum, deliberately, and the reason is worth stating because the plan forbids closed taxonomies for content.
 This is not content.
 It enumerates the questions the engine's own faction matrix can answer about a cell, the same way `TargetMode` enumerates the shapes its own geometry can draw.
-Two values ask after allies because the matrix cannot say whether the user counts as its own: a haste for the rest of a band must never land on whoever casts it, and a mending spray should.
+Two values ask after allies because the matrix cannot say whether the user counts as its own: a boon for the rest of a band must never land on whoever casts it, and a mending spray should.
 `Ally` once counted the user, and a game that meant the user too now writes `AllyOrSelf`.
 Another kind of thing to aim at would mean the relation matrix had grown another answer.
 

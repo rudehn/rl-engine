@@ -268,6 +268,9 @@ pub enum Phrase {
     YouSwapWith,
     /// You tried to step or swap and someone holds you in place.
     HoldsYou,
+    /// You tried to swap with someone, and someone else holds them in
+    /// place.
+    HoldsThem,
     /// Someone noticed you.
     NoticesYou,
     /// You used an ability on nobody in particular, or aimed it at the
@@ -976,11 +979,13 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
             rows.push(say(Phrase::YouSwapWith, Some(s.actor), Some(s.with)));
         }
     }
-    // Why the player's step came to nothing, once a press; anyone else's
-    // refusal is a wait nobody needs told.
+    // Why the player's step or swap came to nothing, once a press; anyone
+    // else's refusal is a wait nobody needs told.
     for g in heard.grappled.read() {
         if witness.is_you(g.actor) {
             rows.push(say(Phrase::HoldsYou, Some(g.by), Some(g.actor)));
+        } else if witness.is_you(g.mover) {
+            rows.push(say(Phrase::HoldsThem, Some(g.by), Some(g.actor)));
         }
     }
     for d in heard.doors.read() {
@@ -1427,7 +1432,7 @@ pub struct Phrasebook {
 impl Default for Phrasebook {
     fn default() -> Self {
         use Phrase::*;
-        let table: [(Phrase, &str, ToneId); 108] = [
+        let table: [(Phrase, &str, ToneId); 109] = [
             (YouHit, "You hit {whom} for {n}.", Tones::HIT),
             (YouHitNothing, "You hit {whom}, to no effect.", Tones::MUTED),
             (HitsYou, "{Who} hits you for {n}.", Tones::BAD),
@@ -1527,6 +1532,7 @@ impl Default for Phrasebook {
             (YouBumpInto, "{Whom} is in the way.", Tones::MUTED),
             (YouSwapWith, "You change places with {whom}.", Tones::MUTED),
             (HoldsYou, "{Who} holds you.", Tones::BAD),
+            (HoldsThem, "{Who} holds {whom}.", Tones::BAD),
             (NoticesYou, "{Who} notices you.", Tones::NOTICE),
             (YouUse, "You use {named}.", Tones::TEXT),
             (YouUseOn, "You use {named} on {whom}.", Tones::TEXT),
@@ -3122,7 +3128,8 @@ mod tests {
 
     /// A grappled player's every refused press says who holds it, once a
     /// press, three in a row folding into one line; a monster's refused
-    /// step is told nothing, and striking the grappler is told as a blow.
+    /// step is told nothing, striking the grappler is told as a blow, and a
+    /// swap of the player's refused for the other being held says who holds it.
     #[test]
     fn a_refused_move_says_who_holds_you() {
         let mut stage = Stage::new_with(NarratorPlugin::default(), |app| {
@@ -3136,7 +3143,7 @@ mod tests {
         stage.app.world_mut().write_message(ApplyStatus { target: player, status: grabbed, turns: 20, by: Some(zombie), held_by: None });
         stage.tick();
         // A monster's refusal, as the resolver writes it, is nobody's news.
-        stage.app.world_mut().write_message(Grappled { actor: rat, by: zombie });
+        stage.app.world_mut().write_message(Grappled { actor: rat, by: zombie, mover: rat });
         for _ in 0..3 {
             stage.app.world_mut().write_message(Intent::new(player, Bump(atglyph_core::Direction::South)));
             stage.tick();
@@ -3146,6 +3153,11 @@ mod tests {
         stage.app.world_mut().write_message(Intent::new(player, Bump(atglyph_core::Direction::East)));
         stage.tick();
         assert!(spoken(&stage, &["You hit"]).iter().any(|t| t.starts_with("You hit the zombie")), "{:?}", lines(&stage));
+        // The player's swap with one held, as the resolver writes it, says
+        // who holds that one.
+        stage.app.world_mut().write_message(Grappled { actor: rat, by: zombie, mover: player });
+        stage.tick();
+        assert!(spoken(&stage, &["The zombie holds the rat."]).len() == 1, "{:?}", lines(&stage));
     }
 
     /// A cloud keeps its status on whoever breathes it by putting it on

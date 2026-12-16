@@ -101,7 +101,7 @@ pub struct RisesAfter(pub u16);
 /// how many it lies before it rises.
 ///
 /// Counted once a turn of the clock, a hundred of its time, as a status
-/// is, and only on the map the player is on, so bones left on another
+/// is, and only on the map the player is on, so a body left on another
 /// floor are where they were when the player comes back and nothing
 /// stands up on a map that is not loaded. A foe of its side on its cell at
 /// the end of any pass scatters it ([`Scattered`]); anyone else there when
@@ -585,10 +585,10 @@ type Lying = (Entity, &'static mut Rising, &'static Remains, &'static Position, 
 /// In [`TurnSet::React`](crate::plugin::TurnSet::React), after its
 /// settling and its statuses, once the pass's steps, swaps, knocks, blinks,
 /// falls and warps have all landed and its doors, tiles and sides stand as
-/// they will, so whoever stands on the bones at the end of the pass is
+/// they will, so whoever stands on the body at the end of the pass is
 /// asked however they got there, and a foe can never stand there through a
 /// pass and hold the rise without scattering it. The scattering is asked
-/// first, so a foe arriving the pass the bones come due scatters them
+/// first, so a foe arriving the pass the body comes due scatters it
 /// rather than being stood up beside.
 ///
 /// Its side is the one its twin had, which is the side it died on: a
@@ -598,7 +598,7 @@ type Lying = (Entity, &'static mut Rising, &'static Remains, &'static Position, 
 /// whoever stands there only holds it. Anyone else on the cell, anything
 /// there that blocks, and a cell that has come to block, holds a rise that
 /// is due: it waits there rather than letting [`revive`] stand it up
-/// beside its cell, since a pile of bones getting up a cell away reads as
+/// beside its cell, since remains getting up a cell away read as
 /// something else. Of two due on one cell, the first laid down rises and
 /// the other waits under it.
 pub(crate) fn settle_rises(
@@ -661,7 +661,7 @@ impl Treading<'_, '_> {
 
     /// Every living actor on the map the player is on, by the cell it
     /// stands on, with its side: gathered once a pass, so a pass with
-    /// many bones and many actors reads each actor once. A `BTreeMap`,
+    /// many bodies and many actors reads each actor once. A `BTreeMap`,
     /// for an order that is the same every run.
     fn by_cell(&self) -> std::collections::BTreeMap<Point, Vec<(Entity, Option<atglyph_rules::FactionId>)>> {
         let mut cells: std::collections::BTreeMap<Point, Vec<_>> = std::collections::BTreeMap::new();
@@ -686,9 +686,9 @@ impl Treading<'_, '_> {
     }
 }
 
-/// Stands a due body up with its twin's most health, and says so; one
-/// that cannot be stood up rises no more, rather than being tried and
-/// warned of every pass.
+/// Stands a due body up with its twin's most health and none of the
+/// statuses it died with, and says so; one that cannot be stood up rises
+/// no more, rather than being tried and warned of every pass.
 fn rise(world: &mut World, body: Entity) {
     // Despawned or taken up by a game since the pass queued this: nothing
     // to stand up, and nothing to warn of.
@@ -697,6 +697,9 @@ fn rise(world: &mut World, body: Entity) {
     }
     let most = world.get::<RevivalTwin>(body).and_then(|t| world.get::<Health>(t.0)).map_or(1, |h| h.max);
     if revive(world, body, most) {
+        // With none of the statuses it died with, as a continued run's
+        // body rises, its twin taken from it made alive again.
+        crate::status::strip(world, body);
         world.write_message(Rose { body });
     } else if let Ok(mut lying) = world.get_entity_mut(body) {
         lying.remove::<Rising>();
@@ -1465,6 +1468,44 @@ mod tests {
         assert_eq!(world.get::<Health>(body).map(|h| (h.current, h.max)), Some((4, 4)), "with its twin's most health");
         assert_eq!(world.get::<Position>(body).map(|p| p.0), Some(at), "where it lay");
         assert_eq!(rise_log(&app), (vec![body], vec![body], vec![]), "told as a rise and as a revival, once");
+    }
+
+    /// A body that died with statuses on rises with none: not what one
+    /// lent its stats, nor the side one turned it to, as a continued run's
+    /// body, whose twin is taken from it alive again, rises with none.
+    #[test]
+    fn a_body_rises_with_no_statuses() {
+        let (mut app, start, sides) = arena();
+        app.init_resource::<RiseLog>().add_systems(Last, log_rises);
+        let stats = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatDef::new("armor", 0)]).unwrap();
+        let armor = stats.expect("armor");
+        let statuses = atglyph_rules::Registry::from_defs(vec![
+            atglyph_rules::StatusDef::new("hearty").modifies(armor, atglyph_rules::Op::Add(3)),
+            atglyph_rules::StatusDef::new("turned").sides_with(sides.ours),
+        ])
+        .unwrap();
+        let (hearty, turned) = (statuses.expect("hearty"), statuses.expect("turned"));
+        {
+            let mut registries = app.world_mut().resource_mut::<crate::Registries>();
+            registries.stats = stats.clone();
+            registries.statuses = statuses;
+        }
+        let player = watcher(&mut app, start, sides);
+        let body = victim(&mut app, start.offset(2, 0), sides, false);
+        app.world_mut().entity_mut(body).insert(LeavesRemains::rising(1));
+        for status in [hearty, turned] {
+            app.world_mut().write_message(crate::status::ApplyStatus { target: body, status, turns: 50, by: None, held_by: None });
+        }
+        app.update();
+        assert_eq!(app.world().get::<Faction>(body), Some(&Faction(sides.ours)), "turned while it lived");
+        kill(&mut app, body, sides);
+        take_a_turn(&mut app, player);
+        let world = app.world();
+        assert_eq!(rise_log(&app).0, vec![body], "it rose");
+        assert_eq!(world.get::<crate::status::ActiveStatuses>(body).map(|s| s.iter().count()), Some(0), "with no status on it");
+        assert_eq!(world.get::<crate::status::StatBlock>(body).unwrap().value(armor, &stats), 0, "nor what one lent it");
+        assert_eq!(world.get::<Faction>(body), Some(&Faction(sides.theirs)), "and on its own side");
+        assert!(world.get::<crate::status::SideWas>(body).is_none(), "with no side to go back to");
     }
 
     /// A foe of the body's side on its cell scatters it, however it got

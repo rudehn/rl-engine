@@ -41,7 +41,7 @@ use crate::tag::TagId;
 /// forbids: it enumerates the questions the faction matrix can answer
 /// about a cell, the way [`TargetMode`] enumerates the shapes the geometry
 /// can draw. Two values ask after allies because the matrix cannot say
-/// whether the user counts as its own: a haste for the rest of a band must
+/// whether the user counts as its own: a boon for the rest of a band must
 /// never land on whoever casts it, and a mending spray should. Another
 /// value would mean [`Relation`] had grown a fourth.
 ///
