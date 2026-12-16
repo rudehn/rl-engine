@@ -140,8 +140,10 @@ pub enum Aim {
     SelfOnly,
     /// Something the relation matrix calls hostile.
     Foe,
-    /// Something it calls friendly, the user included.
+    /// Something it calls friendly, never the user.
     Ally,
+    /// Something it calls friendly, the user included.
+    AllyOrSelf,
     /// A cell, whoever is standing on it.
     Ground,
     /// Any actor.
@@ -152,7 +154,9 @@ pub enum Aim {
 A closed enum, deliberately, and the reason is worth stating because the plan forbids closed taxonomies for content.
 This is not content.
 It enumerates the questions the engine's own faction matrix can answer about a cell, the same way `TargetMode` enumerates the shapes its own geometry can draw.
-Adding a sixth kind of thing to aim at would mean the relation matrix had grown a sixth answer.
+Two values ask after allies because the matrix cannot say whether the user counts as its own: a haste for the rest of a band must never land on whoever casts it, and a mending spray should.
+`Ally` once counted the user, and a game that meant the user too now writes `AllyOrSelf`.
+Another kind of thing to aim at would mean the relation matrix had grown another answer.
 
 `Aim` is what lets a mind fire an ability it cannot understand: score a footprint by how many foes it covers, or how many hurt allies, and the tactic never asks what the ability does.
 
@@ -252,7 +256,7 @@ So adding an ability is editing one file, and a game may ship five hundred witho
 //
 // Every field (the ones marked "optional" may be left out):
 //   name:      unique, referred to by items' `grants`, by affixes and by monsters
-//   aim:       what it wants under it: Foe (default) | Ally | SelfOnly | Ground | Anyone
+//   aim:       what it wants under it: Foe (default) | Ally | AllyOrSelf | SelfOnly | Ground | Anyone
 //   mode:      the shape: Own | Adjacent | Bolt(range) | Ball(range, radius) |
 //              Beam(range) | Ray(range) | Cone(length)
 //   sight:     optional; whether the aim must be a cell the user can see (default true)
@@ -375,8 +379,8 @@ Rebuilding rather than editing means an unequipped wand takes its ability with i
 A new tactic in `atglyph-rules::ai::tactics`, sitting wherever the game's brain puts it.
 
 The engine filters first, in tier 2: before the brain runs, the actor's usable abilities are narrowed to those that pass the gate, are affordable and are off cooldown, and the survivors are handed to the snapshot as `(AbilityId, Aim, TargetMode)`.
-The tactic then scores each against what the actor can see - foes covered for `Aim::Foe`, hurt allies for `Aim::Ally`, self for `SelfOnly` - and returns the best, or nothing.
-Who a footprint catches is `Aim::hits` and what is worth catching `Aim::worth_aiming_at`, the rules the resolver lands the use with, so a hurt caster points a heal at itself and a foe-aimed burst over an ally costs the mind nothing.
+The tactic then scores each against what the actor can see - foes covered for `Aim::Foe`, hurt allies for `Aim::Ally`, hurt allies and self for `Aim::AllyOrSelf`, self for `SelfOnly` - and returns the best, or nothing.
+Who a footprint catches is `Aim::hits` and what is worth catching `Aim::worth_aiming_at`, the rules the resolver lands the use with, so a hurt caster points a heal aimed `AllyOrSelf` at itself, never one aimed `Ally`, and a foe-aimed burst over an ally costs the mind nothing.
 
 `Decision` gains one variant, `Ability { id, aim }`, for the same reason `Attack` is one: it is an action the engine owns and resolves.
 Nothing about a game's own choice changes, and a game's own ability-like tactic keeps working through `Decision::Own`.

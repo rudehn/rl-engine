@@ -3,7 +3,7 @@
 //
 // Every field (the ones marked "optional" may be left out):
 //   name:      unique across every set, since all five load into one registry
-//   aim:       Foe (default) | Ally | SelfOnly | Ground | Anyone
+//   aim:       Foe (default) | Ally | AllyOrSelf | SelfOnly | Ground | Anyone
 //   mode:      Own | Adjacent | Bolt(range:) | Ball(range:, radius:) |
 //              Beam(range:) | Ray(range:) | Cone(length:)
 //   sight:     optional; whether the aim must be a cell the user can see (default true)

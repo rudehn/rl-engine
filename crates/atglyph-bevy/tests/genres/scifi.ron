@@ -21,7 +21,7 @@
     ),
     (
         name: "medspray",
-        aim: Ally,
+        aim: AllyOrSelf,
         mode: Adjacent,
         costs: [Pool("power", 4)],
         effects: [(kind: "Mend", args: (roll: "2d4"))],

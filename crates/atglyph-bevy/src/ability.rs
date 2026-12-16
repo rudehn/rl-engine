@@ -547,7 +547,7 @@ impl Bystanders<'_, '_> {
             // Whatever the shape, the only one it wants is the one using it.
             targets.push(user);
         } else {
-            let help = targeting.aim == Aim::Ally;
+            let help = matches!(targeting.aim, Aim::Ally | Aim::AllyOrSelf);
             for cell in &cells {
                 for who in occupancy.at(*cell) {
                     let spared = !help && self.spares(user, *who);
@@ -622,7 +622,7 @@ impl Bystanders<'_, '_> {
             let thrown = match targeting.aim {
                 Aim::Foe => true,
                 Aim::Ground | Aim::Anyone => self.relation(user, target) == Some(Relation::Hostile),
-                Aim::Ally | Aim::SelfOnly => false,
+                Aim::Ally | Aim::AllyOrSelf | Aim::SelfOnly => false,
             };
             // At the default chance the roll is `random_bool(0.5)` exactly,
             // so a body inserted as `Reflects::default()` draws as the unit
@@ -1372,7 +1372,7 @@ mod tests {
     ),
     (
         name: "mend",
-        aim: Ally,
+        aim: AllyOrSelf,
         mode: Own,
         effects: [(kind: "Mend", args: (roll: "5"))],
     ),
@@ -1414,6 +1414,12 @@ mod tests {
         name: "bless",
         aim: Ally,
         mode: Bolt(range: 6),
+        effects: [(kind: "Inflict", args: (status: "hearty", turns: 4))],
+    ),
+    (
+        name: "rally",
+        aim: Ally,
+        mode: Ball(range: 6, radius: 1),
         effects: [(kind: "Inflict", args: (status: "hearty", turns: 4))],
     ),
     (
@@ -2613,6 +2619,27 @@ mod tests {
         assert!(!waits_out(&mut app, me, them), "it can never be given it");
         app.world_mut().entity_mut(ally).remove::<crate::status::StatusImmunities>();
         assert!(waits_out(&mut app, me, them), "whole, and lacking it, it is given it");
+    }
+
+    /// A boon aimed at allies alone is never cast with no ally in reach,
+    /// though its caster lacks it and a burst on its own cell would reach
+    /// it, and with an ally in reach is cast on the ally and not its
+    /// caster beside it.
+    #[test]
+    fn an_ally_boon_with_no_ally_in_reach_is_not_cast() {
+        let (mut app, me, them) = foreseeing(&["rally"]);
+        let hearty = Content::new().statuses.expect("hearty");
+        let holds = |app: &App, who| app.world().get::<ActiveStatuses>(who).is_some_and(|a| a.0.has(hearty));
+        assert!(!waits_out(&mut app, me, them), "alone, it keeps the boon to itself");
+        assert!(!holds(&app, them), "and never gives it itself");
+        let start = app.world().get::<Position>(me).unwrap().0;
+        let ally = {
+            let us = Faction(atglyph_rules::FactionId::from_raw(1));
+            app.world_mut().spawn((Actor, Blocks, Position(start.offset(5, 0)), Health::full(20), us)).id()
+        };
+        settle(&mut app);
+        assert!(waits_out(&mut app, me, them), "with an ally in reach, it casts");
+        assert!(holds(&app, ally) && !holds(&app, them), "on the ally");
     }
 
     /// What an ability is foreseen to do an actor good is read off the

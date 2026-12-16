@@ -278,6 +278,7 @@ pub(crate) fn reach(aim: Aim, mode: TargetMode) -> String {
         Aim::SelfOnly => "on yourself",
         Aim::Foe => "at a foe",
         Aim::Ally => "at an ally",
+        Aim::AllyOrSelf => "at an ally or yourself",
         Aim::Ground => "at the ground",
         Aim::Anyone => "at anyone",
     };
@@ -567,6 +568,8 @@ mod tests {
         assert_eq!(reach(Aim::Foe, TargetMode::Ball { range: 8, radius: 2 }), "at a foe, a burst of 2 around a point up to 8 away");
         assert_eq!(reach(Aim::Anyone, TargetMode::Ray { range: 6 }), "at anyone, a line through all in its way out to 6");
         assert_eq!(reach(Aim::SelfOnly, TargetMode::Own), "on yourself");
+        assert_eq!(reach(Aim::Ally, TargetMode::Bolt { range: 6 }), "at an ally, a bolt up to 6 away");
+        assert_eq!(reach(Aim::AllyOrSelf, TargetMode::Adjacent), "at an ally or yourself, beside you");
         assert_eq!(reach(Aim::Ground, TargetMode::Bolt { range: 7 }), "at the ground, a bolt up to 7 away");
         assert_eq!(reach(Aim::Foe, TargetMode::Adjacent), "at a foe, beside you");
     }

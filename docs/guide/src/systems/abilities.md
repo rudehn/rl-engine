@@ -151,7 +151,7 @@ An ability is a line of RON naming its aim, its shape, what it costs, how long i
 //   description: optional; what it is, in a sentence, for the knack list
 //   look:        optional; what flies and bursts: a look's name from a looks
 //                file, or (glyph:, color: (r:, g:, b:))
-//   aim:         Foe (default) | Ally | SelfOnly | Ground | Anyone
+//   aim:         Foe (default) | Ally | AllyOrSelf | SelfOnly | Ground | Anyone
 //   mode:        Own | Adjacent | Bolt(range:) | Ball(range:, radius:) |
 //                Beam(range:) | Ray(range:) | Cone(length:)
 //   costs:       optional; this one costs no pool, only the wait

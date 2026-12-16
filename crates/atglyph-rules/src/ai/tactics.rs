@@ -1179,7 +1179,7 @@ fn footprint_worth<A: Copy>(aim: Aim, cells: &[Point], snapshot: &Snapshot<A>) -
         }
         if aim.worth_aiming_at(Some(relation), is_user, actor.is_hurt(), None) {
             worth += 1;
-        } else if aim != Aim::Ally {
+        } else if !matches!(aim, Aim::Ally | Aim::AllyOrSelf) {
             harm += 1;
         }
     }
@@ -1486,10 +1486,11 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
 /// engine cannot know what a thing does, so a pointed use is scored by who
 /// its footprint would land on, and the one thing a mind is told of a use
 /// is whether it mends. Only two aims say enough to point by:
-/// [`Aim::Foe`], meant for foes, and [`Aim::Ally`] on a thing that mends,
-/// meant for allies. One aimed at anyone says nothing of whether it helps
-/// or harms whoever it lands on, and a wand that copies what it strikes is
-/// aimed at anyone like one that sends it away; one aimed at the ground may
+/// [`Aim::Foe`], meant for foes, and [`Aim::Ally`] or [`Aim::AllyOrSelf`]
+/// on a thing that mends, meant for allies. One aimed at anyone says
+/// nothing of whether it helps or harms whoever it lands on, and a wand
+/// that copies what it strikes is aimed at anyone like one that sends it
+/// away; one aimed at the ground may
 /// carry its user to the cell, as a blink does, which no tactic has
 /// weighed. An ability's author chose to give it to the mind; a thing a
 /// mind picked up nobody chose for it. What it chooses is answered by
@@ -1544,7 +1545,7 @@ impl<A: Copy> Tactic<A> for UseCarried {
         // two runs of one seed agree.
         let mut best: Option<(i32, A, Point)> = None;
         for (item, thing) in carried() {
-            let pointable = |t: &Targeting| t.aim == Aim::Foe || (t.aim == Aim::Ally && thing.mends);
+            let pointable = |t: &Targeting| t.aim == Aim::Foe || (matches!(t.aim, Aim::Ally | Aim::AllyOrSelf) && thing.mends);
             let Some(targeting) = thing.targeting.filter(pointable) else { continue };
             if let Some((score, at)) = best_aim(targeting, ctx)
                 && best.is_none_or(|(b, _, _)| score > b)
@@ -2918,10 +2919,10 @@ mod tests {
         let Some(Decision::Ability { aim, .. }) = UseAbility::default().evaluate(&mut ctx) else { panic!("expected an ability") };
         assert_eq!(aim, Point::new(3, 8));
 
-        // Hurt and alone, with a spray aimed at allies: the one ally in
-        // reach is itself.
+        // Hurt and alone, with a spray aimed at allies or the user: the one
+        // ally in reach is itself.
         let mut hurt = Snapshot::alone(view(1, 0, 5, 4));
-        hurt.uses = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
+        hurt.uses = vec![usable(0, Aim::AllyOrSelf, atglyph_grid::TargetMode::Adjacent)];
         let mut ctx = TacticCtx {
             snapshot: &hurt,
             fields: &mut NoFields,
@@ -2935,9 +2936,24 @@ mod tests {
         };
         assert_eq!(UseAbility::default().evaluate(&mut ctx), Some(Decision::Ability { ability: Id::from_raw(0), aim: Point::new(0, 5) }));
 
+        // Aimed at allies alone, the user is no fallback.
+        hurt.uses = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
+        let mut ctx = TacticCtx {
+            snapshot: &hurt,
+            fields: &mut NoFields,
+            can_step: &can_step,
+            blocks_shot: &nothing_blocks,
+            blocks_burst: &|_| false,
+            bounds: arena(),
+            predict_at: &NoPredictAt,
+            sees: &|_| true,
+            rng: &mut rng,
+        };
+        assert_eq!(UseAbility::default().evaluate(&mut ctx), None, "a spray for allies alone does not mend its user");
+
         // Whole again, there is nothing to mend.
         let mut whole = Snapshot::alone(view(1, 0, 5, 10));
-        whole.uses = vec![usable(0, Aim::Ally, atglyph_grid::TargetMode::Adjacent)];
+        whole.uses = vec![usable(0, Aim::AllyOrSelf, atglyph_grid::TargetMode::Adjacent)];
         let mut ctx = TacticCtx {
             snapshot: &whole,
             fields: &mut NoFields,
@@ -4380,7 +4396,8 @@ mod tests {
         let mut s = Snapshot::alone(view(1, 0, 5, 10));
         s.enemies = vec![view(2, 4, 5, 10)];
         s.allies = vec![view(3, 0, 7, 4)];
-        for (aim, mends) in [(Aim::Anyone, false), (Aim::Anyone, true), (Aim::Ground, false), (Aim::Ground, true), (Aim::Ally, false)] {
+        for (aim, mends) in [(Aim::Anyone, false), (Aim::Anyone, true), (Aim::Ground, false), (Aim::Ground, true), (Aim::Ally, false), (Aim::AllyOrSelf, false)]
+        {
             s.uses = vec![carried(42, pointed(bolt, aim), mends)];
             assert_eq!(use_carried(UseCarried::default(), &s, &nothing_blocks), None, "{aim:?}, mends {mends}");
         }

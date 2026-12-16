@@ -40,7 +40,10 @@ use crate::tag::TagId;
 /// A closed set, deliberately, and not the closed taxonomy the plan
 /// forbids: it enumerates the questions the faction matrix can answer
 /// about a cell, the way [`TargetMode`] enumerates the shapes the geometry
-/// can draw. A sixth value would mean [`Relation`] had grown a fourth.
+/// can draw. Two values ask after allies because the matrix cannot say
+/// whether the user counts as its own: a haste for the rest of a band must
+/// never land on whoever casts it, and a mending spray should. Another
+/// value would mean [`Relation`] had grown a fourth.
 ///
 /// It exists so a mind can fire an ability it cannot understand. A tactic
 /// scores a footprint by how many of the right things are in it and never
@@ -52,8 +55,11 @@ pub enum Aim {
     /// Something the relation matrix calls hostile.
     #[default]
     Foe,
-    /// Something it calls allied, the user included.
+    /// Something it calls allied, never the user. Not chosen and not cast
+    /// with no ally in reach, since the user is no fallback.
     Ally,
+    /// Something it calls allied, the user included as its own ally.
+    AllyOrSelf,
     /// A cell, whoever happens to be on it.
     Ground,
     /// Any actor at all.
@@ -69,7 +75,7 @@ impl Aim {
             (Aim::SelfOnly, _) => false,
             (_, None) => false,
             (Aim::Foe, Some(r)) => r == Relation::Hostile,
-            (Aim::Ally, Some(r)) => r == Relation::Allied,
+            (Aim::Ally | Aim::AllyOrSelf, Some(r)) => r == Relation::Allied,
             (Aim::Anyone, Some(_)) => true,
         }
     }
@@ -85,13 +91,15 @@ impl Aim {
     ///
     /// `relation` is how the actor stands to the user, `None` when either
     /// takes no side. The user is its own ally whatever the matrix says, so
-    /// a spray aimed at allies mends whoever sprays it and a burst on the
-    /// ground burns whoever stands in it, the thrower included, while an
-    /// ability aimed at a foe never catches its user. One rule for the
-    /// resolver, the preview and the mind that scores a footprint.
+    /// a spray aimed at allies or the user mends whoever sprays it and a
+    /// burst on the ground burns whoever stands in it, the thrower
+    /// included, while an ability aimed at a foe, or at allies alone, never
+    /// catches its user. One rule for the resolver, the preview and the
+    /// mind that scores a footprint.
     pub fn hits(self, relation: Option<Relation>, is_user: bool) -> bool {
         match self {
             Aim::SelfOnly => is_user,
+            Aim::Ally if is_user => false,
             _ => self.wants(if is_user { Some(Relation::Allied) } else { relation }),
         }
     }
@@ -112,7 +120,7 @@ impl Aim {
     pub fn worth_aiming_at(self, relation: Option<Relation>, is_user: bool, hurt: bool, helped: Option<bool>) -> bool {
         match self {
             Aim::SelfOnly => is_user,
-            Aim::Ally => helped.unwrap_or(hurt) && self.hits(relation, is_user),
+            Aim::Ally | Aim::AllyOrSelf => helped.unwrap_or(hurt) && self.hits(relation, is_user),
             Aim::Foe | Aim::Ground | Aim::Anyone => !is_user && relation == Some(Relation::Hostile),
         }
     }
@@ -131,7 +139,7 @@ impl Aim {
         match self {
             Aim::SelfOnly => false,
             Aim::Ground => !is_user,
-            Aim::Foe | Aim::Ally | Aim::Anyone => actor && self.hits(relation, is_user),
+            Aim::Foe | Aim::Ally | Aim::AllyOrSelf | Aim::Anyone => actor && self.hits(relation, is_user),
         }
     }
 }
@@ -797,6 +805,8 @@ mod tests {
         assert_eq!(bolt.targeting, Some(Targeting { mode: TargetMode::Bolt { range: 7 }, aim: Aim::Foe, sight: true }));
         let lob = read(r#"(on: "use", targeting: (mode: Ball(range: 5, radius: 1), aim: Ground, sight: false))"#);
         assert_eq!(lob.targeting, Some(Targeting { mode: TargetMode::Ball { range: 5, radius: 1 }, aim: Aim::Ground, sight: false }));
+        let mend = |aim: &str| read(&format!(r#"(on: "use", targeting: (mode: Bolt(range: 7), aim: {aim}))"#)).targeting.map(|t| t.aim);
+        assert_eq!((mend("Ally"), mend("AllyOrSelf")), (Some(Aim::Ally), Some(Aim::AllyOrSelf)), "an ally, or an ally or the user");
         assert!(parse(r#"(on: "use", targeting: (mode: Bolt(range: 7), aimm: Ally))"#).is_err(), "a misspelt word in a targeting is an error, not a foe");
         assert!(parse(r#"(on: "use", aim: (mode: Bolt(range: 7)))"#).is_err(), "and a misspelt word on the trigger, not a use that lands on its user");
     }
@@ -998,7 +1008,7 @@ mod tests {
         assert!(Aim::Foe.wants(Some(Relation::Hostile)));
         assert!(!Aim::Foe.wants(Some(Relation::Allied)));
         assert!(!Aim::Foe.wants(None), "an empty cell is not a foe");
-        assert!(Aim::Ally.wants(Some(Relation::Allied)));
+        assert!(Aim::AllyOrSelf.wants(Some(Relation::Allied)));
         assert!(Aim::Anyone.wants(Some(Relation::Neutral)));
         assert!(Aim::Ground.wants(None), "a cell is a target in itself");
         assert!(!Aim::SelfOnly.wants(Some(Relation::Hostile)));
@@ -1007,8 +1017,22 @@ mod tests {
     }
 
     #[test]
+    fn an_ally_aim_never_counts_its_user() {
+        assert!(!Aim::Ally.hits(None, true), "an ally, never the one aiming");
+        assert!(Aim::AllyOrSelf.hits(None, true), "where the user is its own ally");
+        assert!(Aim::Ally.hits(Some(Relation::Allied), false));
+        assert!(!Aim::Ally.cycles_to(Some(Relation::Allied), true, true), "nor does the cursor stop on the user");
+    }
+
+    #[test]
+    fn an_ally_aim_is_not_worth_its_hurt_user() {
+        assert!(!Aim::Ally.worth_aiming_at(None, true, true, None));
+        assert!(Aim::AllyOrSelf.worth_aiming_at(None, true, true, None));
+    }
+
+    #[test]
     fn the_user_stands_in_its_own_footprint_as_its_own_ally() {
-        assert!(Aim::Ally.hits(Some(Relation::Hostile), true), "an ally to itself whatever the matrix says");
+        assert!(Aim::AllyOrSelf.hits(Some(Relation::Hostile), true), "an ally to itself whatever the matrix says");
         assert!(Aim::Ground.hits(None, true), "the ground does not step aside for the thrower");
         assert!(Aim::Anyone.hits(None, true));
         assert!(!Aim::Foe.hits(None, true), "a foe-aimed shape never catches its user");
@@ -1019,14 +1043,14 @@ mod tests {
 
     #[test]
     fn what_is_worth_aiming_at_is_always_something_the_footprint_hits() {
-        assert!(Aim::Ally.worth_aiming_at(None, true, true, None), "a hurt user mends itself");
-        assert!(!Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, false, None), "a whole ally is not worth a heal");
-        assert!(Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, false, Some(true)), "but is worth a boon it lacks");
-        assert!(!Aim::Ally.worth_aiming_at(Some(Relation::Allied), false, true, Some(false)), "and a hurt one nothing would help is not worth either");
+        assert!(Aim::AllyOrSelf.worth_aiming_at(None, true, true, None), "a hurt user mends itself");
+        assert!(!Aim::AllyOrSelf.worth_aiming_at(Some(Relation::Allied), false, false, None), "a whole ally is not worth a heal");
+        assert!(Aim::AllyOrSelf.worth_aiming_at(Some(Relation::Allied), false, false, Some(true)), "but is worth a boon it lacks");
+        assert!(!Aim::AllyOrSelf.worth_aiming_at(Some(Relation::Allied), false, true, Some(false)), "and a hurt one nothing would help is not worth either");
         assert!(Aim::Ground.worth_aiming_at(Some(Relation::Hostile), false, false, None));
         assert!(!Aim::Ground.worth_aiming_at(Some(Relation::Allied), false, true, None), "an ally is hit only by mistake");
         assert!(!Aim::Anyone.worth_aiming_at(None, true, true, None), "and so is the thrower");
-        for aim in [Aim::SelfOnly, Aim::Foe, Aim::Ally, Aim::Ground, Aim::Anyone] {
+        for aim in [Aim::SelfOnly, Aim::Foe, Aim::Ally, Aim::AllyOrSelf, Aim::Ground, Aim::Anyone] {
             for relation in [None, Some(Relation::Hostile), Some(Relation::Neutral), Some(Relation::Allied)] {
                 for (is_user, hurt) in [(false, false), (false, true), (true, false), (true, true)] {
                     if aim.worth_aiming_at(relation, is_user, hurt, None) {
@@ -1039,7 +1063,7 @@ mod tests {
 
     #[test]
     fn cycling_stops_on_whatever_an_aim_opens_on_and_an_aim_at_the_ground_on_anything() {
-        for aim in [Aim::Foe, Aim::Ally, Aim::Ground, Aim::Anyone] {
+        for aim in [Aim::Foe, Aim::Ally, Aim::AllyOrSelf, Aim::Ground, Aim::Anyone] {
             for relation in [None, Some(Relation::Hostile), Some(Relation::Neutral), Some(Relation::Allied)] {
                 for (is_user, hurt) in [(false, false), (false, true), (true, false), (true, true)] {
                     if aim.worth_aiming_at(relation, is_user, hurt, None) {
@@ -1051,8 +1075,8 @@ mod tests {
         assert!(Aim::Ground.cycles_to(None, false, false), "a thing lying about, for an aim at the ground");
         assert!(!Aim::Ground.cycles_to(Some(Relation::Hostile), true, true), "but never the user");
         assert!(!Aim::Foe.cycles_to(None, false, false), "an aim at foes has no use for things");
-        assert!(Aim::Ally.cycles_to(Some(Relation::Allied), false, true), "a whole ally, which it does not open on");
-        assert!(Aim::Ally.cycles_to(Some(Relation::Hostile), true, true), "and the user, its own ally");
+        assert!(Aim::AllyOrSelf.cycles_to(Some(Relation::Allied), false, true), "a whole ally, which it does not open on");
+        assert!(Aim::AllyOrSelf.cycles_to(Some(Relation::Hostile), true, true), "and the user, its own ally");
         assert!(!Aim::SelfOnly.cycles_to(None, true, true), "no cursor, nothing to cycle");
     }
 

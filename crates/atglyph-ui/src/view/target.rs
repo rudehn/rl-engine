@@ -136,7 +136,7 @@ fn foresee_aims(world: &mut World, mut seen: Local<bevy::ecs::message::MessageCu
     let actors: Vec<Entity> = query.iter(world).collect();
     if let Some(abilities) = world.get_resource::<Abilities>() {
         for (user, ability) in asked {
-            if abilities.get(ability).aim != Aim::Ally {
+            if !matches!(abilities.get(ability).aim, Aim::Ally | Aim::AllyOrSelf) {
                 continue;
             }
             for &on in &actors {
@@ -503,7 +503,7 @@ impl Aiming<'_, '_> {
                 let is_user = s.entity == user;
                 let seen = is_user || sight.is_none_or(|v| v.can_see(s.at));
                 let relation = self.bystanders.relation(user, s.entity);
-                let spared = aim != Aim::Ally && self.bystanders.spares(user, s.entity);
+                let spared = !matches!(aim, Aim::Ally | Aim::AllyOrSelf) && self.bystanders.spares(user, s.entity);
                 let takes = match pointing {
                     Pointing::Ability(_) | Pointing::Use(_) => aim.cycles_to(relation, is_user, s.actor),
                     // Something thrown or shot can be sent at anyone but
@@ -1087,13 +1087,15 @@ pub(crate) mod harness {
         }
     }
 
-    /// Two abilities: one that flies and bursts, one that wants no cursor.
+    /// The abilities a stage can arm: ones that fly and burst, one that
+    /// wants no cursor, and ones aimed at allies, with and without the user.
     pub const ABILITIES: &str = r#"[
         (name: "bolt", description: "a bolt of force", mode: Bolt(range: 6), costs: [Pool("focus", 5)], effects: [(kind: "Harm", args: (kind: "kinetic", roll: "3"))]),
         (name: "burst", aim: Ground, mode: Ball(range: 6, radius: 1), effects: [(kind: "Harm", args: (kind: "kinetic", roll: "2"))]),
         (name: "steel", aim: SelfOnly, mode: Own, effects: []),
         (name: "dear", mode: Bolt(range: 6), costs: [Pool("focus", 99)], effects: []),
-        (name: "salve", aim: Ally, mode: Ball(range: 6, radius: 1), effects: [(kind: "Mend", args: (roll: "2"))]),
+        (name: "salve", aim: AllyOrSelf, mode: Ball(range: 6, radius: 1), effects: [(kind: "Mend", args: (roll: "2"))]),
+        (name: "lift", aim: Ally, mode: Ball(range: 6, radius: 1), effects: [(kind: "Mend", args: (roll: "2"))]),
         (name: "bless", aim: Ally, mode: Bolt(range: 6), effects: [(kind: "Inflict", args: (status: "hearty", turns: 4))]),
     ]"#;
 
@@ -1187,7 +1189,6 @@ mod tests {
         befriend(&mut stage, friend);
         stage.tick();
         let at = stage.at;
-        let player = stage.player;
         let give = |stage: &mut Stage, target: Entity| {
             stage.app.world_mut().write_message(atglyph_bevy::status::ApplyStatus {
                 target,
@@ -1199,9 +1200,6 @@ mod tests {
             stage.tick();
             stage.tick();
         };
-        // The player is its own ally and is whole too: it holds the boon.
-        give(&mut stage, player);
-
         aim_at(&mut stage, bless);
         assert_eq!(stage.app.world().resource::<TargetView>().cursor, at.offset(3, 0), "the ally lacks the boon, whole as it is");
         assert!(!stage.app.world().resource::<Foreseen>().0.is_empty(), "foreseen while the cursor is up");
@@ -1211,6 +1209,42 @@ mod tests {
         give(&mut stage, friend);
         aim_at(&mut stage, bless);
         assert_eq!(stage.app.world().resource::<TargetView>().cursor, at, "holding it, nobody is worth aiming at, so it opens on the user");
+    }
+
+    /// An aim at allies or the user offers the user, hurt, before an ally;
+    /// an aim at allies alone never offers the user, opening on nobody
+    /// worth it and cycling only to the ally.
+    #[test]
+    fn the_cursor_offers_the_user_only_to_an_aim_at_allies_or_the_user() {
+        let mut stage = staged();
+        arm(&mut stage);
+        let (salve, lift) = {
+            let a = stage.app.world().resource::<Abilities>();
+            (a.expect("salve"), a.expect("lift"))
+        };
+        let player = stage.player;
+        stage.app.world_mut().get_mut::<Grants>(player).expect("grants").0.extend([salve, lift]);
+        stage.app.world_mut().get_mut::<Health>(player).expect("health").current = 1;
+        let friend = stage.actor("friend", 'a', 3, 0);
+        befriend(&mut stage, friend);
+        stage.tick();
+        stage.tick();
+        let at = stage.at;
+        let cursor = |stage: &Stage| stage.app.world().resource::<TargetView>().cursor;
+
+        aim_at(&mut stage, salve);
+        assert_eq!(cursor(&stage), at, "the hurt user, worth a mend");
+        stage.press(KeyCode::Tab);
+        assert_eq!(cursor(&stage), at.offset(3, 0), "then the ally");
+        stage.press(KeyCode::Tab);
+        assert_eq!(cursor(&stage), at, "and round to the user");
+        stage.press(KeyCode::Escape);
+
+        aim_at(&mut stage, lift);
+        stage.press(KeyCode::Tab);
+        assert_eq!(cursor(&stage), at.offset(3, 0), "only the ally");
+        stage.press(KeyCode::Tab);
+        assert_eq!(cursor(&stage), at.offset(3, 0), "and never round to the user");
     }
 
     /// Cycling walks what the ability wants, and a direction key steps
@@ -2453,7 +2487,7 @@ mod uses {
             let rods = [
                 carry(&mut stage, "bolt", r#"[(on: "use", targeting: (mode: Bolt(range: 6)), effects: [(kind: "Struck")])]"#),
                 carry(&mut stage, "burst", BURST),
-                carry(&mut stage, "salve", r#"[(on: "use", targeting: (mode: Ball(range: 6, radius: 1), aim: Ally), effects: [(kind: "Struck")])]"#),
+                carry(&mut stage, "salve", r#"[(on: "use", targeting: (mode: Ball(range: 6, radius: 1), aim: AllyOrSelf), effects: [(kind: "Struck")])]"#),
             ];
             let player = stage.player;
             if roll(2) == 0 {
