@@ -30,7 +30,7 @@ use crate::combat::Dead;
 use crate::components::{Actor, Position};
 use crate::items::Item;
 use crate::places::{Arrive, Destination, MapId, OnMap, PlaceRulesRes, Transition, WarpRequest};
-use crate::turn::{Action, ActionDone, Intent, Occupancy, Pace, Passes, Resolution, Stepped, TurnHolder, corner_ok, stands};
+use crate::turn::{Action, ActionDone, Grasp, Intent, Occupancy, Pace, Passes, Resolution, Stepped, TurnHolder, corner_ok, stands};
 use crate::world::WorldMap;
 
 /// Step off the edge, onto a chasm, on purpose: what a second
@@ -89,13 +89,14 @@ pub struct Flounder(pub Direction);
 impl Action for Flounder {}
 
 /// Takes `actor` a step `dir` onto a cell `allowed` accepts and nobody
-/// holds, by the corner rule of any step, or spends its turn trying.
+/// holds, by the corner rule of any step, or spends its turn trying; and
+/// never one held in place by a grapple, refused as a step is.
 fn step_into(
     actor: Entity,
     dir: Direction,
     allowed: impl Fn(Point) -> bool,
     (map, occupancy, actors): (&WorldMap, &mut Occupancy, &mut TurnHolder),
-    resolution: &mut Resolution,
+    (resolution, grasp): (&mut Resolution, &mut Grasp),
     stepped: &mut MessageWriter<Stepped>,
 ) {
     if !resolution.claim(actor) {
@@ -105,6 +106,10 @@ fn step_into(
         resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
         return;
     };
+    if grasp.refuses(actor, pos.0) {
+        resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
+        return;
+    }
     let target = pos.0 + dir.offset();
     if !allowed(target) || occupancy.is_occupied(target) || !corner_ok(map, pos.0, dir, passes.copied().unwrap_or_default()) {
         resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
@@ -129,10 +134,11 @@ pub(crate) fn resolve_leaps(
     mut occupancy: ResMut<Occupancy>,
     mut actors: TurnHolder,
     mut stepped: MessageWriter<Stepped>,
+    mut grasp: Grasp,
 ) {
     for intent in intents.read() {
         let onto_chasm = |p: Point| map.footing(p) == Footing::Drop;
-        step_into(intent.actor, intent.action.0, onto_chasm, (&map, &mut occupancy, &mut actors), &mut resolution, &mut stepped);
+        step_into(intent.actor, intent.action.0, onto_chasm, (&map, &mut occupancy, &mut actors), (&mut resolution, &mut grasp), &mut stepped);
     }
 }
 
@@ -145,10 +151,11 @@ pub(crate) fn resolve_flounders(
     mut occupancy: ResMut<Occupancy>,
     mut actors: TurnHolder,
     mut stepped: MessageWriter<Stepped>,
+    mut grasp: Grasp,
 ) {
     for intent in intents.read() {
         let way = |p: Point| wadeable(&map, p);
-        step_into(intent.actor, intent.action.0, way, (&map, &mut occupancy, &mut actors), &mut resolution, &mut stepped);
+        step_into(intent.actor, intent.action.0, way, (&map, &mut occupancy, &mut actors), (&mut resolution, &mut grasp), &mut stepped);
     }
 }
 
@@ -864,5 +871,65 @@ mod tests {
         }
         assert_eq!(r.floor(), LOWER, "the player dropped");
         assert_eq!(r.app.world().get::<OnMap>(thing).map(|m| m.0), Some(LOWER), "and so did the thing");
+    }
+
+    #[derive(Resource, Default)]
+    struct HeldFast(Vec<crate::status::Grappled>);
+
+    fn hear_grappled(mut events: MessageReader<crate::status::Grappled>, mut heard: ResMut<HeldFast>) {
+        heard.0.extend(events.read().copied());
+    }
+
+    /// Puts `grabbed`, a status that grapples, on `who`, by `by`, and lets
+    /// it land: registered after anything that replaces the registries.
+    fn grapple(r: &mut Rig, who: Entity, by: Entity) {
+        let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("grabbed").grapples()]).unwrap();
+        let grabbed = statuses.expect("grabbed");
+        r.app.world_mut().resource_mut::<crate::registries::Registries>().statuses = statuses;
+        r.app.init_resource::<HeldFast>().add_systems(PostUpdate, hear_grappled);
+        r.app.world_mut().write_message(crate::status::ApplyStatus { target: who, status: grabbed, turns: 50, by: Some(by), held_by: None });
+        r.app.update();
+        assert!(r.app.world().get::<crate::status::ActiveStatuses>(who).unwrap().has(grabbed), "grabbed");
+    }
+
+    /// Grappled at the edge, the player's walk key comes to a step refused
+    /// with who holds it told, never to a balk, however often it is
+    /// pressed, and a leap asked for outright is refused too.
+    #[test]
+    fn a_grappled_player_cannot_leap() {
+        let mut r = rig(None);
+        crate::testing::two_sides(&mut r.app);
+        let chasm = r.chasm;
+        stand_on(&mut r.app, r.player, OPEN);
+        lay_tile(&mut r.app, &[OPEN.offset(1, 0)], chasm);
+        let grabber = r.app.world_mut().spawn((Actor, Blocks, Position(OPEN.offset(0, 1)), OnMap(TOP))).id();
+        let player = r.player;
+        grapple(&mut r, player, grabber);
+        r.bump(Direction::East);
+        r.bump(Direction::East);
+        r.app.world_mut().write_message(Intent::new(r.player, Leap(Direction::East)));
+        r.app.update();
+        r.pass();
+        assert_eq!((r.floor(), r.at()), (TOP, OPEN), "still at the edge");
+        assert!(r.app.world().resource::<Heard>().balked.is_empty(), "and never balked");
+        let told = &r.app.world().resource::<HeldFast>().0;
+        assert_eq!(told.len(), 3, "each press told who holds it: {told:?}");
+    }
+
+    /// A monster stranded in deep water and grappled from the shore stays
+    /// where it is held rather than floundering out.
+    #[test]
+    fn a_grappled_stranded_mind_does_not_flounder_away() {
+        let mut r = rig(None);
+        let deep = r.deep;
+        stand_on(&mut r.app, r.player, OPEN.offset(1, 0));
+        lay_tile(&mut r.app, &[OPEN], deep);
+        let monster = with_a_monster(&mut r, OPEN);
+        let player = r.player;
+        grapple(&mut r, monster, player);
+        for _ in 0..24 {
+            tick(&mut r);
+        }
+        assert_eq!(r.app.world().get::<Position>(monster).unwrap().0, OPEN, "held in the water");
     }
 }

@@ -201,6 +201,9 @@ pub(crate) struct Way<'w, 's> {
     players: Query<'w, 's, (), With<Player>>,
     /// The way a player last balked at a chasm.
     leaning: Query<'w, 's, &'static Leaning>,
+    /// Who holds the bumper in place, and where everyone else stands.
+    grips: crate::status::Grips<'w, 's>,
+    bystanders: Query<'w, 's, &'static Position, Without<MyTurn>>,
 }
 
 /// What a bump writes.
@@ -238,7 +241,10 @@ pub(crate) fn redirect_bumps(mut commands: Commands, mut intents: MessageReader<
         let dir = intent.action.0;
         let target = pos.0 + dir.offset();
         let footing = way.map.footing(target);
-        if matches!(footing, Footing::Drop | Footing::Molten) && way.players.contains(actor) && way.occupancy.at(target).is_empty() {
+        // One held in place comes to a step, which the move resolver
+        // refuses and tells as the hold, rather than balking or leaping.
+        let held = way.grips.holder(actor, pos.0, |e| way.bystanders.get(e).ok().map(|p| p.0)).is_some();
+        if !held && matches!(footing, Footing::Drop | Footing::Molten) && way.players.contains(actor) && way.occupancy.at(target).is_empty() {
             if footing == Footing::Drop && way.leaning.get(actor).is_ok_and(|l| l.0 == dir) {
                 commands.entity(actor).remove::<Leaning>();
                 out.leaps.write(Intent::new(actor, Leap(dir)));

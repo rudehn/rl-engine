@@ -30,6 +30,7 @@
 //! grappler stands beside it: the move and swap resolvers refuse the
 //! holder's own steps, written as [`Grappled`], a mind is offered none, and
 //! `end_loose_grapples` ends it the pass its grappler is not there to hold.
+//! Going through a way, a leap and a flounder are refused it as a step is.
 //! Part of [`CorePlugin`](crate::plugin::CorePlugin): the statuses
 //! themselves are content, in [`Registries`], and a game that registers
 //! none has nothing to tick, so there is nothing to turn on. Without
@@ -197,9 +198,10 @@ pub struct Grappled {
 /// Who holds an actor in place, the one rule every resolver of an actor's
 /// own movement asks, and the pass that ends a grapple asks too.
 ///
-/// A grapple holds while its grappler is an [`Actor`], so neither dead nor
-/// remains nor despawned, on the same map as the one it holds, and a step
-/// away from it, by [`within_grasp`](atglyph_rules::status::within_grasp).
+/// A grapple holds while its grappler is an [`Actor`] with health left, so
+/// neither dead, nor killed this pass and not yet taken out, nor remains
+/// nor despawned; on the same map as the one it holds; and a step away
+/// from it, by [`within_grasp`](atglyph_rules::status::within_grasp).
 /// Where each stands is handed in rather than read here, since every
 /// resolver that asks already holds the positions it moves, mutably, and
 /// a second reader of them would be a conflict Bevy refuses.
@@ -207,8 +209,25 @@ pub struct Grappled {
 pub(crate) struct Grips<'w, 's> {
     registries: Option<Res<'w, Registries>>,
     statuses: Query<'w, 's, &'static ActiveStatuses>,
-    alive: Query<'w, 's, (), With<Actor>>,
+    grasp: Grasping<'w, 's>,
+}
+
+/// Whether a grappler still holds: the half of [`Grips`] that reads no
+/// statuses, for the pass that ends a grapple, which changes them.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Grasping<'w, 's> {
+    alive: Query<'w, 's, Option<&'static crate::combat::Health>, With<Actor>>,
     maps: Query<'w, 's, &'static OnMap>,
+}
+
+impl Grasping<'_, '_> {
+    /// Whether `by` holds `actor`, standing at `at`: alive, on its map and
+    /// a step away.
+    fn holds(&self, by: Entity, actor: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> bool {
+        let map = |e: Entity| self.maps.get(e).map_or(MapId::ZERO, |m| m.0);
+        let alive = self.alive.get(by).is_ok_and(|health| health.is_none_or(|h| h.current > 0));
+        alive && map(by) == map(actor) && stands_at(by).is_some_and(|there| atglyph_rules::status::within_grasp(at, there))
+    }
 }
 
 impl Grips<'_, '_> {
@@ -218,14 +237,7 @@ impl Grips<'_, '_> {
     pub(crate) fn holder(&self, actor: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> Option<Entity> {
         let registries = self.registries.as_deref()?;
         let statuses = self.statuses.get(actor).ok()?;
-        statuses.grapplers(&registries.statuses).find_map(|(_, by)| Entity::try_from_bits(by).filter(|by| self.holds(*by, actor, at, &stands_at)))
-    }
-
-    /// Whether `by` holds `actor`, standing at `at`: alive, on its map and
-    /// a step away.
-    pub(crate) fn holds(&self, by: Entity, actor: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> bool {
-        let map = |e: Entity| self.maps.get(e).map_or(MapId::ZERO, |m| m.0);
-        self.alive.contains(by) && map(by) == map(actor) && stands_at(by).is_some_and(|there| atglyph_rules::status::within_grasp(at, there))
+        statuses.grapplers(&registries.statuses).find_map(|(_, by)| Entity::try_from_bits(by).filter(|by| self.grasp.holds(*by, actor, at, &stands_at)))
     }
 }
 
@@ -247,45 +259,52 @@ impl HeldInPlace<'_, '_> {
         self.told.write(Grappled { actor, by });
         true
     }
+
+    /// Whether `actor`, standing at `at`, is held in place, writing nothing:
+    /// for a move nobody pressed, as a follower going through behind the
+    /// one it follows, which is left behind untold.
+    pub(crate) fn holds(&self, actor: Entity, at: Point, stands_at: impl Fn(Entity) -> Option<Point>) -> bool {
+        self.grips.holder(actor, at, stands_at).is_some()
+    }
 }
 
-/// Ends every grapple whose grappler no longer holds its holder, through
-/// the ordinary [`RemoveStatus`]: dead, despawned, on another map or no
-/// longer a step away, however that came about, a blow, a blink, a shove
-/// or a step of the grappler's own. Each status that grapples is asked
-/// whole: it ends when none of its instances put on by someone is held by
-/// its grappler now, as a cure takes a status off whole. An instance put
-/// on by nobody grapples nothing, so a status with only those is left to
-/// run its time.
+/// Ends every grapple whose grappler no longer holds its holder: dead,
+/// killed this pass, despawned, on another map or no longer a step away,
+/// however that came about, a blow, a blink, a shove or a step of the
+/// grappler's own. Each status that grapples is asked whole: it ends when
+/// none of its instances put on by someone is held by its grappler now, as
+/// a cure takes a status off whole. An instance put on by nobody grapples
+/// nothing, so a status with only those is left to run its time.
 ///
-/// Beside `end_unworn_statuses` in
-/// [`ResolveSet::Effects`](crate::plugin::ResolveSet::Effects), before the
-/// statuses resolve, so a grapple ends in the pass whatever moved either
-/// one did, and its [`StatusEvent::Cured`] is told in that pass. A
-/// grappler killed in a pass is taken out of the world at that pass's
-/// cleanup, after this, and the grapple ends the pass after; the
-/// resolvers ask [`Grips`] themselves, so the held is never refused a
-/// step in between.
+/// In [`ReactSet::Statuses`](crate::plugin::ReactSet::Statuses), after the
+/// pass's damage, so a grappler killed in a pass frees its holder in that
+/// pass, and cured here rather than through a [`RemoveStatus`], which would
+/// be read only by the next pass's statuses; its [`StatusEvent::Cured`] is
+/// told in the pass it ends, as a sleep woken by harm is.
 pub(crate) fn end_loose_grapples(
-    grips: Grips,
-    holders: Query<(Entity, &ActiveStatuses, &Position)>,
+    registries: Option<Res<Registries>>,
+    grasp: Grasping,
+    mut holders: Query<(Entity, &mut ActiveStatuses, &mut StatBlock)>,
     positions: Query<&Position>,
-    mut cure: MessageWriter<RemoveStatus>,
+    mut events: MessageWriter<StatusEvent>,
 ) {
-    let Some(registries) = grips.registries.as_deref() else { return };
+    let Some(registries) = registries.as_deref() else { return };
     let stands_at = |e: Entity| positions.get(e).ok().map(|p| p.0);
-    for (who, statuses, at) in &holders {
+    for (who, mut statuses, mut stats) in &mut holders {
+        let Some(at) = stands_at(who) else { continue };
         let mut loose: Vec<StatusId> = Vec::new();
         let mut held: Vec<StatusId> = Vec::new();
         for (status, by) in statuses.grapplers(&registries.statuses) {
-            if Entity::try_from_bits(by).is_some_and(|by| grips.holds(by, who, at.0, stands_at)) {
+            if Entity::try_from_bits(by).is_some_and(|by| grasp.holds(by, who, at, stands_at)) {
                 held.push(status);
             } else if !loose.contains(&status) {
                 loose.push(status);
             }
         }
         for status in loose.into_iter().filter(|s| !held.contains(s)) {
-            cure.write(RemoveStatus { target: who, status });
+            if statuses.0.cure(status, &mut stats.0) {
+                events.write(StatusEvent::Cured { target: who, status });
+            }
         }
     }
 }
@@ -1025,19 +1044,16 @@ pub(crate) fn build(app: &mut App) {
         // game added it; with no stealth there is nothing to be after.
         .add_systems(Turn, wake_on_sight.in_set(DecideSet::Notice).after(crate::stealth::update_awareness))
         .add_systems(Turn, (resolve_afflictions, tick_statuses).chain().in_set(ResolveSet::Effects))
-        // Beside where a held status ends when its thing is not worn, and
-        // after it, so the cures of one pass are written, and told, in one
-        // order; before the stealth plugin's own cures for the same reason.
+        .add_systems(Turn, wake_on_harm.in_set(crate::plugin::ReactSet::Settle))
+        // A grapple ends first, so what it lent is let go in the pass it
+        // ends, and before a worn thing puts its statuses on, so the two
+        // edits of one pass stand in one order every run.
         .add_systems(
             Turn,
-            end_loose_grapples
-                .in_set(ResolveSet::Effects)
-                .before(resolve_afflictions)
-                .after(crate::items::end_unworn_statuses)
-                .before(crate::stealth::reveal_attackers),
+            (end_loose_grapples.before(crate::items::put_on_worn_statuses), keep_sides, keep_status_resists, keep_while_holding)
+                .chain()
+                .in_set(crate::plugin::ReactSet::Statuses),
         )
-        .add_systems(Turn, wake_on_harm.in_set(crate::plugin::ReactSet::Settle))
-        .add_systems(Turn, (keep_sides, keep_status_resists, keep_while_holding).chain().in_set(crate::plugin::ReactSet::Statuses))
         .add_systems(Turn, stumble.in_set(DecideSet::Statuses))
         .add_systems(Turn, perceive_statuses.in_set(crate::plugin::PerceiveSet::Annotate));
     // Derived whenever a seed is given, and asked for only where a status
@@ -2552,8 +2568,8 @@ mod tests {
     }
 
     /// A grapple ends the pass its grappler is no longer there to hold: the
-    /// first pass it is found dead, gone to another map, or a step away no
-    /// more, and the player walks off at once.
+    /// pass it is killed, gone to another map, or a step away no more, and
+    /// the player walks off at once.
     #[test]
     fn a_grapple_ends_when_its_source_dies_leaves_or_is_not_beside_it() {
         for case in ["dies", "leaves", "is not beside"] {
@@ -2564,8 +2580,6 @@ mod tests {
                 "dies" => {
                     let kind = grip.app.world().resource::<Registries>().damage_kinds.expect("kinetic");
                     grip.app.world_mut().write_message(crate::combat::DamageEvent::new(grabber, atglyph_rules::Hit::from_source(None, kind, 1000)));
-                    grip.app.update();
-                    assert!(grip.app.world().get::<Actor>(grabber).is_none(), "{case}: dead at the end of its pass");
                 }
                 "leaves" => {
                     grip.app.world_mut().entity_mut(grabber).insert(OnMap(MapId(1)));
@@ -2581,7 +2595,7 @@ mod tests {
                 }
             }
             grip.app.update();
-            assert!(!grip.held() && grip.cured(), "{case}: the grapple ended the pass it was found so");
+            assert!(!grip.held() && grip.cured(), "{case}: the grapple ended in that pass");
             let player = grip.player;
             grip.press(Intent::new(player, Bump(Direction::South)));
             assert_eq!(grip.at(player), grip.start.offset(0, 1), "{case}: and the player walks");
@@ -2611,9 +2625,37 @@ mod tests {
         grip.app.world_mut().write_message(crate::combat::DamageEvent::new(grabber, atglyph_rules::Hit::from_source(None, kind, 1000)));
         grip.app.update();
         assert!(grip.app.world().get::<Actor>(grabber).is_none(), "the grappler died the pass its grab landed");
+        assert!(!grip.held() && grip.cured(), "and the grapple ended with it, in that pass");
         grip.press(Intent::new(player, Bump(Direction::South)));
         assert_eq!(grip.at(player), grip.start.offset(0, 1), "the player was never frozen");
         assert!(grip.told().is_empty(), "nothing was refused");
         assert!(!grip.held(), "and the grapple is gone");
+    }
+
+    /// Grappled, the player goes through no way of its own will, refused at
+    /// no time and told who holds it; free, the same press takes it through.
+    #[test]
+    fn a_grappled_player_cannot_go_through_a_way() {
+        for grappled in [true, false] {
+            let mut grip = Grip::new();
+            let (player, start) = (grip.player, grip.start);
+            let beyond = start.offset(5, 5);
+            let way = crate::places::Destination::Place { map: MapId::ZERO, arrive: crate::places::Arrive::At(beyond) };
+            grip.app.world_mut().spawn((Position(start), crate::places::Transition { to: way }));
+            if grappled {
+                grip.grab(Some(grip.grabber));
+            } else {
+                grip.app.update();
+            }
+            let now = grip.now();
+            grip.app.world_mut().write_message(Intent::new(player, crate::places::GoThrough));
+            grip.app.update();
+            if grappled {
+                assert_eq!((grip.at(player), grip.now()), (start, now), "held, it went nowhere, for nothing");
+                assert_eq!(grip.told(), vec![Grappled { actor: player, by: grip.grabber }], "and was told who holds it");
+            } else {
+                assert_eq!(grip.at(player), beyond, "free, it went through");
+            }
+        }
     }
 }

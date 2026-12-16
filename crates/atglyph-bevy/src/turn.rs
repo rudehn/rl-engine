@@ -664,6 +664,15 @@ pub(crate) struct Grasp<'w, 's> {
     bystanders: Query<'w, 's, &'static Position, Without<MyTurn>>,
 }
 
+impl Grasp<'_, '_> {
+    /// Whether the mover, standing at `at`, is held in place; when it is,
+    /// the refusal is written as [`Grappled`](crate::status::Grappled).
+    pub(crate) fn refuses(&mut self, actor: Entity, at: Point) -> bool {
+        let bystanders = &self.bystanders;
+        self.held.refuses(actor, at, |e| bystanders.get(e).ok().map(|p| p.0))
+    }
+}
+
 /// Resolves a move.
 ///
 /// A move into an unwalkable or occupied cell is refused for the player
@@ -690,8 +699,7 @@ pub(crate) fn resolve_moves(
             resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         };
-        let bystanders = &grasp.bystanders;
-        if grasp.held.refuses(intent.actor, pos.0, |e| bystanders.get(e).ok().map(|p| p.0)) {
+        if grasp.refuses(intent.actor, pos.0) {
             resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }

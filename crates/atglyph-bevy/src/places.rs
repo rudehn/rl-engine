@@ -317,11 +317,13 @@ type Traveller<'w, 's> = Query<'w, 's, (Entity, TravellerData), Without<Transiti
 /// Transitions, wherever they stand.
 type Transitions<'w, 's> = Query<'w, 's, (&'static Position, Option<&'static OnMap>, &'static Transition)>;
 
-/// Who travels and what they travel through.
+/// Who travels and what they travel through, and who of them is held in
+/// place by a grapple.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Travel<'w, 's> {
     travellers: Traveller<'w, 's>,
     transitions: Transitions<'w, 's>,
+    held: crate::status::HeldInPlace<'w, 's>,
 }
 
 /// One journey to resolve: who, where to, whether it is the actor's turn
@@ -343,6 +345,11 @@ struct Trip {
 /// since nobody saw where it went; a warp the game sends after someone
 /// says so with [`WarpRequest::after`], and is skipped when that one went
 /// nowhere.
+///
+/// One held in place by a grapple goes through nothing of its own will:
+/// its [`GoThrough`] is refused as a step is, told as
+/// [`Grappled`](crate::status::Grappled), and it follows nobody through. A
+/// warp is not its own will, and takes it anywhere.
 pub(crate) fn resolve_warps(
     mut commands: Commands,
     mut intents: MessageReader<Intent<GoThrough>>,
@@ -352,7 +359,7 @@ pub(crate) fn resolve_warps(
     mut report: WarpReport,
     travel: Travel,
 ) {
-    let Travel { mut travellers, transitions } = travel;
+    let Travel { mut travellers, transitions, mut held } = travel;
     let mut trips: Vec<Trip> = Vec::new();
     for intent in intents.read() {
         let found = travellers.get(intent.actor).ok().and_then(|(_, (pos, _, on, _, player, wits, ..))| {
@@ -374,6 +381,11 @@ pub(crate) fn resolve_warps(
             resolution.failed(intent.actor, BASE_ACTION_COST);
             continue;
         }
+        let stands_at = |e: Entity| travellers.get(e).ok().map(|(_, (pos, ..))| pos.0);
+        if held.refuses(intent.actor, at, stands_at) {
+            resolution.failed_as(intent.actor, BASE_ACTION_COST, crate::turn::Pace::Move);
+            continue;
+        }
         trips.push(Trip { actor: intent.actor, to, is_action: true, after: None });
         // Who is beside the traveller, travels and was after it; the rule
         // orders them, so who gets the cell beside the landing never
@@ -384,7 +396,8 @@ pub(crate) fn resolve_warps(
                 && on.map(|m| m.0).unwrap_or(MapId::ZERO) == here
                 && atglyph_core::geometry::chebyshev(pos.0, at) <= 1
                 && wits.is_some_and(|w| w.has(Wits::FOLLOWS_THROUGH))
-                && trails.is_some_and(|t| t.0.contains(&intent.actor));
+                && trails.is_some_and(|t| t.0.contains(&intent.actor))
+                && !held.holds(e, pos.0, |o| travellers.get(o).ok().map(|(_, (p, ..))| p.0));
             (e, pos.0, follows)
         });
         let behind = atglyph_rules::travel::followers(candidates, at);

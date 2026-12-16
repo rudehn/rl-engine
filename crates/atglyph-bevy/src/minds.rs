@@ -1281,9 +1281,21 @@ pub(crate) fn sense_leaders(mut thinking: ResMut<Thinking>, sight: Sight, led: Q
 /// if it is one that goes through of its own accord, [`Wits::FLEES_THROUGH`]:
 /// a mind that does not is never told, so no tactic of its brain can send
 /// it through one. One that only follows through is taken by whoever it
-/// follows, and needs to see no way for it.
-pub(crate) fn sense_ways(mut thinking: ResMut<Thinking>, sight: Sight, ways: Query<(&Position, Option<&OnMap>), With<Transition>>) {
+/// follows, and needs to see no way for it. Nor is one held in place by a
+/// grapple, which could take none: told of the way it stands on, a fleeing
+/// tactic would choose to go through before it asked about a step.
+pub(crate) fn sense_ways(
+    mut thinking: ResMut<Thinking>,
+    sight: Sight,
+    ways: Query<(&Position, Option<&OnMap>), With<Transition>>,
+    grips: crate::status::Grips,
+    standing: Query<&Position>,
+) {
     if !thinking.snapshot().is_some_and(|snapshot| snapshot.wits.has(Wits::FLEES_THROUGH)) {
+        return;
+    }
+    let stands_at = |e: Entity| standing.get(e).ok().map(|p| p.0);
+    if thinking.actor().is_some_and(|me| stands_at(me).is_some_and(|at| grips.holder(me, at, stands_at).is_some())) {
         return;
     }
     let mut seen: Vec<Point> = ways.iter().filter(|(at, on)| sight.perceives(&thinking, at.0, *on)).map(|(at, _)| at.0).collect();
@@ -4529,14 +4541,21 @@ mod tests {
     #[derive(Resource, Default)]
     struct StepsAsked(Vec<Entity>);
 
-    fn hear_steps(mut steps: MessageReader<Intent<Step>>, mut swaps: MessageReader<Intent<crate::bump::Swap>>, mut asked: ResMut<StepsAsked>) {
-        asked.0.extend(steps.read().map(|i| i.actor).chain(swaps.read().map(|i| i.actor)));
+    fn hear_steps(
+        mut steps: MessageReader<Intent<Step>>,
+        mut swaps: MessageReader<Intent<crate::bump::Swap>>,
+        mut ways: MessageReader<Intent<GoThrough>>,
+        mut asked: ResMut<StepsAsked>,
+    ) {
+        asked.0.extend(steps.read().map(|i| i.actor).chain(swaps.read().map(|i| i.actor)).chain(ways.read().map(|i| i.actor)));
     }
 
-    /// A hurt mind that flees, beside the player, grappled by it or not,
-    /// played six player turns: whether it asked for any step or swap,
-    /// where it ended, and the health the player has left.
-    fn fleeing_beside(grappled: bool) -> (bool, Point, Point, i32) {
+    /// A hurt mind that flees, and goes through a way, beside the player,
+    /// grappled by it or not, and standing on a way to elsewhere when
+    /// `on_a_way`, played six player turns: whether it asked for any step,
+    /// swap or going through, where it ended, and the health the player has
+    /// left.
+    fn fleeing_beside(grappled: bool, on_a_way: bool) -> (bool, Point, Point, i32) {
         use atglyph_rules::ai::tactics::FleeWhenHurt;
         let (mut app, start, kind) = arena();
         let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("grabbed").grapples()]).unwrap();
@@ -4557,11 +4576,15 @@ mod tests {
                 hurt,
                 Faction(them),
                 Perception(30),
-                Intelligence(Wits::ANIMAL),
+                Intelligence(Wits::ANIMAL.with(Wits::FLEES_THROUGH)),
                 MeleeAttack::new(kind, DiceRoll::flat(1)),
                 Mind(brain),
             ))
             .id();
+        if on_a_way {
+            let beyond = crate::places::Destination::Place { map: MapId::ZERO, arrive: crate::places::Arrive::At(start.offset(10, 10)) };
+            app.world_mut().spawn((Position(start.offset(1, 0)), crate::places::Transition { to: beyond }));
+        }
         app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
         app.update();
         if grappled {
@@ -4582,11 +4605,22 @@ mod tests {
     /// holds it. Free, the same mind runs.
     #[test]
     fn a_grappled_mind_chooses_no_step() {
-        let (asked, from, at, health) = fleeing_beside(false);
+        let (asked, from, at, health) = fleeing_beside(false, false);
         assert!(asked && at != from && health == 300, "free, it runs and strikes nobody: asked {asked}, at {at:?}, the player at {health}");
-        let (asked, from, at, health) = fleeing_beside(true);
+        let (asked, from, at, health) = fleeing_beside(true, false);
         assert!(!asked, "grappled, it asks for no step or swap");
         assert_eq!(at, from, "and stays where it is held");
+        assert!(health < 300, "striking whoever holds it instead");
+    }
+
+    /// A grappled mind standing on a way out does not go through it, as a
+    /// free one does, and strikes whoever holds it instead.
+    #[test]
+    fn a_grappled_mind_on_a_way_out_does_not_go_through() {
+        let (asked, from, at, health) = fleeing_beside(false, true);
+        assert!(asked && at != from && health == 300, "free, it goes through: asked {asked}, at {at:?}, the player at {health}");
+        let (asked, from, at, health) = fleeing_beside(true, true);
+        assert!(!asked && at == from, "grappled, it asks to go nowhere and stays: asked {asked}, at {at:?}");
         assert!(health < 300, "striking whoever holds it instead");
     }
 

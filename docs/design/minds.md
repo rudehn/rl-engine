@@ -237,24 +237,29 @@ The rail's saying of it is `NearbyStatuses`, off unless a game asks with `Nearby
 ### A grapple
 
 A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s zombie) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
-The held cannot step or swap of its own will, not even to another cell beside its grappler, but it still strikes, uses things and waits.
+The held goes nowhere of its own will, not even to another cell beside its grappler: no step, no swap, no way through to another map, no leap into a chasm and no floundering out of water. It still strikes, uses things and waits.
 The grappler is the status's existing `source` rather than a field of its own, so a grapple ends when the one who made it is no longer there to hold, and a save that keeps the source keeps the grapple.
 
-One rule says who holds an actor, `Grips::holder`, and every resolver of an actor's own movement asks it, `resolve_moves` and `resolve_swaps`, before anything else about the step.
+One rule says who holds an actor, `Grips::holder`, and every resolver of an actor's own movement asks it before anything else about the move: `resolve_moves`, `resolve_swaps`, `resolve_leaps` and `resolve_flounders`, and `resolve_warps` for a `GoThrough`.
+A follower that is held stays behind when the one it follows goes through, untold, since nobody pressed anything for it.
+A warp is not the held's own will, and takes it anywhere.
+The walk key at a chasm comes to a step for one that is held, so the player hears who holds it rather than the balk.
 A refused move costs the player no time, as a step into a wall costs none, and is written as `Grappled { actor, by }` for each refusal, which the narrator tells the player as "{Who} holds you." and tells nothing of for anyone else.
 A monster refused is charged a wait, as for any refused step, so it never retries for free.
 A mind is offered no step at all while it is held: `can_step` answers no for every cell, so a fleeing or keeping-away tactic chooses nothing and the mind falls through to a blow or a wait, rather than choosing a step the resolver would refuse every turn.
+Nor is it told of any way out (`sense_ways`), since a fleeing tactic standing on one chooses to go through before it asks about a step.
 
-The grapple ends early through the ordinary `RemoveStatus`, in `end_loose_grapples`, beside `end_unworn_statuses` in `ResolveSet::Effects`, the pass its grappler is found dead, despawned, on another map or no longer beside it, however that came about.
+The grapple ends early in `end_loose_grapples`, in `ReactSet::Statuses`, the pass its grappler is killed, despawned, on another map or no longer beside it, however that came about.
+It runs after the pass's damage, and a grappler with no health left counts as gone though it leaves the world only at that pass's cleanup, so a grapple never outlasts its grappler's death by a pass.
+It cures the status itself rather than through a `RemoveStatus`, which only the next pass's statuses would read, so its `Cured` is told in the pass it ends, as a sleep woken by harm is.
 Being moved by something else, a shove or a blink cast on the held, is not refused; it only ends the grapple once the two are apart.
-A grappler killed in a pass leaves the world at that pass's cleanup, after the statuses resolve, so its grapple ends the pass after; the resolvers ask the rule themselves rather than trust the status to be gone, so the held is never refused a step in between.
 A second grappler's refresh or extension takes the grapple over, the newest holding, as a held status follows its newest holder; no other status changes its source on a refresh, since a tick's credit has always stayed with whoever began it.
 An instance put on by nobody grapples nothing and runs its time.
 
 A tether that let the held step anywhere within reach of the grabber was weighed first and set aside: a grab means the held cannot move.
 A status that only roots, with no grappler, was simpler and rejected, since a grab would outlast the grabber killed or blinked away.
 Breaking free early and being dragged along when the grabber moves are not built; nothing has asked for them.
-Only a step and a swap are refused: going through a way out, a leap into a chasm and a blink of the held's own are not, and each would end the grapple by putting the two apart; holding those too waits for a game that asks.
+A blink or teleport the held casts on itself is not refused: it is an ability's effect rather than a move, and it frees the held by putting the two apart, which is the escape a game gives a grappled actor by giving it one.
 
 ## 12. How the fields and the gap moved
 
