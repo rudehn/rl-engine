@@ -8,7 +8,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Fixed
 
-- Without split paces, a `MulPct` on the haste stat `TurnRules::speed_stat` names now scales an actor's speed, as it already scaled every pace when paces are split: `Speeds::of` is the actor's own `Speed`, plus the stat's adds as a percent of it, times its compounded multipliers, so `MulPct(50)` halves an actor, `MulPct(200)` doubles it and `MulPct(75)` with `MulPct(200)` makes 150%; a stat with no multiplier gives exactly what it did.
+- Without split paces, a `MulPct` on the haste stat `TurnRules::speed_stat` names now scales an actor's speed, as it already scaled every pace when paces are split: `Speeds::of` is the actor's own `Speed`, plus the stat's adds as a percent of it, times its compounded multipliers, so `MulPct(50)` halves an actor, `MulPct(200)` doubles it and `MulPct(75)` with `MulPct(200)` makes 150%; a stat with no multiplier gives exactly what it did. A multiplier on the stat now scales the actor's speed, not the stat's own value, so a game whose speed stat has a base other than nought and a `MulPct` on it sees a different speed and should look.
 
 ## [0.8.1] - 2026-12-12
 

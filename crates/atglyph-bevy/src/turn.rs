@@ -815,11 +815,11 @@ pub(crate) fn sweep_unclaimed<A: Action>(mut intents: MessageReader<Intent<A>>, 
 /// quickens its wearer bestows one. Optional data: without it, or with no
 /// stat named, every actor is as fast as its own `Speed`.
 ///
-/// By default one speed times every turn, its `Speed` with haste on top,
-/// the haste stat's adds a percent of it and its multipliers scaling it,
-/// and a worn [`AttackSpeed`] slows a blow on
-/// top of that. [`split_paces`](Self::split_paces) gives each [`Pace`] a
-/// speed of its own instead, as [`Speeds::pace`] reads them.
+/// By default one speed times every turn: the actor's `Speed`, raised or
+/// lowered by a percent of itself for each add on the haste stat, then
+/// scaled by the stat's multipliers. A worn [`AttackSpeed`] slows a blow
+/// on top of that. [`split_paces`](Self::split_paces) gives each [`Pace`]
+/// a speed of its own instead, as [`Speeds::pace`] reads them.
 #[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
 pub struct TurnRules {
     /// The stat whose adds are a percentage added to the hundred of every

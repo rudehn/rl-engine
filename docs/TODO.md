@@ -236,6 +236,10 @@ The five items that opened this section were built in the six stages of `docs/de
 The plugin table landed on 2026-09-21, with `scripts/check-overview.sh` behind it; the plan's progress log says what the review that prompted it found.
 The design docs still owed, and which files a slice owes, are in `AGENTS.md`.
 
+- **The speed stat's multipliers, in the pages.**
+  Since `050e7d89` an unsplit `Speeds::of` scales the actor's speed by the haste stat's `MulPct`s after its adds, as split paces did; `docs/guide/src/systems/turn-loop.md:46` and `docs/OVERVIEW.md:200` still say the stat's value is added as a percentage.
+  For the release's documentation pass, with `scripts/check-systems.py --bless turn-loop` once the page is true.
+
 - **Guide chapters for the second half.**
   Lighting, stealth, abilities, statuses and saving each get one paragraph in `docs/guide/src/09-where-to-go-next.md`, and the alternative is reading a whole game, [Undermere](https://github.com/rudehn/undermere) or [Foundry](https://github.com/rudehn/foundry).
   Four chapters in the guide's style: lights out, being noticed, an ability in RON, saving the run.
