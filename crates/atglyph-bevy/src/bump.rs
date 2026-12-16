@@ -321,20 +321,27 @@ type Movers<'w, 's> = Query<'w, 's, (&'static mut Position, Option<&'static mut 
 /// Refused, for free to the player, when the other is not a step away,
 /// which is also what stops a swap through a corner a step could not cut,
 /// or when either would be put where it cannot stand: one that passes rock
-/// never trades a cell in it to one that does not.
+/// never trades a cell in it to one that does not; and when the actor is
+/// held in place by a grapple, told as [`Grappled`](crate::status::Grappled).
 /// The other keeps its place in the queue; it was moved, not spent.
 pub(crate) fn resolve_swaps(
     mut intents: MessageReader<Intent<Swap>>,
     mut resolution: Resolution,
     map: Res<WorldMap>,
     mut occupancy: ResMut<Occupancy>,
-    holding: Query<(), With<MyTurn>>,
     mut movers: Movers,
     mut swapped: MessageWriter<Swapped>,
+    mut held: crate::status::HeldInPlace,
 ) {
     for intent in intents.read() {
         let (actor, other) = (intent.actor, intent.action.0);
-        if !holding.contains(actor) || !resolution.claim(actor) {
+        // A claim is made only of the actor holding the turn.
+        if !resolution.claim(actor) {
+            continue;
+        }
+        let stands_at = |e: Entity| movers.get(e).ok().map(|(p, ..)| p.0);
+        if stands_at(actor).is_some_and(|at| held.refuses(actor, at, stands_at)) {
+            resolution.failed_as(actor, BASE_ACTION_COST, Pace::Move);
             continue;
         }
         let Ok([(mut here, my_sight, i_block, mine), (mut there, their_sight, they_block, theirs)]) = movers.get_many_mut([actor, other]) else {

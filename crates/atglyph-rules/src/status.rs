@@ -8,8 +8,9 @@
 //! sleeps, a hold a noise, a blow or a foe close by ends early; and, each
 //! optional and absent meaning no such mechanic, how many of it may stack,
 //! what its holder resists while it lasts, the side its holder fights for,
-//! and how often its holder's steps go astray. Anything richer is the
-//! game's, keyed by the id.
+//! how often its holder's steps go astray, and whether whoever put it on
+//! holds its holder in place. Anything richer is the game's, keyed by the
+//! id.
 //!
 //! [`load`] reads definitions from RON by name, resolving every stat and
 //! damage kind through [`Names`], so a game authors statuses in the words
@@ -17,7 +18,7 @@
 //! own.
 
 use crate::content::{ContentError, Named, Registry};
-use atglyph_core::{DiceRoll, Direction, Id};
+use atglyph_core::{DiceRoll, Direction, Id, Point};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +160,17 @@ pub struct StatusDef {
     /// loses one turn in four is the same field as one that loses every
     /// turn.
     pub falters: Option<u32>,
+    /// Whether its holder is held in place by whoever put it on, while that
+    /// one stands beside it: no step and no swap of the holder's own is
+    /// let through, though it still fights, uses things and waits. An
+    /// instance put on by nobody grapples nothing, and a refresh or an
+    /// extension by another grappler hands the hold to the newest. A flag
+    /// on the status rather than a hold of its own, because how long a
+    /// grapple lasts, what it stacks with and what it lends are what any
+    /// status already says; which actor holds is the instance's
+    /// [`source`](ActiveStatus::source), and where it stands is the
+    /// engine's to ask each pass.
+    pub grapples: bool,
 }
 
 fn refresh() -> Stacking {
@@ -188,6 +200,7 @@ impl StatusDef {
             side: None,
             stumbles: None,
             falters: None,
+            grapples: false,
         }
     }
 
@@ -294,6 +307,12 @@ impl StatusDef {
         self.falters = Some(pct);
         self
     }
+
+    /// Holds its holder in place while whoever put it on stands beside it.
+    pub fn grapples(mut self) -> Self {
+        self.grapples = true;
+        self
+    }
 }
 
 impl Named for StatusDef {
@@ -346,6 +365,8 @@ struct Authored {
     stumbles: Option<u32>,
     #[serde(default)]
     falters: Option<u32>,
+    #[serde(default)]
+    grapples: bool,
 }
 
 impl Named for Authored {
@@ -401,6 +422,9 @@ impl Named for Authored {
 ///   turned a random open way while it lasts. Absent, none are.
 /// - `falters`: the percent, `1` to `100`, of its holder's turns lost while
 ///   it lasts. Absent, none are.
+/// - `grapples`: `true` for a status whose holder cannot step or swap while
+///   whoever put it on stands beside it, and which ends the pass that one
+///   does not; `false`, the default, otherwise.
 ///
 /// Reports every unknown name in the file at once.
 pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, ContentError> {
@@ -504,6 +528,7 @@ pub fn load(text: &str, names: &Names<'_>) -> Result<Registry<StatusDef>, Conten
             side,
             stumbles: a.stumbles,
             falters: a.falters,
+            grapples: a.grapples,
         });
     }
     if !errors.is_empty() {
@@ -643,11 +668,13 @@ impl Statuses {
                 let changed = turns > s.turns;
                 s.turns = s.turns.max(turns);
                 s.held_by = held_by.or(s.held_by);
+                s.source = grappler(def, source, s.source);
                 changed
             }
             (Stacking::Extend, Some(s)) => {
                 s.turns = s.turns.saturating_add(turns);
                 s.held_by = held_by.or(s.held_by);
+                s.source = grappler(def, source, s.source);
                 true
             }
             _ => {
@@ -659,6 +686,15 @@ impl Statuses {
                 true
             }
         }
+    }
+
+    /// Every instance of a status that [`grapples`](StatusDef::grapples) and
+    /// was put on by someone, with who: those that may hold the actor in
+    /// place, in the order they are held. Whether one does is where its
+    /// grappler stands, which [`within_grasp`] answers and the rules cannot
+    /// see.
+    pub fn grapplers<'a>(&'a self, defs: &'a Registry<StatusDef>) -> impl Iterator<Item = (StatusId, u64)> + 'a {
+        self.active.iter().filter(|s| defs.get(s.id).grapples).filter_map(|s| s.source.map(|by| (s.id, by)))
     }
 
     /// How many instances of `id` are held: one for a status that does not
@@ -824,6 +860,22 @@ impl Statuses {
         });
         removed
     }
+}
+
+/// Who an instance refreshed or extended is put on by: the newest grappler
+/// for a status that [`grapples`](StatusDef::grapples), since the hold is
+/// whoever last took it, and the first source for any other, whose credit
+/// for a tick has always stayed with whoever began it. A refresh by
+/// nobody leaves the grappler it had.
+fn grappler(def: &StatusDef, source: Option<u64>, had: Option<u64>) -> Option<u64> {
+    if def.grapples { source.or(had) } else { had }
+}
+
+/// Whether a grappler standing at `by` holds one standing at `held`: a
+/// step away, in any of the eight ways. Not the same cell, which nobody
+/// shares with whoever it holds, and not two away, which is out of reach.
+pub fn within_grasp(held: Point, by: Point) -> bool {
+    atglyph_core::geometry::chebyshev(held, by) == 1
 }
 
 /// The way a stumbling holder is turned, if it is, among the `open` ways it
@@ -1200,6 +1252,54 @@ mod tests {
         assert!(loaded.get(loaded.expect("snared")).skips_turns);
         assert!(!loaded.get(loaded.expect("dazed")).skips_turns);
         assert!(StatusDef::new("snared").skips_turns().skips_turns);
+    }
+
+    /// A status written `grapples: true` grapples, and a refresh or an
+    /// extension of it by another grappler takes the grappler over, the
+    /// newest holding; one with no grappler leaves the one it had. Any
+    /// other status keeps the first source it was put on by, as it always
+    /// has.
+    #[test]
+    fn a_grappling_status_loads_and_takes_over_its_source_on_a_refresh() {
+        let loaded = load(r#"[(name: "grabbed", grapples: true), (name: "clutched", stacking: Extend, grapples: true), (name: "dazed")]"#, &Names::new())
+            .expect("it loads");
+        let (grabbed, clutched, dazed) = (loaded.expect("grabbed"), loaded.expect("clutched"), loaded.expect("dazed"));
+        assert!(loaded.get(grabbed).grapples && loaded.get(clutched).grapples);
+        assert!(!loaded.get(dazed).grapples, "nothing grapples unless it says so");
+        assert!(StatusDef::new("grabbed").grapples().grapples);
+        let sources = |st: &Statuses, id: StatusId| st.iter().filter(|s| s.id == id).map(|s| s.source).collect::<Vec<_>>();
+        let (mut st, mut stats) = (Statuses::new(), Stats::new());
+        for id in [grabbed, clutched, dazed] {
+            st.apply(id, 3, Some(7), &loaded, &mut stats);
+            st.apply(id, 1, Some(8), &loaded, &mut stats);
+        }
+        assert_eq!(sources(&st, grabbed), vec![Some(8)], "a shorter refresh still hands the grapple to the newest grappler");
+        assert_eq!(sources(&st, clutched), vec![Some(8)], "and so does an extension");
+        assert_eq!(sources(&st, dazed), vec![Some(7)], "a status that does not grapple keeps its first source");
+        st.apply(grabbed, 1, None, &loaded, &mut stats);
+        assert_eq!(sources(&st, grabbed), vec![Some(8)], "a refresh by nobody leaves the grappler");
+        assert_eq!(st.grapplers(&loaded).collect::<Vec<_>>(), vec![(grabbed, 8), (clutched, 8)], "who holds it, by the statuses that grapple");
+    }
+
+    /// An instance of a grappling status that nobody put on grapples
+    /// nothing: there is nobody for it to be held by.
+    #[test]
+    fn a_grapple_put_on_by_nobody_names_no_grappler() {
+        let defs = Registry::from_defs(vec![StatusDef::new("grabbed").grapples(), StatusDef::new("dazed")]).unwrap();
+        let (mut st, mut stats) = (Statuses::new(), Stats::new());
+        st.apply(defs.expect("dazed"), 3, Some(7), &defs, &mut stats);
+        st.apply(defs.expect("grabbed"), 3, None, &defs, &mut stats);
+        assert_eq!(st.grapplers(&defs).count(), 0);
+    }
+
+    /// Beside is a step away in any of the eight ways: a grappler on the
+    /// same cell, or two away, holds nothing.
+    #[test]
+    fn a_grappler_holds_only_from_a_step_away() {
+        let at = Point::new(5, 5);
+        assert!(Direction::ALL.into_iter().all(|d| within_grasp(at, at + d.offset())));
+        assert!(!within_grasp(at, at));
+        assert!(!within_grasp(at, at.offset(2, 1)));
     }
 
     /// Held is asked of what is on the actor now, so it ends the turn the

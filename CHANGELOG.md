@@ -6,6 +6,10 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ## [Unreleased]
 
+### Added
+
+- `grapples: true` on a status holds its holder in place while its source stands beside it: `StatusDef::grapples` (and `StatusDef::grapples()`), read where an actor's own step and swap resolve, so a grappled actor's every step and swap is refused, at no time for the player, while it still strikes, uses things and waits; each refusal is written as `Grappled { actor, by }`, which the narrator tells the player as `Phrase::HoldsYou`, "{Who} holds you."; a grappled mind is offered no step, so it fights or waits; the grapple ends, through `RemoveStatus`, the pass its source is found dead, gone, on another map or no longer a step away, by `atglyph_rules::status::within_grasp`; a refresh or an extension by another grappler takes the grapple over, while every other status keeps its first source as before; an instance put on by nobody grapples nothing; `Statuses::grapplers` lists who may hold an actor.
+
 ### Changed
 
 - **Breaking:** `Aim::Ally` no longer counts the user; write `AllyOrSelf` where an ability means the user too, and a game that matches on `Aim` adds the `AllyOrSelf` arm.

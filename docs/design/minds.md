@@ -234,6 +234,28 @@ The run's seed is asked for by the statuses only when one of them stumbles, thro
 The rail's saying of it is `NearbyStatuses`, off unless a game asks with `NearbyPanel::statuses(key, asleep)`: every status with a badge as a facet under the game's key, by its registered name, and a sleeper as doing the game's sleep word.
 [Undermere](https://github.com/rudehn/undermere)'s confusion gas, `Discord`'s choice of target, every status name and number, and the lantern going out while shrouded stay Undermere's.
 
+### A grapple
+
+A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s zombie) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
+The held cannot step or swap of its own will, not even to another cell beside its grappler, but it still strikes, uses things and waits.
+The grappler is the status's existing `source` rather than a field of its own, so a grapple ends when the one who made it is no longer there to hold, and a save that keeps the source keeps the grapple.
+
+One rule says who holds an actor, `Grips::holder`, and every resolver of an actor's own movement asks it, `resolve_moves` and `resolve_swaps`, before anything else about the step.
+A refused move costs the player no time, as a step into a wall costs none, and is written as `Grappled { actor, by }` for each refusal, which the narrator tells the player as "{Who} holds you." and tells nothing of for anyone else.
+A monster refused is charged a wait, as for any refused step, so it never retries for free.
+A mind is offered no step at all while it is held: `can_step` answers no for every cell, so a fleeing or keeping-away tactic chooses nothing and the mind falls through to a blow or a wait, rather than choosing a step the resolver would refuse every turn.
+
+The grapple ends early through the ordinary `RemoveStatus`, in `end_loose_grapples`, beside `end_unworn_statuses` in `ResolveSet::Effects`, the pass its grappler is found dead, despawned, on another map or no longer beside it, however that came about.
+Being moved by something else, a shove or a blink cast on the held, is not refused; it only ends the grapple once the two are apart.
+A grappler killed in a pass leaves the world at that pass's cleanup, after the statuses resolve, so its grapple ends the pass after; the resolvers ask the rule themselves rather than trust the status to be gone, so the held is never refused a step in between.
+A second grappler's refresh or extension takes the grapple over, the newest holding, as a held status follows its newest holder; no other status changes its source on a refresh, since a tick's credit has always stayed with whoever began it.
+An instance put on by nobody grapples nothing and runs its time.
+
+A tether that let the held step anywhere within reach of the grabber was weighed first and set aside: a grab means the held cannot move.
+A status that only roots, with no grappler, was simpler and rejected, since a grab would outlast the grabber killed or blinked away.
+Breaking free early and being dragged along when the grabber moves are not built; nothing has asked for them.
+Only a step and a swap are refused: going through a way out, a leap into a chasm and a blink of the held's own are not, and each would end the grapple by putting the two apart; holding those too waits for a game that asks.
+
 ## 12. How the fields and the gap moved
 
 Four changes to how a mind walks came out of [Undermere](https://github.com/rudehn/undermere)'s dungeon and party, the first three moving a fingerprint over the minds they touch and the last none, since a composed field is cell for cell the flood it stands for.

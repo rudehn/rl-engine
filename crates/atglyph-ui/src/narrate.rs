@@ -263,6 +263,8 @@ pub enum Phrase {
     YouBumpInto,
     /// You changed places with someone.
     YouSwapWith,
+    /// You tried to step or swap and someone holds you in place.
+    HoldsYou,
     /// Someone noticed you.
     NoticesYou,
     /// You used an ability on nobody in particular, or aimed it at the
@@ -656,6 +658,7 @@ pub struct NarratedEvents<'w, 's> {
     abilities: MessageReader<'w, 's, AbilityEvent>,
     bumps: MessageReader<'w, 's, Bumped>,
     swaps: MessageReader<'w, 's, Swapped>,
+    grappled: MessageReader<'w, 's, Grappled>,
     doors: MessageReader<'w, 's, DoorEvent>,
     travels: MessageReader<'w, 's, Travelled>,
     items: MessageReader<'w, 's, ItemEvent>,
@@ -966,6 +969,13 @@ pub(crate) fn collect_narration(mut view: ResMut<NarrationView>, mut heard: Narr
     for s in heard.swaps.read() {
         if witness.is_you(s.actor) {
             rows.push(say(Phrase::YouSwapWith, Some(s.actor), Some(s.with)));
+        }
+    }
+    // Why the player's step came to nothing, once a press; anyone else's
+    // refusal is a wait nobody needs told.
+    for g in heard.grappled.read() {
+        if witness.is_you(g.actor) {
+            rows.push(say(Phrase::HoldsYou, Some(g.by), Some(g.actor)));
         }
     }
     for d in heard.doors.read() {
@@ -1405,7 +1415,7 @@ pub struct Phrasebook {
 impl Default for Phrasebook {
     fn default() -> Self {
         use Phrase::*;
-        let table: [(Phrase, &str, ToneId); 106] = [
+        let table: [(Phrase, &str, ToneId); 107] = [
             (YouHit, "You hit {whom} for {n}.", Tones::HIT),
             (YouHitNothing, "You hit {whom}, to no effect.", Tones::MUTED),
             (HitsYou, "{Who} hits you for {n}.", Tones::BAD),
@@ -1503,6 +1513,7 @@ impl Default for Phrasebook {
             (FollowsYou, "{Who} follows you.", Tones::NOTICE),
             (YouBumpInto, "{Whom} is in the way.", Tones::MUTED),
             (YouSwapWith, "You change places with {whom}.", Tones::MUTED),
+            (HoldsYou, "{Who} holds you.", Tones::BAD),
             (NoticesYou, "{Who} notices you.", Tones::NOTICE),
             (YouUse, "You use {named}.", Tones::TEXT),
             (YouUseOn, "You use {named} on {whom}.", Tones::TEXT),
@@ -3094,6 +3105,34 @@ mod tests {
             stage.tick();
         }
         assert!(lines(&stage).iter().all(|(t, _)| !t.contains("dazed")), "{:?}", lines(&stage));
+    }
+
+    /// A grappled player's every refused press says who holds it, once a
+    /// press, three in a row folding into one line; a monster's refused
+    /// step is told nothing, and striking the grappler is told as a blow.
+    #[test]
+    fn a_refused_move_says_who_holds_you() {
+        let mut stage = Stage::new_with(NarratorPlugin::default(), |app| {
+            let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("grabbed").grapples()]).unwrap();
+            app.world_mut().resource_mut::<Registries>().statuses = statuses;
+        });
+        let zombie = stage.actor("zombie", 'z', 1, 0);
+        let rat = stage.actor("rat", 'r', 2, 0);
+        let grabbed = stage.app.world().resource::<Registries>().statuses.expect("grabbed");
+        let player = stage.player;
+        stage.app.world_mut().write_message(ApplyStatus { target: player, status: grabbed, turns: 20, by: Some(zombie), held_by: None });
+        stage.tick();
+        // A monster's refusal, as the resolver writes it, is nobody's news.
+        stage.app.world_mut().write_message(Grappled { actor: rat, by: zombie });
+        for _ in 0..3 {
+            stage.app.world_mut().write_message(Intent::new(player, Bump(atglyph_core::Direction::South)));
+            stage.tick();
+        }
+        let told: Vec<String> = stage.app.world().resource::<MessageLog>().iter().map(|e| e.display()).filter(|t| t.contains("holds")).collect();
+        assert_eq!(told, ["The zombie holds you. (x3)"], "once a press: {:?}", lines(&stage));
+        stage.app.world_mut().write_message(Intent::new(player, Bump(atglyph_core::Direction::East)));
+        stage.tick();
+        assert!(spoken(&stage, &["You hit"]).iter().any(|t| t.starts_with("You hit the zombie")), "{:?}", lines(&stage));
     }
 
     /// A cloud keeps its status on whoever breathes it by putting it on

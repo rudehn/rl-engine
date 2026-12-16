@@ -268,7 +268,9 @@ pub struct TacticCtx<'a, A: Copy> {
     /// The way toward or away from any cells, for this actor's movement
     /// class.
     pub fields: &'a mut dyn Fields,
-    /// Whether `p` can be stepped onto right now: walkable and unoccupied.
+    /// Whether `p` can be stepped onto right now: walkable and unoccupied,
+    /// and never while the actor is held in place by a grapple, so every
+    /// tactic that steps chooses nothing then.
     pub can_step: &'a dyn Fn(Point) -> bool,
     /// Whether `p` stops a projectile: a wall, or somebody standing.
     /// The same predicate the ability resolver uses, so what a tactic

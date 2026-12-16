@@ -1530,6 +1530,7 @@ mod tests {
                 StatusDef::new("chilled"),
                 StatusDef::new("seared").ticks(kinetic, atglyph_core::DiceRoll::new(1, 20)),
                 StatusDef::new("soured").ticks(kinetic, atglyph_core::DiceRoll::new(1, 20)),
+                StatusDef::new("grabbed").grapples(),
             ])
             .unwrap();
         }
@@ -2480,6 +2481,40 @@ mod tests {
         let on: Vec<(atglyph_rules::StatusId, Option<u64>)> =
             back.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.source)).collect();
         assert_eq!(on, vec![(dazed, Some(ada.to_bits()))]);
+    }
+
+    /// A grapple comes back from a continue held by its grappler, the
+    /// continued one, still beside the player: a step is refused as it was
+    /// before the save, and the grapple holds on.
+    #[test]
+    fn a_grapple_continues_with_its_grappler() {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+        let ada = app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(1, 0)), Health::full(20))).id();
+        play(&mut app);
+        let grabbed = app.world().resource::<Registries>().statuses.expect("grabbed");
+        app.world_mut().write_message(ApplyStatus { target: me, status: grabbed, turns: 20, by: Some(ada), held_by: None });
+        app.update();
+        app.world_mut().write_message(Intent::new(me, Step(atglyph_core::Direction::West)));
+        app.update();
+        assert_eq!(app.world().get::<Position>(me).unwrap().0, start, "held before the save");
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let w = back.world_mut();
+        let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
+        let ada = w.query_filtered::<Entity, With<Person>>().single(w).unwrap();
+        let on: Vec<(atglyph_rules::StatusId, Option<u64>)> =
+            back.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.source)).collect();
+        assert_eq!(on, vec![(grabbed, Some(ada.to_bits()))], "held by the continued grappler");
+        assert!(back.world().get::<MyTurn>(me).is_some(), "the player holds its turn");
+        back.world_mut().write_message(Intent::new(me, Step(atglyph_core::Direction::West)));
+        back.update();
+        assert_eq!(back.world().get::<Position>(me).unwrap().0, start, "and is held after the continue");
+        assert!(back.world().get::<ActiveStatuses>(me).unwrap().has(grabbed), "the grapple holds on");
     }
 
     /// A status whose source was gone by the save comes back with no

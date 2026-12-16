@@ -656,13 +656,22 @@ pub(crate) type TurnHolder<'w, 's> = Query<'w, 's, (&'static mut Position, Optio
 /// The actor holding the turn, as the cleanup sees it.
 type Holding<'w, 's> = Query<'w, 's, (Entity, Has<Player>), With<MyTurn>>;
 
+/// Whether the mover is held in place, and where everyone but the actor
+/// holding the turn stands, which is where its grappler is asked for.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct Grasp<'w, 's> {
+    held: crate::status::HeldInPlace<'w, 's>,
+    bystanders: Query<'w, 's, &'static Position, Without<MyTurn>>,
+}
+
 /// Resolves a move.
 ///
 /// A move into an unwalkable or occupied cell is refused for the player
 /// and treated as a wait for anyone else, which is what keeps a blocked
 /// monster from retrying forever. A shut door is unwalkable: opening one
 /// is [`Open`](crate::doors::Open), which a [`Bump`](crate::bump::Bump)
-/// comes to when that is what is in the way.
+/// comes to when that is what is in the way. So is every step of a mover
+/// held in place by a grapple, told as [`Grappled`](crate::status::Grappled).
 pub(crate) fn resolve_moves(
     mut intents: MessageReader<Intent<Step>>,
     mut resolution: Resolution,
@@ -670,6 +679,7 @@ pub(crate) fn resolve_moves(
     mut occupancy: ResMut<Occupancy>,
     mut actors: TurnHolder,
     mut stepped: MessageWriter<Stepped>,
+    mut grasp: Grasp,
 ) {
     for intent in intents.read() {
         if !resolution.claim(intent.actor) {
@@ -680,6 +690,11 @@ pub(crate) fn resolve_moves(
             resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
             continue;
         };
+        let bystanders = &grasp.bystanders;
+        if grasp.held.refuses(intent.actor, pos.0, |e| bystanders.get(e).ok().map(|p| p.0)) {
+            resolution.failed_as(intent.actor, BASE_ACTION_COST, Pace::Move);
+            continue;
+        }
         let dir = intent.action.0;
         let target = pos.0 + dir.offset();
         let passes = passes.copied().unwrap_or_default();

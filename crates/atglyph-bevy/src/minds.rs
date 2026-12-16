@@ -1333,6 +1333,10 @@ pub(crate) struct MindWorld<'w, 's> {
     duties: Query<'w, 's, (Option<&'static Rounds>, Option<&'static Moves>)>,
     /// The mind holding the turn.
     minds: Query<'w, 's, Deciding, With<MyTurn>>,
+    /// Who holds the mind in place, by the rule the move resolver refuses
+    /// its steps by, and where everyone stands for it.
+    grips: crate::status::Grips<'w, 's>,
+    standing: Query<'w, 's, &'static Position>,
 }
 
 /// A mind chose something of the game's own: what its tactic returned,
@@ -1514,7 +1518,7 @@ fn begin_deciding(mut m: Minding) -> Option<(Entity, Snapshot<Entity>)> {
 /// What `thinker` decides over `snapshot`, reading `world` and changing
 /// nothing in it but the fields it walks by and the stream it draws from.
 fn decide(world: &World, r: MindWorld, thinker: Entity, snapshot: &Snapshot<Entity>, fields: &mut FlowFields, rng: &mut rand::rngs::StdRng) -> Option<Decided> {
-    let MindWorld { thinking, map, occupancy, bumps, rules, sides, passers, duties, minds } = &r;
+    let MindWorld { thinking, map, occupancy, bumps, rules, sides, passers, duties, minds, grips, standing } = &r;
     let Ok((mind, my_pos, profile, intelligence, passes)) = minds.get(thinker) else { return None };
     let passes = passes.copied().unwrap_or_default();
     let (map, occupancy) = (&**map, &**occupancy);
@@ -1560,7 +1564,13 @@ fn decide(world: &World, r: MindWorld, thinker: Entity, snapshot: &Snapshot<Enti
     // contributor marked a hazard anywhere a mind will step. One that
     // passes rock or shut doors steps into them as the move resolver lets it.
     let opens = |p: Point| opens_doors && map.opens(p).is_some() && map.lock(p).is_none();
-    let can_step = |p: Point| (crate::turn::stands(map, p, passes) || opens(p)) && (!occupancy.is_occupied(p) || gives_way(p)) && !thinking.is_hazard(p);
+    // Held in place by a grapple, it may step nowhere, so every tactic
+    // that steps chooses nothing and the mind fights or acts where it
+    // stands: the resolver would refuse the step, and a refused step is
+    // the turn spent waiting.
+    let held = grips.holder(thinker, my_pos.0, |e| standing.get(e).ok().map(|p| p.0)).is_some();
+    let can_step =
+        |p: Point| !held && (crate::turn::stands(map, p, passes) || opens(p)) && (!occupancy.is_occupied(p) || gives_way(p)) && !thinking.is_hazard(p);
     // The predicate the ability resolver uses, so what a tactic thinks a
     // shape will cover is what it does cover: a shot flies past whoever the
     // mind spares.
@@ -4514,6 +4524,70 @@ mod tests {
         }
         let gap = atglyph_core::geometry::chebyshev(start, app.world().get::<Position>(runner).unwrap().0);
         assert!(gap >= 10, "it got clear: {gap} cells off");
+    }
+
+    #[derive(Resource, Default)]
+    struct StepsAsked(Vec<Entity>);
+
+    fn hear_steps(mut steps: MessageReader<Intent<Step>>, mut swaps: MessageReader<Intent<crate::bump::Swap>>, mut asked: ResMut<StepsAsked>) {
+        asked.0.extend(steps.read().map(|i| i.actor).chain(swaps.read().map(|i| i.actor)));
+    }
+
+    /// A hurt mind that flees, beside the player, grappled by it or not,
+    /// played six player turns: whether it asked for any step or swap,
+    /// where it ended, and the health the player has left.
+    fn fleeing_beside(grappled: bool) -> (bool, Point, Point, i32) {
+        use atglyph_rules::ai::tactics::FleeWhenHurt;
+        let (mut app, start, kind) = arena();
+        let statuses = atglyph_rules::Registry::from_defs(vec![atglyph_rules::StatusDef::new("grabbed").grapples()]).unwrap();
+        let grabbed = statuses.expect("grabbed");
+        app.world_mut().resource_mut::<crate::registries::Registries>().statuses = statuses;
+        app.init_resource::<StepsAsked>().add_systems(crate::plugin::Turn, hear_steps.in_set(crate::plugin::TurnSet::Record));
+        let (us, them) = (atglyph_rules::FactionId::from_raw(0), atglyph_rules::FactionId::from_raw(1));
+        let player = app.world_mut().spawn((Actor, Player, Blocks, Position(start), Viewshed::new(30), Health::full(300), Faction(us))).id();
+        let brain = Arc::new(Brain::new().then(FleeWhenHurt::at(50)).then(MeleeAdjacent));
+        let mut hurt = Health::full(10);
+        hurt.current = 2;
+        let runner = app
+            .world_mut()
+            .spawn((
+                Actor,
+                Blocks,
+                Position(start.offset(1, 0)),
+                hurt,
+                Faction(them),
+                Perception(30),
+                Intelligence(Wits::ANIMAL),
+                MeleeAttack::new(kind, DiceRoll::flat(1)),
+                Mind(brain),
+            ))
+            .id();
+        app.world_mut().resource_mut::<NextState<EngineState>>().set(EngineState::Playing);
+        app.update();
+        if grappled {
+            app.world_mut().write_message(crate::status::ApplyStatus { target: runner, status: grabbed, turns: 50, by: Some(player), held_by: None });
+        }
+        for _ in 0..6 {
+            if app.world().get::<MyTurn>(player).is_some() {
+                app.world_mut().write_message(Intent::new(player, Wait));
+            }
+            app.update();
+        }
+        let asked = app.world().resource::<StepsAsked>().0.contains(&runner);
+        (asked, start.offset(1, 0), app.world().get::<Position>(runner).unwrap().0, app.world().get::<Health>(player).unwrap().current)
+    }
+
+    /// A grappled mind is offered no step: one that would flee asks for
+    /// none, stays where it is held, and falls through to striking whoever
+    /// holds it. Free, the same mind runs.
+    #[test]
+    fn a_grappled_mind_chooses_no_step() {
+        let (asked, from, at, health) = fleeing_beside(false);
+        assert!(asked && at != from && health == 300, "free, it runs and strikes nobody: asked {asked}, at {at:?}, the player at {health}");
+        let (asked, from, at, health) = fleeing_beside(true);
+        assert!(!asked, "grappled, it asks for no step or swap");
+        assert_eq!(at, from, "and stays where it is held");
+        assert!(health < 300, "striking whoever holds it instead");
     }
 
     /// A mind that opens doors reads a field kept through a window move
