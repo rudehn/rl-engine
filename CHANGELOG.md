@@ -12,7 +12,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 
 ### Fixed
 
-- A continued status keeps who put it on: `EntityState` gains `statuses_from` and `held_from`, a status's `source` saved by the save's id for that one when the save keeps it too and put back as the continued one, so a tick is credited as it was; a source the save does not keep comes back as `None`, and a save written before reads with every status sourced by nobody, as it did.
+- A continued status keeps who put it on and its place among its holder's statuses, so it ticks with the roll and credit the unsaved run gives it: `EntityState` writes `afflicted: Vec<SavedStatus>`, each `SavedStatus { name, turns, held_by, by }` in the holder's order, `by` the save's id for whoever put it on when the save keeps that one too and `None` otherwise, and still reads `statuses` and `held` from a save written before, every status in it sourced by no one; a status its holder has become immune to since the save is left out without a `Refused` told. A game that writes an `EntityState` literal adds `afflicted`.
 - Without split paces, a `MulPct` on the haste stat `TurnRules::speed_stat` names now scales an actor's speed, as it already scaled every pace when paces are split: `Speeds::of` is the actor's own `Speed`, plus the stat's adds as a percent of it, times its compounded multipliers, so `MulPct(50)` halves an actor, `MulPct(200)` doubles it and `MulPct(75)` with `MulPct(200)` makes 150%; a stat with no multiplier gives exactly what it did. A multiplier on the stat now scales the actor's speed, not the stat's own value, so a game whose speed stat has a base other than nought and a `MulPct` on it sees a different speed and should look.
 
 ## [0.8.1] - 2026-12-12

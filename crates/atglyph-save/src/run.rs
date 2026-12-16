@@ -14,9 +14,10 @@
 //! registers it with [`SaveApp::save_kind`]. Everything the engine
 //! owns on that entity, where it stands, its health, what it carries and
 //! wears, its statuses with who put each on and which worn thing holds
-//! each held one, the side a status turned it from, its stack, the transition it is, how it
-//! moves, the ground and herd it keeps to, how long it has left alight, is the engine's to
-//! capture and put back, in [`EntityState`]. A
+//! each held one, the side a status turned it from, its stack, the
+//! transition it is, how it moves, the ground and herd it keeps to, how
+//! long it has left alight, is the engine's to capture and put back, in
+//! [`EntityState`]. A
 //! resource a game keeps of the run goes through [`SaveableState`] and
 //! [`save_state`](SaveApp::save_state). A kind a game makes through
 //! its `ItemMaker` or its `ActorMaker` need not say how it is made again:
@@ -563,29 +564,20 @@ pub struct EntityState {
     /// order. Put back by each item's own shape, so no slot is named.
     #[serde(default)]
     pub worn: Option<(usize, Vec<SaveId>)>,
-    /// Its statuses by registered name, with the turns left on each: the
-    /// ones no worn thing holds.
+    /// Its statuses, in the order its holder holds them, which is the order
+    /// their ticks are rolled and credited in, so a continue ticks them as
+    /// the unsaved run would.
     #[serde(default)]
+    pub afflicted: Vec<SavedStatus>,
+    /// Its statuses no worn thing holds, by registered name, with the turns
+    /// left on each, as a save written before [`afflicted`](Self::afflicted)
+    /// kept them. Read, and put back before `afflicted`, but never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub statuses: Vec<(String, u32)>,
-    /// Its statuses a worn thing holds, by registered name, with the turns
-    /// left on each and the thing that holds it. A field of its own rather
-    /// than a third member of `statuses`, so a save written before a status
-    /// could be held reads unchanged.
-    #[serde(default)]
+    /// Its statuses a worn thing holds, with the thing, as a save written
+    /// before [`afflicted`](Self::afflicted) kept them. Read, never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<(String, u32, SaveId)>,
-    /// Its statuses no worn thing holds that were put on by one the save
-    /// also keeps, by registered name, with the turns left on each and that
-    /// one, so a tick is still credited to it after a continue. Fields of
-    /// their own beside `statuses` and `held` rather than a member more of
-    /// each, so a save written before a status kept its source reads
-    /// unchanged, every status in it with no source.
-    #[serde(default)]
-    pub statuses_from: Vec<(String, u32, SaveId)>,
-    /// Its statuses a worn thing holds that were put on by one the save also
-    /// keeps: the name, the turns left, the thing that holds it and the one
-    /// who put it on.
-    #[serde(default)]
-    pub held_from: Vec<(String, u32, SaveId, SaveId)>,
     /// The side it goes back to, by registered name, while a status has it
     /// fighting for another: its [`SideWas`]. Put back as its side, so the
     /// status, asked for again, turns it from there as it did the first
@@ -647,6 +639,27 @@ pub struct EntityState {
     pub joined: Option<u64>,
 }
 
+/// One status on a saved entity, as a save keeps it: the status by its
+/// registered name, so the order statuses were declared in never matters,
+/// and the entities it names by save id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedStatus {
+    /// The status's registered name.
+    pub name: String,
+    /// Whole turns left.
+    pub turns: u32,
+    /// The worn thing it lasts only while, if one holds it. Put back held
+    /// by that thing, or left out when the thing did not come back, since
+    /// it lasted only while the thing was worn.
+    #[serde(default)]
+    pub held_by: Option<SaveId>,
+    /// Who put it on, when the save keeps that one too: one gone by the
+    /// save, or never saved, is no one, and so is one that did not come
+    /// back.
+    #[serde(default)]
+    pub by: Option<SaveId>,
+}
+
 /// How long something alight has left, as a save keeps it. An enum of its
 /// own rather than an `Option` inside the field's, so "alight for good" and
 /// "not alight" cannot be read as each other.
@@ -690,22 +703,21 @@ impl EntityState {
             }
             (w.0.slot_count(), items.into_iter().map(|i| remap.save_id(i)).collect())
         });
-        let (mut statuses, mut held, mut statuses_from, mut held_from) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-        if let (Some(afflicted), Some(registries)) = (e.get::<ActiveStatuses>(), registries) {
-            for s in afflicted.iter() {
-                let name = registries.statuses.name(s.id).to_string();
-                // By id only when the one who put it on has one already, as
-                // a leader is: one gone or never saved would come back bound
-                // to nothing, so the status is kept as put on by nobody.
-                let from = s.source.and_then(Entity::try_from_bits).and_then(|by| remap.saved(by));
-                match (s.held_by.and_then(Entity::try_from_bits), from) {
-                    (Some(holder), Some(from)) => held_from.push((name, s.turns, remap.save_id(holder), from)),
-                    (Some(holder), None) => held.push((name, s.turns, remap.save_id(holder))),
-                    (None, Some(from)) => statuses_from.push((name, s.turns, from)),
-                    (None, None) => statuses.push((name, s.turns)),
-                }
-            }
-        }
+        let afflicted = match (e.get::<ActiveStatuses>(), registries) {
+            (Some(afflicted), Some(registries)) => afflicted
+                .iter()
+                .map(|s| SavedStatus {
+                    name: registries.statuses.name(s.id).to_string(),
+                    turns: s.turns,
+                    held_by: s.held_by.and_then(Entity::try_from_bits).map(|holder| remap.save_id(holder)),
+                    // By id only when the one who put it on has one already,
+                    // as a leader is: one gone or never saved would come back
+                    // bound to nothing.
+                    by: s.source.and_then(Entity::try_from_bits).and_then(|by| remap.saved(by)),
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let side_was = match (e.get::<SideWas>(), registries) {
             (Some(was), Some(registries)) => Some(registries.factions.name(was.0.0).to_string()),
             _ => None,
@@ -726,10 +738,9 @@ impl EntityState {
             health,
             bag,
             worn,
-            statuses,
-            held,
-            statuses_from,
-            held_from,
+            afflicted,
+            statuses: Vec::new(),
+            held: Vec::new(),
             side_was,
             stack: e.get::<Stack>().map(|s| s.count),
             transition: e.get::<Transition>().copied(),
@@ -760,19 +771,24 @@ impl EntityState {
         // A held status whose thing did not come back is left out rather
         // than put back loose: it lasted only while the thing was worn, and
         // the thing is not there to wear. One whose source did not come back
-        // is put back by nobody, as one from a save that kept no source.
+        // is put back by no one. One its holder is immune to is left out, as
+        // resolving it would refuse it: a refusal told on a continue would be
+        // news of nothing that happened.
         type Put = (atglyph_rules::StatusId, u32, Option<Entity>, Option<Entity>);
+        let immune = world.get::<atglyph_bevy::status::StatusImmunities>(entity).cloned();
         let statuses: Vec<Put> = match world.get_resource::<Registries>() {
             Some(registries) => {
-                let id = |name: &str| registries.statuses.id(name);
+                let id = |name: &str| registries.statuses.id(name).filter(|id| !immune.as_ref().is_some_and(|i| i.covers(*id)));
                 let loose = self.statuses.iter().filter_map(|(name, turns)| Some((id(name)?, *turns, None, None)));
                 let held = self.held.iter().filter_map(|(name, turns, holder)| Some((id(name)?, *turns, Some(remap.entity(*holder)?), None)));
-                let loose_from = self.statuses_from.iter().filter_map(|(name, turns, from)| Some((id(name)?, *turns, None, remap.entity(*from))));
-                let held_from = self
-                    .held_from
-                    .iter()
-                    .filter_map(|(name, turns, holder, from)| Some((id(name)?, *turns, Some(remap.entity(*holder)?), remap.entity(*from))));
-                loose.chain(loose_from).chain(held).chain(held_from).collect()
+                let afflicted = self.afflicted.iter().filter_map(|s| {
+                    let held_by = match s.held_by {
+                        Some(holder) => Some(remap.entity(holder)?),
+                        None => None,
+                    };
+                    Some((id(&s.name)?, s.turns, held_by, s.by.and_then(|by| remap.entity(by))))
+                });
+                loose.chain(held).chain(afflicted).collect()
             }
             None => Vec::new(),
         };
@@ -1441,6 +1457,36 @@ mod tests {
         }
     }
 
+    /// An actor immune to `dazed` from the moment it is spawned, as a kind
+    /// made immune by its definition is.
+    #[derive(Component)]
+    struct Warded;
+
+    impl Saveable for Warded {
+        type Saved = ();
+        fn capture(_: &World, _: Entity) {}
+        fn restore(world: &mut World, _: &()) -> Entity {
+            let dazed = world.resource::<Registries>().statuses.expect("dazed");
+            world.spawn((Actor, Blocks, Warded, Health::full(20), atglyph_bevy::status::StatusImmunities(vec![dazed]))).id()
+        }
+    }
+
+    /// Every status event a test app told, in order.
+    #[derive(Resource, Default)]
+    struct Told(Vec<StatusEvent>);
+
+    fn tell(mut events: MessageReader<StatusEvent>, mut told: ResMut<Told>) {
+        told.0.extend(events.read().copied());
+    }
+
+    /// Every hit a test app dealt, in order.
+    #[derive(Resource, Default)]
+    struct Dealt(Vec<DamageEvent>);
+
+    fn deal(mut events: MessageReader<DamageEvent>, mut dealt: ResMut<Dealt>) {
+        dealt.0.extend(events.read().copied());
+    }
+
     #[derive(Resource, Default)]
     struct Stocked(Vec<u32>);
 
@@ -1476,11 +1522,14 @@ mod tests {
         atglyph_bevy::testing::two_sides(&mut app);
         {
             let mut registries = app.world_mut().resource_mut::<Registries>();
+            let kinetic = registries.damage_kinds.expect("kinetic");
             registries.slots = atglyph_rules::Registry::from_defs(vec![SlotDef::new("finger")]).unwrap();
             registries.statuses = atglyph_rules::Registry::from_defs(vec![
                 StatusDef::new("dazed"),
                 StatusDef::new("turned").sides_with(atglyph_rules::FactionId::from_raw(1)),
                 StatusDef::new("chilled"),
+                StatusDef::new("seared").ticks(kinetic, atglyph_core::DiceRoll::new(1, 20)),
+                StatusDef::new("soured").ticks(kinetic, atglyph_core::DiceRoll::new(1, 20)),
             ])
             .unwrap();
         }
@@ -1496,7 +1545,8 @@ mod tests {
             app.add_plugins(atglyph_bevy::AbilitiesPlugin).insert_resource(loaded);
         }
         app.insert_resource(saves).insert_resource(Seed(RunSeed(9))).init_resource::<Stocked>();
-        app.add_plugins(plugin).save_kind::<Thing>().save_kind::<Person>().save_kind::<You>().save_state::<Stocked>();
+        app.add_plugins(plugin).save_kind::<Thing>().save_kind::<Person>().save_kind::<You>().save_kind::<Warded>().save_state::<Stocked>();
+        app.init_resource::<Told>().init_resource::<Dealt>().add_systems(Last, (tell, deal));
         app.finish();
         app.cleanup();
         (app, start)
@@ -2444,19 +2494,109 @@ mod tests {
     }
 
     /// A save written before a status kept its source reads unchanged: the
-    /// status comes back, with no source.
+    /// status comes back, with no source. The save is a whole run written
+    /// by this build and put in the older shape, the player's status in
+    /// `statuses` and no `afflicted` anywhere.
     #[test]
     fn a_save_written_before_sources_loads() {
-        let old: EntityState = ron::from_str(r#"(statuses: [("chilled", 2)])"#).expect("an old entity reads");
-        let (mut app, start) = game(Saves(std::sync::Arc::new(MemoryBackend::default())));
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
         let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
         play(&mut app);
-        old.restore(app.world_mut(), me, &EntityRemap::new());
-        app.update();
         let chilled = app.world().resource::<Registries>().statuses.expect("chilled");
+        app.world_mut().write_message(ApplyStatus { target: me, status: chilled, turns: 9, by: None, held_by: None });
+        app.update();
+        save_run(app.world_mut()).unwrap();
+        let new = backend.load("run").unwrap().expect("a save");
+        let named = new.find("name: \"chilled\"").expect("the status is written in afflicted");
+        let (from, to) = (new[..named].rfind("afflicted: [").unwrap(), named + new[named..].find("],").unwrap() + 2);
+        let old = format!("{}statuses: [(\"chilled\", 2)],{}", &new[..from], &new[to..]).replace("afflicted: [],", "");
+        assert!(!old.contains("afflicted"), "the older shape has no afflicted");
+        backend.persist("run", &old).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("an older save reads").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let w = back.world_mut();
+        let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
         let on: Vec<(atglyph_rules::StatusId, u32, Option<u64>)> =
-            app.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.turns, s.source)).collect();
+            back.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.turns, s.source)).collect();
         assert_eq!(on, vec![(chilled, 2, None)]);
+    }
+
+    /// Statuses come back in the order their holder held them, a sourced
+    /// one among unsourced ones included, so a continue ticks each with the
+    /// roll and the credit the unsaved run gives it. The sourced one is put
+    /// on first, ahead of one put on by no one, which is the order a save
+    /// that kept the two apart would turn round.
+    #[test]
+    fn statuses_keep_their_order_and_their_tick_rolls_across_a_continue() {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(300))).id();
+        let ada = app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(0, 3)), Health::full(20))).id();
+        play(&mut app);
+        let (seared, soured) = {
+            let statuses = &app.world().resource::<Registries>().statuses;
+            (statuses.expect("seared"), statuses.expect("soured"))
+        };
+        app.world_mut().write_message(ApplyStatus { target: me, status: seared, turns: 20, by: Some(ada), held_by: None });
+        app.world_mut().write_message(ApplyStatus { target: me, status: soured, turns: 20, by: None, held_by: None });
+        app.update();
+        save_run(app.world_mut()).unwrap();
+        let order = |app: &App, me: Entity| -> Vec<atglyph_rules::StatusId> {
+            app.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| s.id).collect()
+        };
+        assert_eq!(order(&app, me), vec![seared, soured]);
+        // The ticks of the next turns, by status, amount and whether Ada
+        // has the credit.
+        let ticked = |app: &mut App, me: Entity, ada: Entity| {
+            app.world_mut().resource_mut::<Dealt>().0.clear();
+            for _ in 0..3 {
+                app.world_mut().write_message(Intent::new(me, Wait));
+                app.update();
+            }
+            let dealt = &app.world().resource::<Dealt>().0;
+            dealt.iter().filter(|d| d.target == me).map(|d| (d.hit.status, d.hit.amount, d.hit.credit == Some(ada))).collect::<Vec<_>>()
+        };
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let w = back.world_mut();
+        let me2 = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
+        let ada2 = w.query_filtered::<Entity, With<Person>>().single(w).unwrap();
+        assert_eq!(order(&back, me2), vec![seared, soured], "in the order they were held");
+        let unsaved = ticked(&mut app, me, ada);
+        assert!(unsaved.len() >= 4 && unsaved.iter().any(|t| t.2) && unsaved.iter().any(|t| !t.2), "both ticked, one to Ada's credit: {unsaved:?}");
+        assert_eq!(ticked(&mut back, me2, ada2), unsaved, "and ticked as the unsaved run ticked them");
+    }
+
+    /// A status its holder has become immune to since the save is left out
+    /// of the continue without a word: a refusal told then would tell of
+    /// nothing that happened.
+    #[test]
+    fn a_status_its_holder_is_now_immune_to_is_left_out_of_a_continue_untold() {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+        let warded = app.world_mut().spawn((Actor, Blocks, Warded, Position(start.offset(0, 3)), Health::full(20))).id();
+        play(&mut app);
+        let dazed = app.world().resource::<Registries>().statuses.expect("dazed");
+        app.world_mut().write_message(ApplyStatus { target: warded, status: dazed, turns: 20, by: Some(me), held_by: None });
+        app.update();
+        assert!(app.world().get::<ActiveStatuses>(warded).is_some_and(|a| a.has(dazed)), "on before the ward");
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        back.update();
+        let w = back.world_mut();
+        let warded = w.query_filtered::<Entity, With<Warded>>().single(w).unwrap();
+        assert!(back.world().get::<ActiveStatuses>(warded).is_none_or(|a| !a.has(dazed)), "not on");
+        let refused: Vec<&StatusEvent> = back.world().resource::<Told>().0.iter().filter(|e| matches!(e, StatusEvent::Refused { .. })).collect();
+        assert!(refused.is_empty(), "and nothing refused was told: {refused:?}");
     }
 
     /// The slot is refused whole when the game's version or the engine's
