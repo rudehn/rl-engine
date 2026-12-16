@@ -13,8 +13,8 @@
 //! one down and how to spawn one again from what was written, and
 //! registers it with [`SaveApp::save_kind`]. Everything the engine
 //! owns on that entity, where it stands, its health, what it carries and
-//! wears, its statuses and which worn thing holds each held one, the side
-//! a status turned it from, its stack, the transition it is, how it
+//! wears, its statuses with who put each on and which worn thing holds
+//! each held one, the side a status turned it from, its stack, the transition it is, how it
 //! moves, the ground and herd it keeps to, how long it has left alight, is the engine's to
 //! capture and put back, in [`EntityState`]. A
 //! resource a game keeps of the run goes through [`SaveableState`] and
@@ -573,6 +573,19 @@ pub struct EntityState {
     /// could be held reads unchanged.
     #[serde(default)]
     pub held: Vec<(String, u32, SaveId)>,
+    /// Its statuses no worn thing holds that were put on by one the save
+    /// also keeps, by registered name, with the turns left on each and that
+    /// one, so a tick is still credited to it after a continue. Fields of
+    /// their own beside `statuses` and `held` rather than a member more of
+    /// each, so a save written before a status kept its source reads
+    /// unchanged, every status in it with no source.
+    #[serde(default)]
+    pub statuses_from: Vec<(String, u32, SaveId)>,
+    /// Its statuses a worn thing holds that were put on by one the save also
+    /// keeps: the name, the turns left, the thing that holds it and the one
+    /// who put it on.
+    #[serde(default)]
+    pub held_from: Vec<(String, u32, SaveId, SaveId)>,
     /// The side it goes back to, by registered name, while a status has it
     /// fighting for another: its [`SideWas`]. Put back as its side, so the
     /// status, asked for again, turns it from there as it did the first
@@ -677,13 +690,19 @@ impl EntityState {
             }
             (w.0.slot_count(), items.into_iter().map(|i| remap.save_id(i)).collect())
         });
-        let (mut statuses, mut held) = (Vec::new(), Vec::new());
+        let (mut statuses, mut held, mut statuses_from, mut held_from) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         if let (Some(afflicted), Some(registries)) = (e.get::<ActiveStatuses>(), registries) {
             for s in afflicted.iter() {
                 let name = registries.statuses.name(s.id).to_string();
-                match s.held_by.and_then(Entity::try_from_bits) {
-                    Some(holder) => held.push((name, s.turns, remap.save_id(holder))),
-                    None => statuses.push((name, s.turns)),
+                // By id only when the one who put it on has one already, as
+                // a leader is: one gone or never saved would come back bound
+                // to nothing, so the status is kept as put on by nobody.
+                let from = s.source.and_then(Entity::try_from_bits).and_then(|by| remap.saved(by));
+                match (s.held_by.and_then(Entity::try_from_bits), from) {
+                    (Some(holder), Some(from)) => held_from.push((name, s.turns, remap.save_id(holder), from)),
+                    (Some(holder), None) => held.push((name, s.turns, remap.save_id(holder))),
+                    (None, Some(from)) => statuses_from.push((name, s.turns, from)),
+                    (None, None) => statuses.push((name, s.turns)),
                 }
             }
         }
@@ -709,6 +728,8 @@ impl EntityState {
             worn,
             statuses,
             held,
+            statuses_from,
+            held_from,
             side_was,
             stack: e.get::<Stack>().map(|s| s.count),
             transition: e.get::<Transition>().copied(),
@@ -738,12 +759,20 @@ impl EntityState {
     fn restore(&self, world: &mut World, entity: Entity, remap: &EntityRemap) {
         // A held status whose thing did not come back is left out rather
         // than put back loose: it lasted only while the thing was worn, and
-        // the thing is not there to wear.
-        let statuses: Vec<(atglyph_rules::StatusId, u32, Option<Entity>)> = match world.get_resource::<Registries>() {
+        // the thing is not there to wear. One whose source did not come back
+        // is put back by nobody, as one from a save that kept no source.
+        type Put = (atglyph_rules::StatusId, u32, Option<Entity>, Option<Entity>);
+        let statuses: Vec<Put> = match world.get_resource::<Registries>() {
             Some(registries) => {
-                let loose = self.statuses.iter().filter_map(|(name, turns)| Some((registries.statuses.id(name)?, *turns, None)));
-                let held = self.held.iter().filter_map(|(name, turns, holder)| Some((registries.statuses.id(name)?, *turns, Some(remap.entity(*holder)?))));
-                loose.chain(held).collect()
+                let id = |name: &str| registries.statuses.id(name);
+                let loose = self.statuses.iter().filter_map(|(name, turns)| Some((id(name)?, *turns, None, None)));
+                let held = self.held.iter().filter_map(|(name, turns, holder)| Some((id(name)?, *turns, Some(remap.entity(*holder)?), None)));
+                let loose_from = self.statuses_from.iter().filter_map(|(name, turns, from)| Some((id(name)?, *turns, None, remap.entity(*from))));
+                let held_from = self
+                    .held_from
+                    .iter()
+                    .filter_map(|(name, turns, holder, from)| Some((id(name)?, *turns, Some(remap.entity(*holder)?), remap.entity(*from))));
+                loose.chain(loose_from).chain(held).chain(held_from).collect()
             }
             None => Vec::new(),
         };
@@ -847,8 +876,8 @@ impl EntityState {
         // By request, so each status installs its modifiers the way it did
         // the first time. Only where statuses are resolved at all.
         if world.get_resource::<Messages<ApplyStatus>>().is_some() {
-            for (status, turns, held_by) in statuses {
-                world.write_message(ApplyStatus { target: entity, status, turns, by: None, held_by });
+            for (status, turns, held_by, by) in statuses {
+                world.write_message(ApplyStatus { target: entity, status, turns, by, held_by });
             }
         }
     }
@@ -1448,9 +1477,12 @@ mod tests {
         {
             let mut registries = app.world_mut().resource_mut::<Registries>();
             registries.slots = atglyph_rules::Registry::from_defs(vec![SlotDef::new("finger")]).unwrap();
-            registries.statuses =
-                atglyph_rules::Registry::from_defs(vec![StatusDef::new("dazed"), StatusDef::new("turned").sides_with(atglyph_rules::FactionId::from_raw(1))])
-                    .unwrap();
+            registries.statuses = atglyph_rules::Registry::from_defs(vec![
+                StatusDef::new("dazed"),
+                StatusDef::new("turned").sides_with(atglyph_rules::FactionId::from_raw(1)),
+                StatusDef::new("chilled"),
+            ])
+            .unwrap();
         }
         if abilities {
             use atglyph_bevy::EngineApp;
@@ -2259,8 +2291,9 @@ mod tests {
     }
 
     /// A game with the player wearing a ring in its one slot, `dazed` on
-    /// them held by the ring, and, when `saved_ring`, the ring a saved
-    /// kind; saved, and continued in a fresh game that has begun play.
+    /// them by their own hand and held by the ring, and, when `saved_ring`,
+    /// the ring a saved kind; saved, and continued in a fresh game that has
+    /// begun play.
     fn continued_wearing_a_ring_that_holds_a_status(saved_ring: bool) -> (App, Entity, atglyph_rules::StatusId) {
         let backend = std::sync::Arc::new(MemoryBackend::default());
         let (mut app, start) = game(Saves(backend.clone()));
@@ -2288,7 +2321,7 @@ mod tests {
             .id();
         play(&mut app);
         let dazed = app.world().resource::<Registries>().statuses.expect("dazed");
-        app.world_mut().write_message(ApplyStatus { target: me, status: dazed, turns: 20, by: None, held_by: Some(ring) });
+        app.world_mut().write_message(ApplyStatus { target: me, status: dazed, turns: 20, by: Some(me), held_by: Some(ring) });
         app.world_mut().write_message(Intent::new(me, Wait));
         app.update();
         assert!(app.world().get::<ActiveStatuses>(me).is_some_and(|a| a.has(dazed)), "held, and on");
@@ -2342,8 +2375,9 @@ mod tests {
         let w = back.world();
         let ring = w.get::<Inventory>(me).expect("a bag").items[0];
         assert!(w.get::<Equipped>(me).is_some_and(|e| e.slot_of(ring).is_some()), "the ring is worn again");
-        let held: Vec<Option<u64>> = w.get::<ActiveStatuses>(me).expect("afflicted").iter().filter(|s| s.id == dazed).map(|s| s.held_by).collect();
-        assert_eq!(held, vec![Some(ring.to_bits())], "and holds the status it held");
+        let held: Vec<(Option<u64>, Option<u64>)> =
+            w.get::<ActiveStatuses>(me).expect("afflicted").iter().filter(|s| s.id == dazed).map(|s| (s.held_by, s.source)).collect();
+        assert_eq!(held, vec![(Some(ring.to_bits()), Some(me.to_bits()))], "and holds the status it held, put on by the one who put it on");
         back.world_mut().write_message(Intent::new(me, Unequip(ring)));
         back.update();
         assert!(back.world().get::<ActiveStatuses>(me).is_some_and(|a| !a.has(dazed)), "taken off, and it ended");
@@ -2355,6 +2389,74 @@ mod tests {
     fn a_held_status_whose_thing_was_not_saved_does_not_come_back() {
         let (back, me, dazed) = continued_wearing_a_ring_that_holds_a_status(false);
         assert!(back.world().get::<ActiveStatuses>(me).is_some_and(|a| !a.has(dazed)));
+    }
+
+    /// A game with the player `dazed` by Ada, and, when `gone`, Ada
+    /// despawned before the save; saved, and continued in a fresh game that
+    /// has begun play. The continued player, and Ada if she came back.
+    fn continued_dazed_by_another(gone: bool) -> (App, Entity, Option<Entity>, atglyph_rules::StatusId) {
+        let backend = std::sync::Arc::new(MemoryBackend::default());
+        let (mut app, start) = game(Saves(backend.clone()));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+        let ada = app.world_mut().spawn((Actor, Blocks, Person("Ada".into()), Position(start.offset(0, 3)), Health::full(20))).id();
+        play(&mut app);
+        let dazed = app.world().resource::<Registries>().statuses.expect("dazed");
+        app.world_mut().write_message(ApplyStatus { target: me, status: dazed, turns: 20, by: Some(ada), held_by: None });
+        app.world_mut().write_message(Intent::new(me, Wait));
+        app.update();
+        let sources: Vec<Option<u64>> = app.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| s.source).collect();
+        assert_eq!(sources, vec![Some(ada.to_bits())], "on, put on by Ada");
+        if gone {
+            app.world_mut().despawn(ada);
+        }
+        save_run(app.world_mut()).unwrap();
+
+        let (mut back, _) = game(Saves(backend));
+        load_run(back.world()).unwrap().expect("a save to continue").restore(back.world_mut()).unwrap();
+        play(&mut back);
+        let w = back.world_mut();
+        let me = w.query_filtered::<Entity, With<You>>().single(w).unwrap();
+        let ada = w.query_filtered::<Entity, With<Person>>().iter(w).next();
+        (back, me, ada, dazed)
+    }
+
+    /// A status another actor put on comes back from a continue still put
+    /// on by that actor, the continued one, so a tick's credit and whatever
+    /// a game reads the source for play as the unsaved run would.
+    #[test]
+    fn a_status_keeps_its_source_across_a_continue() {
+        let (back, me, ada, dazed) = continued_dazed_by_another(false);
+        let ada = ada.expect("Ada came back");
+        let on: Vec<(atglyph_rules::StatusId, Option<u64>)> =
+            back.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.source)).collect();
+        assert_eq!(on, vec![(dazed, Some(ada.to_bits()))]);
+    }
+
+    /// A status whose source was gone by the save comes back with no
+    /// source, rather than naming whatever entity takes the old one's place.
+    #[test]
+    fn a_status_whose_source_is_gone_continues_with_none() {
+        let (back, me, ada, dazed) = continued_dazed_by_another(true);
+        assert!(ada.is_none(), "Ada was not saved");
+        let on: Vec<(atglyph_rules::StatusId, Option<u64>)> =
+            back.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.source)).collect();
+        assert_eq!(on, vec![(dazed, None)]);
+    }
+
+    /// A save written before a status kept its source reads unchanged: the
+    /// status comes back, with no source.
+    #[test]
+    fn a_save_written_before_sources_loads() {
+        let old: EntityState = ron::from_str(r#"(statuses: [("chilled", 2)])"#).expect("an old entity reads");
+        let (mut app, start) = game(Saves(std::sync::Arc::new(MemoryBackend::default())));
+        let me = app.world_mut().spawn((Actor, Player, Blocks, You, Position(start), Viewshed::new(6), RevealsMap, Health::full(30))).id();
+        play(&mut app);
+        old.restore(app.world_mut(), me, &EntityRemap::new());
+        app.update();
+        let chilled = app.world().resource::<Registries>().statuses.expect("chilled");
+        let on: Vec<(atglyph_rules::StatusId, u32, Option<u64>)> =
+            app.world().get::<ActiveStatuses>(me).expect("afflicted").iter().map(|s| (s.id, s.turns, s.source)).collect();
+        assert_eq!(on, vec![(chilled, 2, None)]);
     }
 
     /// The slot is refused whole when the game's version or the engine's
