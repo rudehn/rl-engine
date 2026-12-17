@@ -8,6 +8,7 @@ use atglyph_grid::{TargetMode, clear_shot};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
+use crate::StatusId;
 use crate::ability::{Aim, Targeting};
 use crate::ai::band::{Band, Wanted, Wants, band_gain, foes, opens_way};
 use crate::ai::brain::{Decision, Fields, Tactic, TacticCtx};
@@ -342,6 +343,10 @@ pub struct Keep {
     /// station on is in sight, rather than leaving the turn to the next
     /// tactic.
     pub watch: bool,
+    /// Whether it backs off only by a step that widens the gap, passing
+    /// the turn on where one could only hold it; see
+    /// [`gaining`](Self::gaining).
+    pub gains_only: bool,
 }
 
 /// How [`Keep`] measures the gap it keeps.
@@ -373,33 +378,33 @@ pub enum Gap {
 impl Keep {
     /// Station on the allies, measured on foot: what a companion is.
     pub fn allies(keep_within: i32, no_closer_than: i32) -> Self {
-        Self { on: Station::Allies, keep_within, no_closer_than, gap: Gap::OnFoot, watch: false }
+        Self { on: Station::Allies, keep_within, no_closer_than, gap: Gap::OnFoot, watch: false, gains_only: false }
     }
 
     /// Station on the enemies, measured as the crow flies: what a spotter
     /// or a skirmisher is.
     pub fn enemies(keep_within: i32, no_closer_than: i32) -> Self {
-        Self { on: Station::Enemies, keep_within, no_closer_than, gap: Gap::Crow, watch: false }
+        Self { on: Station::Enemies, keep_within, no_closer_than, gap: Gap::Crow, watch: false, gains_only: false }
     }
 
     /// Station on one leader, and on the allies while it is gone, measured
     /// on foot: what a band's follower is.
     pub fn leader(keep_within: i32, no_closer_than: i32) -> Self {
-        Self { on: Station::Leader, keep_within, no_closer_than, gap: Gap::OnFoot, watch: false }
+        Self { on: Station::Leader, keep_within, no_closer_than, gap: Gap::OnFoot, watch: false, gains_only: false }
     }
 
     /// Station on the middle of its [`Herded`] mates, as the crow flies,
     /// since the middle is a cell and not somebody the walk can be
     /// measured to: what a herd's member is.
     pub fn herd(keep_within: i32, no_closer_than: i32) -> Self {
-        Self { on: Station::Herd, keep_within, no_closer_than, gap: Gap::Crow, watch: false }
+        Self { on: Station::Herd, keep_within, no_closer_than, gap: Gap::Crow, watch: false, gains_only: false }
     }
 
     /// Keep away from `on` and nothing else: back off inside `distance`,
     /// hold outside it, and never close in, as the crow flies. What a wary
     /// animal is, and an archer that stands off but does not chase.
     pub fn away(on: Station, distance: i32) -> Self {
-        Self { on, keep_within: i32::MAX, no_closer_than: distance, gap: Gap::Crow, watch: false }
+        Self { on, keep_within: i32::MAX, no_closer_than: distance, gap: Gap::Crow, watch: false, gains_only: false }
     }
 
     /// The same station with its gap measured by `gap`.
@@ -413,6 +418,24 @@ impl Keep {
     /// enough, standing where it is and watching.
     pub fn watching(mut self) -> Self {
         self.watch = true;
+        self
+    }
+
+    /// The same station, backing off only where that gains ground: a step
+    /// that would hold the gap and no more, along a wall at its back, is
+    /// left to whatever comes after it.
+    ///
+    /// For a keep with something better than sliding beneath it, a blow or a
+    /// shot, and a whole keep beneath that, as
+    /// [`Standard::keep_after_abilities`](crate::ai::Standard::keep_after_abilities)
+    /// has it. It looks at every step the move resolver would take, a
+    /// diagonal past a body included, where the whole keep declines that one:
+    /// [`UseAbility`] holds back a way out of a corner, and a use that
+    /// [leaves walking](UseAbility::leaving_walking) to this, by the same
+    /// rule, so a mind with ground to gain is never left standing between
+    /// the two. Closing in and the band between are the whole keep's.
+    pub fn gaining(mut self) -> Self {
+        self.gains_only = true;
         self
     }
 
@@ -563,11 +586,16 @@ impl<A: Copy> Tactic<A> for Keep {
             }
             None => Direction::ALL.to_vec(),
         };
-        let direct = turns.iter().map(|d| me + d.offset()).filter(|p| steps_to(ctx, me, *p));
-        let open: Vec<Point> = field.into_iter().chain(direct).filter(|p| (ctx.can_step)(*p) && keeps_to_ground(ctx.snapshot, *p)).collect();
+        let direct = turns.iter().map(|d| me + d.offset());
+        let open: Vec<Point> = if self.gains_only {
+            field.into_iter().chain(direct).filter(|p| may_step(ctx, *p, true)).collect()
+        } else {
+            let direct = direct.filter(|p| steps_to(ctx, me, *p));
+            field.into_iter().chain(direct).filter(|p| (ctx.can_step)(*p) && keeps_to_ground(ctx.snapshot, *p)).collect()
+        };
         let gaps: Vec<i32> = open.iter().map(|p| self.gap_from(ctx, &marks, nearest, *p)).collect();
         let widening = open.iter().zip(&gaps).filter(|(_, g)| **g > gap).map(|(p, _)| *p);
-        let holding = open.iter().zip(&gaps).filter(|(_, g)| **g == gap).map(|(p, _)| *p);
+        let holding = open.iter().zip(&gaps).filter(|(_, g)| !self.gains_only && **g == gap).map(|(p, _)| *p);
         let clear = |p: Point| in_sight && clear_shot(p, nearest, geometry::chebyshev(p, nearest), ctx.bounds, |c| c != p && c != me && (ctx.blocks_shot)(c));
         for tier in [widening.collect::<Vec<_>>(), holding.collect::<Vec<_>>()] {
             if let Some(step) = tier.iter().copied().find(|p| clear(*p)).or(tier.first().copied()) {
@@ -624,6 +652,23 @@ fn steps_to<A: Copy>(ctx: &TacticCtx<'_, A>, from: Point, to: Point) -> bool {
 fn keeps_to_ground<A: Copy>(snapshot: &Snapshot<A>, to: Point) -> bool {
     let ground = snapshot.sense::<Moving>().and_then(|m| m.ground);
     ground.is_none_or(|g| !g.here || g.at(to - snapshot.me.pos))
+}
+
+/// Whether the mind may step to the cell `to` beside it by the move
+/// resolver's own rule, a cell it may step on and past corners
+/// [`Fields::lets_diagonal_past`], and across the ground it keeps to when it
+/// is `backing_off`, since [`Keep`] closes over any.
+///
+/// Looser than [`steps_to`], which declines a diagonal past a body: a mind
+/// with one ally straight behind it would otherwise be cornered beside a
+/// step it may take. One rule for [`step_gains`], which says whether there
+/// is ground to gain, and for the keep that is
+/// [`gaining`](Keep::gaining), which gains it, so the two cannot disagree.
+fn may_step<A: Copy>(ctx: &TacticCtx<'_, A>, to: Point, backing_off: bool) -> bool {
+    let me = ctx.snapshot.me.pos;
+    let (dx, dy) = (to.x - me.x, to.y - me.y);
+    let corners_let = dx == 0 || dy == 0 || (ctx.fields.lets_diagonal_past(me.offset(dx, 0)) && ctx.fields.lets_diagonal_past(me.offset(0, dy)));
+    (ctx.can_step)(to) && corners_let && (!backing_off || keeps_to_ground(ctx.snapshot, to))
 }
 
 /// The tactic it wraps, except a step that would leave the mind more than
@@ -1121,6 +1166,9 @@ pub struct UseAbility {
     /// one that weighs only what it carries, see
     /// [`carried_only`](UseAbility::carried_only).
     pub abilities: bool,
+    /// Whether carrying itself is worth nothing while a step would gain the
+    /// same way; see [`leaving_walking`](UseAbility::leaving_walking).
+    pub leaves_walking: bool,
 }
 
 impl Default for UseAbility {
@@ -1133,7 +1181,7 @@ impl UseAbility {
     /// Reaching for an ability at `chance_pct` on a turn one is ready,
     /// weighing what it foresees by [`StandardValuation`].
     pub fn new(chance_pct: u32) -> Self {
-        Self { chance_pct, values: None, carried: false, abilities: true }
+        Self { chance_pct, values: None, carried: false, abilities: true, leaves_walking: false }
     }
 
     /// Weighing what it foresees by `values` instead.
@@ -1164,6 +1212,23 @@ impl UseAbility {
     pub fn carried_only(mut self) -> Self {
         self.carried = true;
         self.abilities = false;
+        self
+    }
+
+    /// Leaving to a [`Keep`] beneath it the ground a mind could walk: a move
+    /// of its own is worth nothing while some step would gain the same way,
+    /// farther from the nearest foe for one nearer than its band, nearer for
+    /// one beyond it.
+    ///
+    /// For a mind that weighs its uses before it steps. A move is priced by
+    /// the band it reaches, and a step is not weighed against it, so without
+    /// this a caster spends its blink on a foe it could back away from or
+    /// walk up to, and has none when it is cornered. Not for a mind with no
+    /// keep, whose blink in to reach a foe nothing beneath would stand in
+    /// for. Whatever else the same use does keeps its worth, as does moving
+    /// somebody else, and an escape is a rule ahead of any price.
+    pub fn leaving_walking(mut self) -> Self {
+        self.leaves_walking = true;
         self
     }
 }
@@ -1374,15 +1439,11 @@ fn foe_distance<A: Copy>(snapshot: &Snapshot<A>, from: Point) -> Option<i32> {
 /// Whether some step would change the distance to the nearest foe the way
 /// the mind's band asks: farther for one too near, nearer for one too far.
 ///
-/// A step by the move resolver's own rule, a cell the mind may step on and
-/// past corners [`Fields::lets_diagonal_past`], rather than by [`steps_to`],
-/// which is stricter: that one declines a diagonal past a body, and a mind
-/// with one ally straight behind it would spend its escape where [`Keep`]
-/// steps round. The ground it keeps to holds only a mind too near, since
-/// [`Keep`] closes over any. Any gain counts, not only
-/// one that reaches the band: a mind on open floor with a deep near edge is
-/// walking out of reach already. False within the band, and for a mind that
-/// is running or wants no distance.
+/// A step by [`may_step`], the one rule a [`gaining`](Keep::gaining) keep
+/// backs off by too. Any gain counts, not only one that reaches the band: a
+/// mind on open floor with a deep near edge is walking out of reach already.
+/// False within the band, and for a mind that is running or wants no
+/// distance.
 fn step_gains<A: Copy>(ctx: &TacticCtx<'_, A>) -> bool {
     let snapshot = ctx.snapshot;
     let me = snapshot.me.pos;
@@ -1390,14 +1451,45 @@ fn step_gains<A: Copy>(ctx: &TacticCtx<'_, A>) -> bool {
     let Some(here) = foe_distance(snapshot, me).filter(|d| !band.holds(*d)) else { return false };
     let near = here < band.near;
     let gains = |p: Point| foe_distance(snapshot, p).is_some_and(|d| if near { d > here } else { d < here });
-    let corners_let = |d: Direction| {
-        let (dx, dy) = d.delta();
-        !d.is_diagonal() || (ctx.fields.lets_diagonal_past(me.offset(dx, 0)) && ctx.fields.lets_diagonal_past(me.offset(0, dy)))
-    };
-    Direction::ALL.into_iter().any(|d| {
-        let p = me + d.offset();
-        gains(p) && (ctx.can_step)(p) && corners_let(d) && (!near || keeps_to_ground(snapshot, p))
-    })
+    Direction::ALL.into_iter().map(|d| me + d.offset()).any(|p| gains(p) && may_step(ctx, p, near))
+}
+
+/// A [`Valuation`] with the user's own moves worth nothing above nought, and
+/// everything else what it was: what a mind
+/// [leaving walking](UseAbility::leaving_walking) to its keep weighs by while
+/// a step would gain. A move that loses ground is still that loss.
+///
+/// Laid over the mind's weights rather than under them, so no weight and no
+/// valuation of a game's own prizes the move back.
+#[derive(Debug)]
+struct LeavesWalking<'a>(&'a dyn Valuation);
+
+impl Valuation for LeavesWalking<'_> {
+    fn damage(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32 {
+        self.0.damage(hundredths, to, who)
+    }
+    fn heal(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32 {
+        self.0.heal(hundredths, to, who)
+    }
+    fn status(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32 {
+        self.0.status(id, boon, to, who)
+    }
+    fn cleanse(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32 {
+        self.0.cleanse(id, boon, to, who)
+    }
+    fn moved(&self, nearer: i32, to: Party) -> i32 {
+        let worth = self.0.moved(nearer, to);
+        if to == Party::Myself { worth.min(0) } else { worth }
+    }
+    fn sent_away(&self, who: &Recipient<'_>, wanted: Wanted) -> i32 {
+        self.0.sent_away(who, wanted)
+    }
+    fn opened(&self, reaches: bool) -> i32 {
+        self.0.opened(reaches)
+    }
+    fn worth(&self, change: Impact, to: Party, who: &Recipient<'_>) -> Option<i32> {
+        self.0.worth(change, to, who)
+    }
 }
 
 /// The band a pressed mind wants, `None` for one that is not: nearer its
@@ -1597,6 +1689,8 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
         let own: &dyn Valuation = self.values.as_deref().unwrap_or(&StandardValuation);
         let weighted = Weighted::new(own, snapshot.me.cast_weights);
         let values: &dyn Valuation = if snapshot.me.cast_weights.is_even() { own } else { &weighted };
+        let walking = LeavesWalking(values);
+        let values: &dyn Valuation = if self.leaves_walking && step_gains(ctx) { &walking } else { values };
         let mut best: Option<(i32, &UseView<A>, Point)> = None;
         for one in snapshot.uses.iter().filter(weighed) {
             if let Some((score, at)) = best_foreseen_aim(one.key, one.pointing(), pressed, ctx, values)
@@ -1925,7 +2019,6 @@ fn first_step(from: Point, to: Point, limit: i32, can_step: &dyn Fn(Point) -> bo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::StatusId;
     use crate::ai::brain::{Brain, Fields, NoFields, NoPredictAt, PredictAt};
     use crate::ai::snapshot::{ActorView, Missile, Snapshot, UseView, Vitals};
     use crate::ai::valuation::{CastWeights, Expected, Impact, Party, Prediction, Prospect, Recipient, STATUS_WORTH, STEP_WORTH, Valuation};
@@ -4333,6 +4426,26 @@ mod tests {
         assert_eq!(keep.evaluate(&mut ctx), None, "with no enemy in sight there is nobody to shadow");
     }
 
+    /// A wall at its back leaves only the steps along it, which hold the gap:
+    /// the gaining keep leaves the turn to what it could use or strike with,
+    /// where the plain one slides.
+    #[test]
+    fn a_gaining_keep_steps_only_where_it_gains_ground() {
+        let (plain, gaining) = (Keep::enemies(6, 3), Keep::enemies(6, 3).gaining());
+        let (me, foe) = (Point::new(5, 5), Point::new(6, 5));
+        assert!(matches!(shadow(gaining, me, foe, &[]), Some(Decision::Step(_))));
+        assert_eq!(shadow(gaining, me, foe, &[]), shadow(plain, me, foe, &[]), "in the open they step alike");
+        let (me, foe) = (Point::new(0, 5), Point::new(1, 5));
+        assert_eq!(shadow(gaining, me, foe, &[]), None, "the edge of the map at its back");
+        let Some(Decision::Step(aside)) = shadow(plain, me, foe, &[]) else { panic!("the plain keep slides") };
+        assert_eq!(geometry::chebyshev(aside, foe), 1, "along the edge, no farther off");
+        let (me, far) = (Point::new(0, 5), Point::new(9, 5));
+        assert!(matches!(shadow(gaining, me, far, &[]), Some(Decision::Step(_))), "a gap too wide is closed as ever");
+        assert_eq!(shadow(gaining, me, far, &[]), shadow(plain, me, far, &[]));
+        let watched = Point::new(4, 5);
+        assert_eq!(shadow(gaining.watching(), me, watched, &[]), Some(Decision::Wait), "and the band is watched as ever");
+    }
+
     /// Over a spread of places and cells taken, and with the enemy in
     /// sight or only remembered, a shadow's step never brings it nearer an
     /// enemy already inside `no_closer_than`, never takes it further from
@@ -5045,6 +5158,98 @@ mod tests {
         };
         assert!(gains(Point::new(19, 10)), "nine off, it walks in");
         assert!(!gains(Point::new(11, 10)), "beside it, no step keeps to its ground");
+    }
+
+    /// What a mind is told it can walk is what its keep walks: over a spread
+    /// of walls, allies, cells it may not stand on and ground it keeps to, a
+    /// mind too near its one foe has a step from the gaining keep exactly
+    /// when it is not pressed, so it never stands between a blink withheld
+    /// and a step not taken.
+    #[test]
+    fn a_gaining_keep_steps_exactly_when_a_mind_too_near_its_foe_is_not_pressed() {
+        let band = Band { near: 3, far: 6 };
+        let keep = Keep::enemies(band.far, band.near).gaining();
+        let (mut steps, mut presses, mut past_bodies) = (0, 0, 0);
+        for seed in 0..600 {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let me = Point::new(4, 4);
+            // Packed close, so the cells beside the mind are the ones taken.
+            let mut cells: Vec<Point> = (0..25).map(|i| Point::new(2 + i % 5, 2 + i / 5)).filter(|p| *p != me).collect();
+            let mut draw = |most: usize| {
+                let n = rng.random_range(0..=most);
+                (0..n).map(|_| cells.swap_remove(rng.random_range(0..cells.len()))).collect::<Vec<_>>()
+            };
+            let (walls, allies, refused) = (draw(6), draw(6), draw(2));
+            let foe = cells[rng.random_range(0..cells.len())];
+            let mut corner = Corner::new(me, &[foe]);
+            corner.snapshot.wanted = Wanted::Within(band);
+            corner.snapshot.allies = allies.iter().zip(20..).map(|(p, id)| view(id, p.x, p.y, 10)).collect();
+            (corner.walls, corner.refused) = (walls, refused);
+            if rng.random_ratio(1, 4) {
+                let ground = OnGround { here: rng.random_ratio(3, 4), beside: std::array::from_fn(|_| rng.random_ratio(1, 2)) };
+                corner.snapshot.senses.push(Box::new(Moving { movement: Movement::Wander, ground: Some(ground) }));
+            }
+            let pressed = corner.asked(&Blinks, |ctx| pressed(ctx).is_some());
+            match corner.asked(&Blinks, |ctx| keep.evaluate(ctx)) {
+                Some(Decision::Step(p)) => {
+                    assert!(!pressed, "seed {seed}: pressed, and yet it stepped to {p:?}");
+                    assert!(corner.can_step(p) && geometry::chebyshev(p, foe) > geometry::chebyshev(me, foe), "seed {seed}: {p:?} gains nothing");
+                    steps += 1;
+                    past_bodies += usize::from(corner.asked(&Blinks, |ctx| !steps_to(ctx, me, p)));
+                }
+                None => {
+                    assert!(pressed, "seed {seed}: not pressed, and the keep gave no step");
+                    presses += 1;
+                }
+                other => panic!("seed {seed}: a keep only steps or passes, not {other:?}"),
+            }
+        }
+        assert!(steps > 50 && presses > 50 && past_bodies > 5, "every case came up: {steps} steps, {presses} pressed, {past_bodies} past a body");
+    }
+
+    /// A blink is priced by the band it carries its user to, so one that
+    /// reaches it outright would be spent on ground a mind could walk.
+    #[test]
+    fn a_use_that_leaves_walking_does_not_blink_where_a_step_gains() {
+        let blink_alone = |near: i32, foe: Point| {
+            let mut open = Corner::new(Point::new(10, 10), &[foe]);
+            open.snapshot.wanted = Wanted::Within(Band { near, far: 6 });
+            open.snapshot.uses.remove(0);
+            open
+        };
+        let walks = UseAbility::default().leaving_walking();
+        let beside = blink_alone(3, Point::new(11, 10));
+        assert!(beside.blink().is_some(), "left to itself it blinks out");
+        assert_eq!(beside.decide_by(&walks, &Blinks), None, "where it could step back");
+        let mut far = blink_alone(2, Point::new(19, 10));
+        assert!(far.blink().is_some(), "left to itself it blinks in");
+        assert_eq!(far.decide_by(&walks, &Blinks), None, "where it could walk in");
+        far.refused = (9..=11).map(|y| Point::new(11, y)).collect();
+        assert!(matches!(far.decide_by(&walks, &Blinks), Some(Decision::Ability { .. })), "with no step toward its foe it blinks");
+    }
+
+    /// Only its own move is left to its feet: what else a use does, and a
+    /// way out of a corner, are as they were.
+    #[test]
+    fn a_use_that_leaves_walking_still_strikes_and_still_escapes() {
+        let walks = UseAbility::default().leaving_walking();
+        let foe = Point::new(11, 10);
+        let open = Corner::new(Point::new(10, 10), &[foe]);
+        assert_eq!(open.decide_by(&walks, &Blinks), Some(Decision::Ability { ability: Id::from_raw(BOLT), aim: foe }));
+        // Two cells shoved, since these uses all say they carry their user to
+        // where they land, and beside the foe that is a cell lost.
+        let mut shoves = Corner::new(Point::new(10, 10), &[foe]);
+        shoves.snapshot.wanted = Wanted::Within(Band { near: 3, far: 6 });
+        shoves.snapshot.predicted = vec![foresee(BOLT, 2, Impact::Moves { to: Some(Point::new(13, 10)) }, Impact::Nothing)];
+        shoves.foresee_blinks();
+        assert_eq!(
+            shoves.decide_by(&walks, &Blinks),
+            Some(Decision::Ability { ability: Id::from_raw(BOLT), aim: foe }),
+            "a foe shoved off is worth what it was"
+        );
+        let corner = Corner::new(Point::new(1, 1), &[Point::new(2, 2)]);
+        assert_eq!(corner.decide_by(&walks, &Blinks), corner.decide(&Blinks), "cornered it escapes all the same");
+        assert!(corner.blink().is_some());
     }
 
     /// A carried blink is a way out like a known one, for a mind that weighs

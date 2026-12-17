@@ -31,6 +31,27 @@
 //! 14. whatever a game puts [`before_idle`](StandardBrain::before_idle);
 //! 15. [`Idle`].
 //!
+//! A chain that keeps its span after its abilities,
+//! [`Standard::keep_after_abilities`], has 3 in two places instead, for a
+//! kind that uses what is ready and gives ground when nothing is:
+//!
+//! 1. whatever a game puts [`first`](StandardBrain::first);
+//! 2. [`FleeWhenHurt`], unless the chain flees after its attacks;
+//! 3. whatever a game puts
+//!    [`before_attacks`](StandardBrain::before_attacks);
+//! 4. [`UseAbility`], [`leaving_walking`](UseAbility::leaving_walking) to
+//!    the keep beneath it;
+//! 5. [`Keep::enemies`], [`gaining`](Keep::gaining): a step back only where
+//!    it gains ground;
+//! 6. [`MeleeAdjacent`], [`ShootAtRange`] and [`ThrowAtRange`];
+//! 7. [`FleeWhenHurt`] here instead, when the chain flees after its
+//!    attacks;
+//! 8. [`Keep::enemies`] whole, so a kind with nothing to strike at may still
+//!    step sideways;
+//! 9. [`Scavenge`] and everything after it, as above.
+//!
+//! A kind that keeps no span has the same brain in either.
+//!
 //! A step is in the brain only when the chain holds it and the kind can
 //! take it, so a kind that never runs has no `FleeWhenHurt` in its brain
 //! rather than one that checks a threshold of nothing every turn. Nothing
@@ -100,6 +121,15 @@ pub struct Standard {
     pub flee_after_attacks: bool,
     /// [`Keep::enemies`] at the kind's own span.
     pub keep_away: bool,
+    /// Whether that keep comes after its abilities rather than before them:
+    /// a kind that uses what is ready and steps back when nothing is, and
+    /// then only where that gains ground, with the whole keep after its
+    /// attacks for one with nothing to strike at. Its
+    /// [`UseAbility`] is then built
+    /// [`leaving_walking`](UseAbility::leaving_walking), so it never spends
+    /// a blink on ground it could walk. Nothing to a kind that keeps no
+    /// span, or in a chain without [`keep_away`](Self::keep_away).
+    pub keep_after_abilities: bool,
     /// [`UseAbility`], at this chance in percent on a turn one is ready.
     pub ability_chance: Option<u32>,
     /// Whether that one [`UseAbility`] is built
@@ -136,6 +166,7 @@ impl Standard {
         flee: false,
         flee_after_attacks: false,
         keep_away: false,
+        keep_after_abilities: false,
         ability_chance: None,
         uses_carried: false,
         melee: false,
@@ -206,7 +237,8 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
     /// `tactic` after running and the span kept, and before every attack:
     /// what a kind that is staying to fight does before it strikes, mending
     /// or pointing what it carries. Where a chain flees after its attacks,
-    /// running comes after this too.
+    /// running comes after this too, and where it keeps its span after its
+    /// abilities, so does the span.
     pub fn before_attacks(mut self, tactic: impl Tactic<A> + 'static) -> Self {
         self.before_attacks.push(Box::new(tactic));
         self
@@ -243,8 +275,12 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
         if let Some(flee) = flee.filter(|_| !chain.flee_after_attacks) {
             brain = brain.then(flee);
         }
-        if let Some(keep) = can.keep_away.filter(|_| chain.keep_away) {
-            brain = brain.then(Keep::enemies(keep.within, keep.no_closer));
+        let keep = can.keep_away.filter(|_| chain.keep_away).map(|keep| Keep::enemies(keep.within, keep.no_closer));
+        // The keep goes in one place or the other, and a kind with none has
+        // the same brain either way.
+        let (keep_first, keep_later) = if chain.keep_after_abilities { (None, keep) } else { (keep, None) };
+        if let Some(keep) = keep_first {
+            brain = brain.then(keep);
         }
         brain = brain.with_all(before_attacks);
         let carried = chain.uses_carried && can.wits.has(Wits::USES);
@@ -259,10 +295,14 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
             None => None,
         };
         if let Some(tactic) = tactic {
+            let tactic = if keep_later.is_some() { tactic.leaving_walking() } else { tactic };
             brain = brain.then(match values {
                 Some(values) => tactic.valuing(values),
                 None => tactic,
             });
+        }
+        if let Some(keep) = keep_later {
+            brain = brain.then(keep.gaining());
         }
         if chain.melee && can.melee {
             brain = brain.then(MeleeAdjacent);
@@ -275,6 +315,9 @@ impl<A: Copy + PartialEq + 'static> StandardBrain<A> {
         }
         if let Some(flee) = flee.filter(|_| chain.flee_after_attacks) {
             brain = brain.then(flee);
+        }
+        if let Some(keep) = keep_later {
+            brain = brain.then(keep);
         }
         // Fetching what it could use is for a kind that opted in, so a kind
         // that uses and picks up and takes nothing else fetches nothing in
@@ -324,6 +367,7 @@ mod tests {
         flee: true,
         flee_after_attacks: false,
         keep_away: true,
+        keep_after_abilities: false,
         ability_chance: Some(40),
         uses_carried: false,
         melee: true,
@@ -480,6 +524,121 @@ mod tests {
             ["shadow", "hover", "use_ability", "melee_adjacent", "shoot_at_range", "throw_at_range", "flee_when_hurt"],
             "running kept for after the attacks comes after it too"
         );
+    }
+
+    #[test]
+    fn a_chain_that_keeps_after_its_abilities_casts_then_steps_back_then_strikes_then_sidesteps() {
+        let chain = Standard { keep_after_abilities: true, ..EVERY };
+        let brain: Brain<u32> = chain.brain(capable()).before_attacks(Hover).build();
+        assert_eq!(
+            names(&brain),
+            [
+                "flee_when_hurt",
+                "hover",
+                "use_ability",
+                "shadow",
+                "melee_adjacent",
+                "shoot_at_range",
+                "throw_at_range",
+                "shadow",
+                "scavenge",
+                "hunt",
+                "search_last_known",
+                "idle"
+            ]
+        );
+    }
+
+    #[test]
+    fn fleeing_after_the_attacks_comes_before_the_last_keep() {
+        let chain = Standard { keep_after_abilities: true, flee_after_attacks: true, ..EVERY };
+        let brain: Brain<u32> = chain.brain(capable()).build();
+        assert_eq!(
+            names(&brain)[..7],
+            ["use_ability", "shadow", "melee_adjacent", "shoot_at_range", "throw_at_range", "flee_when_hurt", "shadow"],
+            "a hurt mind runs before it slides along a wall"
+        );
+    }
+
+    /// What `brain` chooses for a mind at `me` with one foe, able to step
+    /// where `can_step` says, and knowing one blink of six cells.
+    fn blinker(brain: &Brain<u32>, me: atglyph_core::Point, foe: atglyph_core::Point, can_step: &dyn Fn(atglyph_core::Point) -> bool) -> Option<Decision<u32>> {
+        use crate::ai::brain::{NoFields, PredictAt};
+        use crate::ai::snapshot::{ActorView, Snapshot, Vitals};
+        use crate::ai::valuation::{Expected, Impact, Prediction, Prospect, UseKey};
+        use atglyph_core::Id;
+        use rand::SeedableRng;
+        /// Carries its user to where its flight lands, certain to.
+        struct Blinks;
+        impl PredictAt<u32> for Blinks {
+            fn at(&self, _: UseKey<u32>, shape: &atglyph_grid::Footprint) -> Vec<Expected> {
+                vec![Expected { chance: 100, outcome: Prospect { on_target: Impact::Unknown, on_user: Impact::Moves { to: shape.landing } } }]
+            }
+        }
+        let view = |id: u32, at| ActorView::of(id, at, Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
+        let mut s = Snapshot::alone(view(1, me));
+        s.enemies = vec![view(2, foe)];
+        s.wanted = brain.wants().now(s.wits, Some(100));
+        let targeting = crate::ability::Targeting { aim: crate::Aim::Ground, mode: atglyph_grid::TargetMode::Bolt { range: 6 }, sight: false };
+        s.uses = vec![crate::ai::UseView::ability(Id::from_raw(0), targeting, false)];
+        let nothing = |on| Prediction { key: UseKey::Ability(Id::from_raw(0)), on, effects: vec![Expected { chance: 100, outcome: Prospect::NOTHING }] };
+        s.predicted = vec![nothing(1), nothing(2)];
+        let mut rng = rand::rngs::StdRng::seed_from_u64(1);
+        let mut ctx = TacticCtx {
+            snapshot: &s,
+            fields: &mut NoFields,
+            can_step: &|p| p != foe && can_step(p),
+            blocks_shot: &|p| p == foe,
+            blocks_burst: &|_| false,
+            bounds: atglyph_core::GridRect::new(0, 0, 20, 20),
+            predict_at: &Blinks,
+            sees: &|_| true,
+            rng: &mut rng,
+        };
+        brain.deciding(&mut ctx).map(|(d, _)| d)
+    }
+
+    /// Every turn reaching for its ability, whichever way the keep goes.
+    fn casting(keep_after_abilities: bool) -> Standard {
+        Standard { keep_after_abilities, ability_chance: Some(100), ..EVERY }
+    }
+
+    /// The switch is a keeper's alone: a brawler has no keep to leave the
+    /// walking to, so it still blinks in to what it would strike.
+    #[test]
+    fn a_kind_that_keeps_no_span_is_the_same_whichever_way_the_keep_goes() {
+        use atglyph_core::Point;
+        let brawler = Repertoire { keep_away: None, ..capable() };
+        let brains = [false, true].map(|after| casting(after).brain(brawler).build());
+        assert_eq!(names(&brains[0]), names(&brains[1]));
+        for brain in &brains {
+            let chosen = blinker(brain, Point::new(2, 10), Point::new(10, 10), &|_| true);
+            assert!(matches!(chosen, Some(Decision::Ability { .. })), "eight off, it blinks in: {chosen:?}");
+        }
+        let unkept = Standard { keep_away: false, ..casting(true) };
+        let chosen = blinker(&unkept.brain(Repertoire { ranged: false, ..capable() }).build(), Point::new(2, 10), Point::new(10, 10), &|_| true);
+        assert!(matches!(chosen, Some(Decision::Ability { .. })), "nor has a keeping kind in a chain with no keep: {chosen:?}");
+    }
+
+    /// The keeper's first keep gains ground or passes, its ability leaves
+    /// the walking to it, and its last keep is the whole one.
+    #[test]
+    fn a_keeper_that_casts_first_steps_back_before_it_blinks_and_strikes_before_it_sidesteps() {
+        use atglyph_core::{Point, geometry};
+        let (me, foe) = (Point::new(10, 10), Point::new(11, 10));
+        // A span the six-cell blink lands inside, so the blink is worth making.
+        let keeper = Repertoire { keep_away: Some(KeepAway { within: 8, no_closer: 3 }), ..capable() };
+        let brain = casting(true).brain(keeper).build();
+        let Some(Decision::Step(back)) = blinker(&brain, me, foe, &|_| true) else { panic!("on open floor it steps back") };
+        assert_eq!(geometry::chebyshev(back, foe), 2);
+        // Walled in but for the cells either side, too narrow to blink from.
+        let wall = |p: Point| p.x == 10 && (9..=11).contains(&p.y);
+        assert_eq!(blinker(&brain, me, foe, &wall), Some(Decision::Attack(2)), "with no ground to gain it strikes");
+        let unarmed = casting(true).brain(Repertoire { melee: false, ranged: false, ..keeper }).build();
+        let slid = blinker(&unarmed, me, foe, &wall);
+        assert!(matches!(slid, Some(Decision::Step(p)) if p.x == 10), "and with nothing to strike with it slides: {slid:?}");
+        let first = blinker(&casting(false).brain(keeper).build(), me, foe, &wall);
+        assert!(matches!(first, Some(Decision::Step(_))), "where a keep before the abilities slides first: {first:?}");
     }
 
     #[test]

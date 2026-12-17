@@ -3480,7 +3480,7 @@ mod tests {
     #[test]
     fn a_keeping_mind_blinks_back_into_its_band() {
         use atglyph_rules::ai::tactics::{Gap, Keep, Station};
-        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false };
+        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false, gains_only: false };
         let (start, at, used) = blinks(1, 20, |b| b.then(keep));
         assert!(used, "it blinked");
         assert_eq!(at, start.offset(7, 0), "six cells straight away");
@@ -3514,7 +3514,7 @@ mod tests {
     #[test]
     fn a_blinking_mind_never_points_out_of_its_sight() {
         use atglyph_rules::ai::tactics::{FleeWhenHurt, Gap, Keep, Station};
-        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false };
+        let keep = Keep { on: Station::Enemies, keep_within: 8, no_closer_than: 4, gap: Gap::Crow, watch: false, gains_only: false };
         for seed in 0..2 {
             for perception in [2, 3, 5] {
                 let flees = blinks_seeing(false, perception, seed, 2, 4, |b| b.then(FleeWhenHurt { at_pct: 50, within: 20 }).then(MeleeAdjacent));
