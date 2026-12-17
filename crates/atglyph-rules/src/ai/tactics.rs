@@ -1456,8 +1456,9 @@ fn foe_distance<A: Copy>(snapshot: &Snapshot<A>, from: Point) -> Option<i32> {
 /// the mind's band asks: farther for one too near, nearer for one too far.
 ///
 /// A step by [`may_step`], measured to whichever foe is nearest once it is
-/// made, the rule a [`gaining`](Keep::gaining) keep backs off by too. Any gain counts, not only one that reaches the band: a
-/// mind on open floor with a deep near edge is walking out of reach already.
+/// made, the rule a [`gaining`](Keep::gaining) keep backs off by too. Any
+/// gain counts, not only one that reaches the band: a mind on open floor
+/// with a deep near edge is walking out of reach already.
 /// False within the band, and for a mind that is running or wants no
 /// distance.
 fn step_gains<A: Copy>(ctx: &TacticCtx<'_, A>) -> bool {

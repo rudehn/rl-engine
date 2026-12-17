@@ -433,7 +433,8 @@ A pressed mind therefore considers every cell in reach: inside the band before o
 It takes the first the use is foreseen to reach, by the existing check, so it never aims at a wall, a body, or a cell it may not stand on.
 A mind that is not pressed is aimed as before.
 
-Walking is left to the keep, in the order that puts `UseAbility` ahead of it alone: a move of the user's own is worth nothing at best for that move while some step would gain the same way, and one that loses ground keeps its cost, farther from the nearest foe for a mind too near and nearer for one too far.
+Walking is left to the keep, in the order that puts `UseAbility` ahead of it alone: a move of the user's own is worth nothing while some step would gain the same way: farther from the nearest foe for a mind too near, nearer for one too far.
+A move that loses ground keeps its cost.
 Otherwise a caster would spend its blink on ground it could walk.
 In the other order the keep has already taken such a step, and a kind with no keep may still blink in to reach a foe.
 
