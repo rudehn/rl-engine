@@ -313,10 +313,10 @@ impl CastWeights {
 /// One wrapper rather than a change to each valuation, so a game's own
 /// valuation is weighed the same way as the engine's. The kind of a good
 /// outcome is read off the change: damage is `harm`, a heal `mend_self` on
-/// the mind itself and `mend_ally` on anyone else, a boon
-/// given or a bane taken off `boon` and a bane given or a boon taken off
-/// `bane`; a move of its own and cells opened are `boon`, and a foe moved
-/// or sent away `bane`.
+/// the mind itself and `mend_ally` on anyone else, a boon given or a bane
+/// taken off `boon` and a bane given or a boon taken off `bane`; a move of
+/// its own and cells opened are `boon`, and a foe moved or sent away
+/// `bane`.
 #[derive(Debug, Clone, Copy)]
 pub struct Weighted<'a> {
     inner: &'a dyn Valuation,

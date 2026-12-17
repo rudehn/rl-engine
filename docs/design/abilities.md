@@ -420,6 +420,23 @@ Rejected:
 - A fixed scoring in the engine. What a status is worth beside so much damage is a game's judgement, and may differ between two monsters of one kind, so the score is a `Valuation` a brain is given (`UseAbility::valuing`, `StandardBrain::valuing`), with `StandardValuation` when none is.
 - A valuation on `Standard` or `Repertoire`. Both are plain, copyable descriptions of a chain and a kind; a judgement is per brain, so it rides on the brain being built.
 
+### 6.2 A mind that is pressed
+
+A mind is pressed when it wants a band and stands nearer its nearest foe than the band's near edge, and no step it may take ends farther from that foe.
+A use is an escape when it is certain, its effect's chance a hundred, to carry its user into the band; only the user's own move counts, so a shove is not one.
+A pressed mind with an escape ready takes it ahead of every other use, the best landing first, then the first it knows, and `CastWeights` do not enter.
+It is a rule and not a price because any price can be beaten: a cell gained is worth one point of health, so a blink one cell clear of a foe scores 1 where a ready bolt scores about 4.
+`chance_pct` still comes first, so the draws stay the same.
+
+`ground_aims` tries a cell toward each foe and one straight away, and in a corner straight away is a wall.
+A pressed mind therefore considers every cell in reach: inside the band before outside it, then one with a clear line to its foe, then the farthest, then row by row so two runs agree.
+It takes the first the use is foreseen to reach, by the existing check, so it never aims at a wall, a body, or a cell it may not stand on.
+A mind that is not pressed is aimed as before.
+
+Walking is left to the keep, in the order that puts `UseAbility` ahead of it alone: a move of the user's own is worth nothing for that move while some step would gain the same way, farther from the nearest foe for a mind too near and nearer for one too far.
+Otherwise a caster would spend its blink on ground it could walk.
+In the other order the keep has already taken such a step, and a kind with no keep may still blink in to reach a foe.
+
 ## 7. Save, determinism and facts
 
 - Cooldowns and pools go in the save beside the scheduler's clock, in the same units.
