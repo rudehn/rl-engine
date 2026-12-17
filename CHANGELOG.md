@@ -15,6 +15,7 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 ### Changed
 
 - **Breaking:** `Aim::Ally` no longer counts the user; write `AllyOrSelf` where an ability means the user too, and a game that matches on `Aim` adds the `AllyOrSelf` arm.
+- A mind too near its foe with no step that gains ground uses a ready use certain to carry it into its band ahead of every other, whatever its `CastWeights`, aimed at any cell in reach rather than only straight toward or away: the farthest inside the band, one with its foe in a clear line first.
 
 ### Fixed
 

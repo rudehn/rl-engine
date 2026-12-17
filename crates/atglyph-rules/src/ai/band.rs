@@ -91,7 +91,7 @@ impl Band {
 /// Where the foes `snapshot`'s mind measures its band against stand: every
 /// one in sight, or the last known foe cell when none is, as
 /// [`Keep`](crate::ai::tactics::Keep) measures.
-fn foes<A: Copy>(snapshot: &Snapshot<A>) -> impl Iterator<Item = (Option<A>, Point)> + '_ {
+pub(crate) fn foes<A: Copy>(snapshot: &Snapshot<A>) -> impl Iterator<Item = (Option<A>, Point)> + '_ {
     let seen = snapshot.enemies.iter().map(|e| (Some(e.id), e.pos));
     let trail = snapshot.enemies.is_empty().then_some(snapshot.last_known).flatten().map(|p| (None, p));
     seen.chain(trail)
