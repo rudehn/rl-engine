@@ -79,7 +79,7 @@ impl Default for CastSpeed {
 
 /// How much the actor wants each kind of outcome of an ability it uses, as
 /// [`CastWeights`](atglyph_rules::ai::CastWeights): what its mind scales the
-/// worth of a foreseen damage, mend, boon or bane by, a hundred each when
+/// worth of a foreseen damage, mend of itself, mend of an ally, boon or bane by, a hundred each when
 /// it has none. Costs are never scaled.
 ///
 /// Read into the mind's view of its own actor, as

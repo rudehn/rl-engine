@@ -282,8 +282,11 @@ pub trait Valuation: Debug + Send + Sync {
 pub struct CastWeights {
     /// Damage to a foe, or to a neutral where the valuation prizes it.
     pub harm: u32,
-    /// Health given back to a friend: an ally or itself.
-    pub mend: u32,
+    /// Health given back to the mind itself, apart from an ally's so a kind
+    /// can value its own life and its allies' separately.
+    pub mend_self: u32,
+    /// Health given back to an ally.
+    pub mend_ally: u32,
     /// A boon put on a friend, or a bane taken off one.
     pub boon: u32,
     /// A bane put on a foe, or a boon taken off one.
@@ -292,7 +295,7 @@ pub struct CastWeights {
 
 impl Default for CastWeights {
     fn default() -> Self {
-        Self { harm: 100, mend: 100, boon: 100, bane: 100 }
+        Self { harm: 100, mend_self: 100, mend_ally: 100, boon: 100, bane: 100 }
     }
 }
 
@@ -309,7 +312,8 @@ impl CastWeights {
 ///
 /// One wrapper rather than a change to each valuation, so a game's own
 /// valuation is weighed the same way as the engine's. The kind of a good
-/// outcome is read off the change: damage is `harm`, a heal `mend`, a boon
+/// outcome is read off the change: damage is `harm`, a heal `mend_self` on
+/// the mind itself and `mend_ally` on anyone else, a boon
 /// given or a bane taken off `boon` and a bane given or a boon taken off
 /// `bane`; a move of its own and cells opened are `boon`, and a foe moved
 /// or sent away `bane`.
@@ -337,7 +341,8 @@ impl Valuation for Weighted<'_> {
     }
 
     fn heal(&self, hundredths: i32, to: Party, who: &Recipient<'_>) -> i32 {
-        Self::scaled(self.inner.heal(hundredths, to, who), self.weights.mend)
+        let pct = if to == Party::Myself { self.weights.mend_self } else { self.weights.mend_ally };
+        Self::scaled(self.inner.heal(hundredths, to, who), pct)
     }
 
     fn status(&self, id: StatusId, boon: bool, to: Party, who: &Recipient<'_>) -> i32 {
@@ -510,20 +515,37 @@ mod tests {
         assert_eq!(cleanse(false, Party::Foe), -STATUS_WORTH);
     }
 
+    /// A mend is weighed apart on the mind itself and on an ally, so a kind
+    /// can prize its minions alone or itself alone.
+    #[test]
+    fn a_mend_is_weighed_apart_on_the_mind_itself_and_on_an_ally() {
+        let hurt = at(5, 10);
+        let heal = |weights: CastWeights, to| Weighted::new(&StandardValuation, weights).heal(300, to, &hurt.recipient());
+        let even = CastWeights::default();
+        let kind = CastWeights { mend_ally: 200, ..even };
+        assert_eq!(heal(kind, Party::Ally), 2 * heal(even, Party::Ally));
+        assert_eq!(heal(kind, Party::Myself), heal(even, Party::Myself));
+        let selfish = CastWeights { mend_self: 200, ..even };
+        assert_eq!(heal(selfish, Party::Myself), 2 * heal(even, Party::Myself));
+        assert_eq!(heal(selfish, Party::Ally), heal(even, Party::Ally));
+    }
+
     /// Each kind of outcome is scaled by its own weight and only when it is
-    /// worth doing: the four weights are told apart, so a swapped mapping
+    /// worth doing: the five weights are told apart, so a swapped mapping
     /// fails, and a boon on a foe or a bane on a friend, costs, keep the
     /// inner value.
     #[test]
     fn a_weight_scales_its_own_kind_of_gain_and_no_cost() {
         let (id, who) = (StatusId::from_raw(0), at(2, 10));
-        let weights = CastWeights { harm: 200, mend: 300, boon: 400, bane: 500 };
+        let weights = CastWeights { harm: 200, mend_self: 300, mend_ally: 600, boon: 400, bane: 500 };
         let weighted = Weighted::new(&StandardValuation, weights);
         let both = |change, to| (weighted.worth(change, to, &who.recipient()).unwrap(), StandardValuation.worth(change, to, &who.recipient()).unwrap());
         let (got, base) = both(Impact::Damage(500), Party::Foe);
         assert_eq!((got, base), (400, 200), "harm: 200 percent, of no more than it has left");
         let (got, base) = both(Impact::Heal(500), Party::Ally);
-        assert_eq!(got, base * 3, "mend");
+        assert_eq!(got, base * 6, "a mend of an ally is mend_ally");
+        let (got, base) = both(Impact::Heal(500), Party::Myself);
+        assert_eq!(got, base * 3, "a mend of itself is mend_self");
         let (got, base) = both(Impact::Status { id, boon: true }, Party::Ally);
         assert_eq!(got, base * 4, "a boon on a friend is boon");
         let (got, base) = both(Impact::Status { id, boon: false }, Party::Foe);
@@ -571,7 +593,7 @@ mod tests {
     #[test]
     fn weighted_forwards_moves_as_boon_and_bane() {
         let foe = at(4, 10);
-        let weighted = Weighted::new(&StandardValuation, CastWeights { harm: 200, mend: 300, boon: 400, bane: 500 });
+        let weighted = Weighted::new(&StandardValuation, CastWeights { harm: 200, mend_self: 300, mend_ally: 600, boon: 400, bane: 500 });
         assert_eq!(weighted.moved(2, Party::Myself), 2 * STEP_WORTH * 4);
         assert_eq!(weighted.moved(2, Party::Foe), 2 * STEP_WORTH * 5);
         assert_eq!(weighted.moved(-2, Party::Myself), -2 * STEP_WORTH, "a cost is left as it is");

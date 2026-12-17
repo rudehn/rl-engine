@@ -3571,7 +3571,7 @@ mod tests {
         s.enemies = vec![ActorView { health: Some(Vitals { current: 10_000, max: 10_000 }), ..view(2, 4, 5, 10) }];
         let hurt = Prospect { on_target: Impact::Damage(1_000_000), on_user: Impact::Heal(1_000_000) };
         s.predicted = vec![Prediction { key: UseKey::Ability(Id::from_raw(0)), on: 2, effects: vec![Expected { chance: 100, outcome: hurt }] }];
-        s.me.cast_weights = CastWeights { harm: u32::MAX, mend: u32::MAX, ..CastWeights::default() };
+        s.me.cast_weights = CastWeights { harm: u32::MAX, mend_self: u32::MAX, mend_ally: u32::MAX, ..CastWeights::default() };
         let values = Weighted::new(&StandardValuation, s.me.cast_weights);
         let cells = [Point::new(4, 5)];
         let worth = foreseen_over(&s, Aim::Foe, &cells, &values).unwrap();
@@ -3580,9 +3580,9 @@ mod tests {
 
     #[test]
     fn weights_of_a_hundred_score_as_none() {
-        let hundred = Some(CastWeights { harm: 100, mend: 100, boon: 100, bane: 100 });
+        let hundred = Some(CastWeights { harm: 100, mend_self: 100, mend_ally: 100, boon: 100, bane: 100 });
         assert_eq!(cast_with(hundred, boon_or_bolt()), cast_with(None, boon_or_bolt()));
-        assert_eq!(CastWeights::default(), CastWeights { harm: 100, mend: 100, boon: 100, bane: 100 });
+        assert_eq!(CastWeights::default(), CastWeights { harm: 100, mend_self: 100, mend_ally: 100, boon: 100, bane: 100 });
         let who = ActorView { health: Some(Vitals { current: 3, max: 10 }), ..ActorView::at(1u32, Point::ZERO) };
         let weighed = Weighted::new(&StandardValuation, CastWeights::default());
         let id = StatusId::from_raw(0);

@@ -14,10 +14,12 @@ atglyph is not on crates.io yet, so a game depends on a release by its git tag, 
 - A chain may use its abilities before it steps back: `Standard::keep_after_abilities`, off in `Standard::NONE`, puts a keeping kind's `UseAbility`, `leaving_walking`, ahead of a `Keep::enemies` that is `gaining`, and the whole `Keep::enemies` after its attacks, so a chased caster uses what is ready, gives ground when nothing is, and strikes before it slides along a wall; a kind that keeps no span is the same with it on or off. **Breaking:** a game that writes every field of a `Standard` literal adds `keep_after_abilities: false`.
 - A keep may back off only where that gains ground: `Keep::gains_only`, set by `Keep::gaining()`, takes the steps that end farther from whichever of those it keeps from is then nearest, a diagonal past a body included, and passes the turn on where one could only hold it; closing in and `watch` are unchanged. **Breaking:** a game that writes a `Keep` literal adds `gains_only: false`.
 - A mind may leave to its feet the ground it could walk: `UseAbility::leaves_walking`, set by `UseAbility::leaving_walking()`, makes a move of the user's own worth nothing while some step would gain the same way, so a blink is kept for where no step will do. **Breaking:** a game that writes a `UseAbility` literal adds `leaves_walking: false`.
+- `Teleport`, the engine's blink effect, is public: a game registers it alone with `add_effect::<Teleport>()` instead of all seven engine effects through `add_engine_effects()`.
 
 ### Changed
 
 - **Breaking:** `Aim::Ally` no longer counts the user; write `AllyOrSelf` where an ability means the user too, and a game that matches on `Aim` adds the `AllyOrSelf` arm.
+- **Breaking:** `CastWeights::mend` is split into `mend_self`, the weight of health given back to the mind itself, and `mend_ally`, the weight of health given to anyone else, each a hundred by default; a game that wrote `mend` writes `mend_self`, `mend_ally` or both, and a `CastWeights` literal without `..` names both.
 - A mind too near its foe with no step that gains ground uses a ready use certain to carry it into its band ahead of every other, whatever its `CastWeights`, aimed at any cell in reach rather than only straight toward or away: the farthest inside the band, one with its foe in a clear line first.
 
 ### Fixed

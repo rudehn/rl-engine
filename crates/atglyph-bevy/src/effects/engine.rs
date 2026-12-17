@@ -484,13 +484,19 @@ impl FromArgs for Pull {
     }
 }
 
-/// Move the user to where the ability landed.
+/// Move the user to where the ability landed: the cell the flight came to
+/// rest at, or the aimed cell when it flew nowhere.
 ///
 /// Refused rather than approximated when the cell will not take it: a
 /// blink that lands you inside a wall is worse than a blink that fizzles,
 /// and the turn is spent either way.
+///
+/// Written `(kind: "Teleport")` with no arguments. Public so a game can
+/// register it alone with `add_effect::<Teleport>()`, without the rest of
+/// [`add_engine_effects`](crate::app::EngineApp::add_engine_effects). A mind
+/// foresees its user carried to the landing cell when that cell is free.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Teleport;
+pub struct Teleport;
 
 impl Effect for Teleport {
     fn describe(&self, _: &Registries, _: EffectBonus) -> String {
@@ -791,6 +797,25 @@ mod tests {
         assert_eq!(at(Some(user.pos)), Prospect::NOTHING, "where it stands");
         assert_eq!(at(None), Prospect::NOTHING, "a flight that went nowhere");
         assert_eq!(predict_by(&Teleport, &user, &other, app.world()), Prospect::NOTHING, "nothing to whoever it lands on");
+    }
+
+    /// A game that wants a blink and nothing else registers `Teleport` by
+    /// itself: its ability builds, and one naming the engine's `Shove`,
+    /// which the game did not ask for, is refused.
+    #[test]
+    fn a_game_registers_teleport_alone() {
+        use crate::app::EngineApp;
+        let mut app = App::new();
+        app.add_plugins(crate::effects::EffectsPlugin).add_effect::<crate::Teleport>();
+        let kinds = app.world().resource::<crate::effects::EffectKinds>();
+        let specs = |kind: &str| {
+            let args = atglyph_rules::ability::parse_args("()").unwrap();
+            vec![atglyph_rules::EffectSpec { kind: kind.to_string(), chance: 100, args }]
+        };
+        let names = Names::new();
+        assert!(crate::effects::Effects::build(&specs("Teleport"), kinds, &names).is_ok());
+        let refused = crate::effects::Effects::build(&specs("Shove"), kinds, &names).err().expect("Shove was not registered");
+        assert!(refused[0].contains("Shove"), "{refused:?}");
     }
 
     #[test]

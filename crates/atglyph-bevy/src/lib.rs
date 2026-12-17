@@ -128,8 +128,8 @@ pub use cycles::TileCycles;
 pub use doors::{Close, DoorEvent, DoorRules, Open};
 pub use effects::{
     Cleanse, Effect, EffectBonus, EffectKinds, EffectRng, EffectWorld, Effects, EffectsPlugin, Emit, Fired, FiredOn, FiredStruck, FromArgs, Harm, Ignite,
-    Inflict, Landing, LandsAsItself, Mend, Noise, PredictCtx, Pull, PulseTimer, Remnant, RemnantKeeps, Shove, Source, Steadfast, Trigger, TriggerKind,
-    TriggerKindId, TriggerKinds, Triggers, area_cells,
+    Inflict, Landing, LandsAsItself, Mend, Noise, PredictCtx, Pull, PulseTimer, Remnant, RemnantKeeps, Shove, Source, Steadfast, Teleport, Trigger,
+    TriggerKind, TriggerKindId, TriggerKinds, Triggers, area_cells,
 };
 pub use events::{Counters, FactSet, FactsPlugin, Happened, QuestChange, Quests};
 pub use falling::{Balked, Fell, Flounder, Leap, Plunged, Unburnable};
