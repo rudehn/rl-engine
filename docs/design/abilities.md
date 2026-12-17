@@ -429,11 +429,11 @@ It is a rule and not a price because any price can be beaten: a cell gained is w
 `chance_pct` still comes first, so the draws stay the same.
 
 `ground_aims` tries a cell toward each foe and one straight away, and in a corner straight away is a wall.
-A pressed mind therefore considers every cell in reach: inside the band before outside it, then one with a clear line to its foe, then the farthest, then row by row so two runs agree.
+A pressed mind therefore considers every cell in reach: inside the band before outside it, and of those outside the nearest the band first, then one with a clear line to its foe, then the farthest, then row by row so two runs agree.
 It takes the first the use is foreseen to reach, by the existing check, so it never aims at a wall, a body, or a cell it may not stand on.
 A mind that is not pressed is aimed as before.
 
-Walking is left to the keep, in the order that puts `UseAbility` ahead of it alone: a move of the user's own is worth nothing for that move while some step would gain the same way, farther from the nearest foe for a mind too near and nearer for one too far.
+Walking is left to the keep, in the order that puts `UseAbility` ahead of it alone: a move of the user's own is worth nothing at best for that move while some step would gain the same way, and one that loses ground keeps its cost, farther from the nearest foe for a mind too near and nearer for one too far.
 Otherwise a caster would spend its blink on ground it could walk.
 In the other order the keep has already taken such a step, and a kind with no keep may still blink in to reach a foe.
 

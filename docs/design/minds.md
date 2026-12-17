@@ -192,19 +192,20 @@ A point between one attack and the next is still not needed by any game and is n
 `keep_after_abilities` is the second choice of order, off in `Standard::NONE`: it puts a keeping kind's `UseAbility` ahead of the keep, and the keep in two places, `Keep::enemies` `gaining` after the ability and the whole keep after the attacks.
 A game asks for it when its kind should be dangerous to chase: with the keep first, a caster steps back every turn and its spells stay unused, since a step is always open on open floor.
 In the new order a chased caster casts whenever a spell is ready and worth it, and steps back when none is, so each cast costs it the cell it did not step.
-The keep is in the chain twice because each has its own job: the first takes a step only where it ends farther from the nearest foe, so the mind strikes before it slides along a wall, and the second is the whole keep, so a kind with nothing to strike at may still step sideways.
+The keep is in the chain twice because each has its own job: the first backs off only where a step ends farther from the nearest foe, and closes a gap that is too wide as the whole keep does, so the mind strikes before it slides along a wall, and the second is the whole keep, so a kind with nothing to strike at may still step sideways.
 What counts as a step away is the move resolver's own rule, so a lone diagonal past an ally is a step and one between two walls is not, and distance is to the nearest of every foe after the step, so a mind caught between two foes gains nothing by a step and is pressed, to strike or escape.
-"Not pressed" and "the gaining keep steps" agree for a mind too near a foe it sees; for one too far they do not, and it walks in as the keep always has.
+"Not pressed" and "the gaining keep steps" agree for a mind too near a foe it sees, and differ in two cases: a mind too far, whose blink may be held back where the keep finds no step, and a mind too near a foe it only remembers, without `Wits::SEARCHES` to keep from where it was.
 A kind that keeps no span has the same brain with it on or off, and every other game keeps its chain tactic by tactic.
 Mending is weighed by `mend_self` and `mend_ally`, so a kind can prize mending its allies without prizing mending itself as much.
-
-Rejected:
-- Scoring a step back against the spells on one scale. Behaviour would hang on balance numbers, and since a ready spell should win it would nearly always reach the answer the order gives.
-- Changing the order for every game. There would be one order and no switch, but Undermere's casters would change without anyone asking.
 
 [Undermere](https://github.com/rudehn/undermere)'s brains for an ally and a freed captive are the same builder over a second constant: run, ability, blow and shot as their kind, then `Keep::allies` or `Keep::leader` before the hunt, and nothing after it.
 A hired mercenary's three, one for each order, are the builder over a third constant that closes nothing, at its own throw chance of always, and each order closes it: hold by `Idle` over a `Hold`, fight freely by `Hunt` with the leader kept and gear fetched after it, and follow by a hunt leashed to the adventurer in the hunt's place.
 Each game's chain, tactic by tactic and in order, is what it was before the builder, which the fingerprints hold.
+
+For `keep_after_abilities`:
+Rejected:
+- Scoring a step back against the spells on one scale. Behaviour would hang on balance numbers, and since a ready spell should win it would nearly always reach the answer the order gives.
+- Changing the order for every game. There would be one order and no switch, but Undermere's casters would change without anyone asking.
 
 ## 10. Following, leaving, and putting on
 
