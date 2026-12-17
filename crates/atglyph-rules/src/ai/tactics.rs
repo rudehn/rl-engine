@@ -1374,8 +1374,12 @@ fn foe_distance<A: Copy>(snapshot: &Snapshot<A>, from: Point) -> Option<i32> {
 /// Whether some step would change the distance to the nearest foe the way
 /// the mind's band asks: farther for one too near, nearer for one too far.
 ///
-/// A step the mind may really take, so neither a diagonal the resolver
-/// refuses nor one off the ground it keeps to. Any gain counts, not only
+/// A step by the move resolver's own rule, a cell the mind may step on and
+/// past corners [`Fields::lets_diagonal_past`], rather than by [`steps_to`],
+/// which is stricter: that one declines a diagonal past a body, and a mind
+/// with one ally straight behind it would spend its escape where [`Keep`]
+/// steps round. The ground it keeps to holds only a mind too near, since
+/// [`Keep`] closes over any. Any gain counts, not only
 /// one that reaches the band: a mind on open floor with a deep near edge is
 /// walking out of reach already. False within the band, and for a mind that
 /// is running or wants no distance.
@@ -1384,8 +1388,16 @@ fn step_gains<A: Copy>(ctx: &TacticCtx<'_, A>) -> bool {
     let me = snapshot.me.pos;
     let Wanted::Within(band) = snapshot.wanted else { return false };
     let Some(here) = foe_distance(snapshot, me).filter(|d| !band.holds(*d)) else { return false };
-    let gains = |p: Point| foe_distance(snapshot, p).is_some_and(|d| if here < band.near { d > here } else { d < here });
-    Direction::ALL.into_iter().map(|d| me + d.offset()).any(|p| gains(p) && steps_to(ctx, me, p) && keeps_to_ground(snapshot, p))
+    let near = here < band.near;
+    let gains = |p: Point| foe_distance(snapshot, p).is_some_and(|d| if near { d > here } else { d < here });
+    let corners_let = |d: Direction| {
+        let (dx, dy) = d.delta();
+        !d.is_diagonal() || (ctx.fields.lets_diagonal_past(me.offset(dx, 0)) && ctx.fields.lets_diagonal_past(me.offset(0, dy)))
+    };
+    Direction::ALL.into_iter().any(|d| {
+        let p = me + d.offset();
+        gains(p) && (ctx.can_step)(p) && corners_let(d) && (!near || keeps_to_ground(snapshot, p))
+    })
 }
 
 /// The band a pressed mind wants, `None` for one that is not: nearer its
@@ -1417,16 +1429,19 @@ fn landing_rank<A: Copy>(p: Point, band: Band, ctx: &TacticCtx<'_, A>) -> Option
 }
 
 /// The best cell the use `key`, pointed as `pointing`, is foreseen to carry
-/// a pressed mind wanting `band` to, by [`LandingRank`], and whether landing
-/// there is an escape: certain, and inside the band.
+/// a pressed mind wanting `band` to, with its [`LandingRank`], and whether
+/// landing there is an escape: certain, and inside the band.
 ///
 /// Every cell in reach rather than the two a foe of [`ground_aims`], because
 /// straight away from a foe is a wall in just the place a mind is pressed;
-/// only a pressed mind pays for the wider search. Only a cell it may stand
-/// on is tried, so never a wall, a body or a hazard, and one its flight stops
-/// short of or the effect would fail at is passed over for the next. `None`
-/// for a use not aimed at the ground, which is pointed at somebody.
-fn best_landing<A: Copy + PartialEq>(key: UseKey<A>, pointing: Targeting, band: Band, ctx: &TacticCtx<'_, A>) -> Option<(Point, bool)> {
+/// only a pressed mind pays for the wider search. Only a cell it may step on
+/// is tried, so never a wall or a hazard. That alone would let through a
+/// body that would swap places with it and a door it would open: those it is
+/// kept off by [`TacticCtx::lands`], which refuses a flight stopped short,
+/// and by the prediction, which foresees no move to a cell the effect would
+/// fail at. Either way the next cell is tried. `None` for a use not aimed at
+/// the ground, which is pointed at somebody.
+fn best_landing<A: Copy + PartialEq>(key: UseKey<A>, pointing: Targeting, band: Band, ctx: &TacticCtx<'_, A>) -> Option<(LandingRank, Point, bool)> {
     if pointing.aim != Aim::Ground {
         return None;
     }
@@ -1438,11 +1453,11 @@ fn best_landing<A: Copy + PartialEq>(key: UseKey<A>, pointing: Targeting, band: 
     let mut ranked: Vec<(LandingRank, Point)> =
         cells.filter(|p| *p != me && (ctx.can_step)(*p)).filter_map(|p| landing_rank(p, band, ctx).map(|rank| (rank, p))).collect();
     ranked.sort_unstable_by_key(|(rank, _)| *rank);
-    ranked.into_iter().find_map(|((gap, ..), p)| {
+    ranked.into_iter().find_map(|(rank, p)| {
         let shape = ctx.lands(pointing, p)?;
         let foreseen = ctx.predict_at.at(key, &shape);
         let chance = foreseen.iter().filter(|e| e.outcome.on_user == Impact::Moves { to: Some(p) }).map(|e| e.chance).max()?;
-        Some((p, gap == 0 && chance >= 100))
+        Some((rank, p, rank.0 == 0 && chance >= 100))
     })
 }
 
@@ -1508,7 +1523,7 @@ fn best_foreseen_aim<A: Copy + PartialEq>(
         .filter(|(actor, relation, is_user)| aim.worth_aiming_at(Some(*relation), *is_user, actor.is_hurt(), helped(snapshot, key, actor.id)));
     let struck = everyone_seen(snapshot).filter(|(_, relation, is_user)| aim.hits(Some(*relation), *is_user));
     let mut ground = if aim == Aim::Ground { ground_aims(mode, sight, ctx) } else { Vec::new() };
-    ground.extend(pressed.and_then(|band| best_landing(key, pointing, band, ctx)).map(|(at, _)| at));
+    ground.extend(pressed.and_then(|band| best_landing(key, pointing, band, ctx)).map(|(_, at, _)| at));
     let aims = worth_pointing_at.map(|(a, _, _)| (a.pos, Tried::Weighed)).chain(struck.map(|(a, _, _)| (a.pos, Tried::Foreseen)));
     for (at, tried_as) in aims.chain(ground.into_iter().map(|at| (at, Tried::Ground))) {
         if tried.contains(&at) {
@@ -1571,8 +1586,8 @@ impl<A: Copy + PartialEq> Tactic<A> for UseAbility {
         let pressed = pressed(ctx);
         if let Some(band) = pressed {
             let escapes = snapshot.uses.iter().filter(weighed).filter_map(|one| {
-                let (at, escapes) = best_landing(one.key, one.pointing(), band, ctx)?;
-                escapes.then_some((landing_rank(at, band, ctx)?, one, at))
+                let (rank, at, escapes) = best_landing(one.key, one.pointing(), band, ctx)?;
+                escapes.then_some((rank, one, at))
             });
             // The first of the least, so the first known on a tie.
             if let Some((_, one, at)) = escapes.min_by_key(|(rank, _, _)| *rank) {
@@ -4835,15 +4850,15 @@ mod tests {
             !self.wall(p) && !self.stood(p) && !self.refused.contains(&p)
         }
 
-        /// What `tactic` chooses here, allies flown past as a shot flies
-        /// past whoever its mind spares.
-        fn decide_by(&self, tactic: &UseAbility, predict_at: &dyn PredictAt<u32>) -> Option<Decision<u32>> {
+        /// What `ask` answers of this mind's turn, allies flown past as a
+        /// shot flies past whoever its mind spares.
+        fn asked<T>(&self, predict_at: &dyn PredictAt<u32>, ask: impl FnOnce(&mut TacticCtx<'_, u32>) -> T) -> T {
             let s = &self.snapshot;
             let stops = |p: Point| self.wall(p) || s.enemies.iter().chain(&s.others).any(|a| a.pos == p);
             let mut rng = StdRng::seed_from_u64(7);
-            tactic.evaluate(&mut TacticCtx {
+            ask(&mut TacticCtx {
                 snapshot: s,
-                fields: &mut NoFields,
+                fields: &mut WallCorners(self),
                 can_step: &|p| self.can_step(p),
                 blocks_shot: &stops,
                 blocks_burst: &|p| self.wall(p),
@@ -4852,6 +4867,11 @@ mod tests {
                 sees: &|_| true,
                 rng: &mut rng,
             })
+        }
+
+        /// What `tactic` chooses here.
+        fn decide_by(&self, tactic: &UseAbility, predict_at: &dyn PredictAt<u32>) -> Option<Decision<u32>> {
+            self.asked(predict_at, |ctx| tactic.evaluate(ctx))
         }
 
         fn decide(&self, predict_at: &dyn PredictAt<u32>) -> Option<Decision<u32>> {
@@ -4869,6 +4889,22 @@ mod tests {
         /// Whether the bolt is what it chooses.
         fn bolts(&self, predict_at: &dyn PredictAt<u32>) -> bool {
             matches!(self.decide(predict_at), Some(Decision::Ability { ability, .. }) if ability == Id::from_raw(BOLT))
+        }
+    }
+
+    /// No way over the ground, and the move resolver's corners: a diagonal
+    /// goes past a body and never past a wall.
+    struct WallCorners<'a>(&'a Corner);
+
+    impl Fields for WallCorners<'_> {
+        fn descents_toward(&mut self, _: &[Point], _: Point) -> Vec<Point> {
+            Vec::new()
+        }
+        fn descents_away(&mut self, _: &[Point], _: Point) -> Vec<Point> {
+            Vec::new()
+        }
+        fn lets_diagonal_past(&self, p: Point) -> bool {
+            !self.0.wall(p)
         }
     }
 
@@ -4985,6 +5021,41 @@ mod tests {
         crowd.foresee_blinks();
         let aim = crowd.blink().expect("it blinks");
         assert!(CLEAR.holds(geometry::chebyshev(aim, foe)), "{aim:?} is in its band");
+    }
+
+    /// The move resolver lets a diagonal past a body, so one ally straight
+    /// behind leaves the two steps either side of it.
+    #[test]
+    fn a_mind_with_one_ally_behind_it_steps_round_rather_than_escapes() {
+        let mut open = Corner::new(Point::new(10, 10), &[Point::new(11, 10)]);
+        open.snapshot.allies = vec![view(20, 9, 10, 10)];
+        open.foresee_blinks();
+        assert!(open.bolts(&Blinks));
+    }
+
+    /// A mind closing in crosses any ground, as [`Keep`] does, and only one
+    /// backing off keeps to its own.
+    #[test]
+    fn a_mind_too_far_at_the_edge_of_its_ground_gains_by_a_step_off_it() {
+        let gains = |foe: Point| {
+            let mut open = Corner::new(Point::new(10, 10), &[foe]);
+            let ground = Some(OnGround { here: true, beside: [false; 8] });
+            open.snapshot.senses.push(Box::new(Moving { movement: Movement::Wander, ground }));
+            open.asked(&Blinks, |ctx| step_gains(ctx))
+        };
+        assert!(gains(Point::new(19, 10)), "nine off, it walks in");
+        assert!(!gains(Point::new(11, 10)), "beside it, no step keeps to its ground");
+    }
+
+    /// A carried blink is a way out like a known one, for a mind that weighs
+    /// what it carries.
+    #[test]
+    fn a_carried_blink_is_an_escape_only_for_a_mind_that_weighs_what_it_carries() {
+        let mut corner = Corner::new(Point::new(1, 1), &[Point::new(2, 2)]);
+        corner.snapshot.uses[1] = carried(40, pointed(atglyph_grid::TargetMode::Bolt { range: 6 }, Aim::Ground), false);
+        let with = corner.decide_by(&UseAbility::default().with_carried(), &Blinks);
+        assert_eq!(with, Some(Decision::UseItemAt { item: 40, at: Point::new(7, 1) }));
+        assert!(corner.bolts(&Blinks), "and left alone by one that does not");
     }
 
     /// The move resolver refuses a diagonal between two walls, so it is no
