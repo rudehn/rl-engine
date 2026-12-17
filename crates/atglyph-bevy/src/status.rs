@@ -1435,9 +1435,9 @@ mod tests {
             app.update();
             assert_eq!(app.world().get::<Health>(player).unwrap().current, want);
             healed.extend(app.world_mut().resource_mut::<Messages<crate::combat::Healed>>().drain());
+            assert!(app.world_mut().resource_mut::<Messages<crate::combat::DamageDealt>>().drain().next().is_none(), "nothing was dealt");
         }
         assert_eq!(healed.iter().map(|h| (h.restored, h.by, h.status)).collect::<Vec<_>>(), [4, 4, 1].map(|n| (n, Some(player), Some(mending))).to_vec());
-        assert!(app.world_mut().resource_mut::<Messages<crate::combat::DamageDealt>>().drain().next().is_none(), "nothing was dealt");
     }
 
     /// A world with minds and statuses in it, and `snared`, a status that

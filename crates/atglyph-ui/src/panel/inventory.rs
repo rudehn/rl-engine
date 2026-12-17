@@ -3300,10 +3300,9 @@ mod tests {
         assert!(detail_foot(&stage).contains("esc back"), "{:?}", detail_foot(&stage));
         assert!(detail(&stage).iter().any(|l| l == "will not come off"), "{:?}", detail(&stage));
         stage.press(KeyCode::KeyE);
+        assert!(stage.app.world_mut().resource_mut::<Messages<Intent<Unequip>>>().drain().next().is_none(), "nothing taken off");
         stage.press(KeyCode::KeyD);
-        let w = stage.app.world_mut();
-        assert!(w.resource_mut::<Messages<Intent<Unequip>>>().drain().next().is_none(), "nothing taken off");
-        assert!(w.resource_mut::<Messages<Intent<DropItem>>>().drain().next().is_none(), "nothing dropped");
+        assert!(stage.app.world_mut().resource_mut::<Messages<Intent<DropItem>>>().drain().next().is_none(), "nothing dropped");
         assert!(stage.app.world().resource::<Modals>().any_open(), "and the bag stays up");
     }
 

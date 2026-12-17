@@ -2315,20 +2315,7 @@ mod tests {
 
         let before = hp(&app, me);
         // Spend the player's turns waiting; the monster is due between them.
-        for _ in 0..3 {
-            app.world_mut().write_message(Intent::new(me, crate::turn::Wait));
-            app.update();
-        }
-        let used: Vec<Entity> = app
-            .world_mut()
-            .resource_mut::<Messages<AbilityEvent>>()
-            .drain()
-            .filter_map(|e| match e {
-                AbilityEvent::Used { user, .. } => Some(user),
-                _ => None,
-            })
-            .collect();
-        assert!(used.contains(&them), "the monster reached for its bolt: {used:?}");
+        assert!(waits_out(&mut app, me, them), "the monster reached for its bolt");
         assert!(hp(&app, me) < before, "and it landed: {} then {}", before, hp(&app, me));
         assert!(app.world().get::<Pools>(them).unwrap().get(StatId::from_raw(0)) < 20, "it paid for it");
     }
@@ -2354,17 +2341,10 @@ mod tests {
             Inventory::default(),
         ));
         settle(&mut app);
-        let used_by_them = |app: &mut App| {
-            for _ in 0..3 {
-                app.world_mut().write_message(Intent::new(me, crate::turn::Wait));
-                app.update();
-            }
-            app.world_mut().resource_mut::<Messages<AbilityEvent>>().drain().any(|e| matches!(e, AbilityEvent::Used { user, .. } if user == them))
-        };
-        assert!(!used_by_them(&mut app), "whole, with a foe in sight, it has nothing to mend");
+        assert!(!waits_out(&mut app, me, them), "whole, with a foe in sight, it has nothing to mend");
 
         app.world_mut().get_mut::<Health>(them).unwrap().current = 5;
-        assert!(used_by_them(&mut app), "hurt, it mends");
+        assert!(waits_out(&mut app, me, them), "hurt, it mends");
     }
 
     /// A mind's shove, foreseen through the whole chain a monster decides
@@ -2445,12 +2425,20 @@ mod tests {
     }
 
     /// The player waits three turns, and whether the monster used anything.
+    ///
+    /// Read every frame and not once at the end: a message is kept only
+    /// until the second fixed step after it, and whether a fixed step falls
+    /// in a frame is the wall clock's to say, so on a busy machine a use in
+    /// the first frame is gone by the third.
     fn waits_out(app: &mut App, me: Entity, them: Entity) -> bool {
+        let mut used = false;
         for _ in 0..3 {
             app.world_mut().write_message(Intent::new(me, crate::turn::Wait));
             app.update();
+            let mut events = app.world_mut().resource_mut::<Messages<AbilityEvent>>();
+            used |= events.drain().any(|e| matches!(e, AbilityEvent::Used { user, .. } if user == them));
         }
-        app.world_mut().resource_mut::<Messages<AbilityEvent>>().drain().any(|e| matches!(e, AbilityEvent::Used { user, .. } if user == them))
+        used
     }
 
     /// A mind sees what each actor in sight resists, wears as armor, holds
