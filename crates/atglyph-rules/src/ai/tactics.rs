@@ -428,12 +428,20 @@ impl Keep {
     /// For a keep with something better than sliding beneath it, a blow or a
     /// shot, and a whole keep beneath that, as
     /// [`Standard::keep_after_abilities`](crate::ai::Standard::keep_after_abilities)
-    /// has it. It looks at every step the move resolver would take, a
-    /// diagonal past a body included, where the whole keep declines that one:
-    /// [`UseAbility`] holds back a way out of a corner, and a use that
-    /// [leaves walking](UseAbility::leaving_walking) to this, by the same
-    /// rule, so a mind with ground to gain is never left standing between
-    /// the two. Closing in and the band between are the whole keep's.
+    /// has it. Ground gained is gained on all of them: the gap is to
+    /// whichever is nearest once the step is made, where the whole keep
+    /// measures to the one nearest now, so a mind between two foes does not
+    /// pace from one to the other.
+    ///
+    /// It looks at every step the move resolver would take, a diagonal past a
+    /// body included, where the whole keep declines that one. [`UseAbility`]
+    /// holds back a way out of a corner by the same rule, so a mind too near
+    /// a foe it sees either has a step from this or is free to use its way
+    /// out. That is said of backing off alone. Closing in and the band
+    /// between are the whole keep's, so a mind too far may have a use that
+    /// [leaves walking](UseAbility::leaving_walking) held back where this
+    /// finds no step, and so may one too near a foe it only remembers,
+    /// without the [`Wits::SEARCHES`] to keep from where it was.
     pub fn gaining(mut self) -> Self {
         self.gains_only = true;
         self
@@ -593,7 +601,13 @@ impl<A: Copy> Tactic<A> for Keep {
             let direct = direct.filter(|p| steps_to(ctx, me, *p));
             field.into_iter().chain(direct).filter(|p| (ctx.can_step)(*p) && keeps_to_ground(ctx.snapshot, *p)).collect()
         };
-        let gaps: Vec<i32> = open.iter().map(|p| self.gap_from(ctx, &marks, nearest, *p)).collect();
+        // A gaining keep measures to whichever of them is nearest once it has
+        // stepped, so it never leaves one for another; the whole keep to the
+        // one it backs off from.
+        let from: &[Point] = if self.gains_only { &marks } else { std::slice::from_ref(&nearest) };
+        let mut gap_at = |p: Point| from.iter().map(|mark| self.gap_from(ctx, &marks, *mark, p)).min().unwrap_or(gap);
+        let gap = gap_at(me);
+        let gaps: Vec<i32> = open.iter().map(|p| gap_at(*p)).collect();
         let widening = open.iter().zip(&gaps).filter(|(_, g)| **g > gap).map(|(p, _)| *p);
         let holding = open.iter().zip(&gaps).filter(|(_, g)| !self.gains_only && **g == gap).map(|(p, _)| *p);
         let clear = |p: Point| in_sight && clear_shot(p, nearest, geometry::chebyshev(p, nearest), ctx.bounds, |c| c != p && c != me && (ctx.blocks_shot)(c));
@@ -662,8 +676,10 @@ fn keeps_to_ground<A: Copy>(snapshot: &Snapshot<A>, to: Point) -> bool {
 /// Looser than [`steps_to`], which declines a diagonal past a body: a mind
 /// with one ally straight behind it would otherwise be cornered beside a
 /// step it may take. One rule for [`step_gains`], which says whether there
-/// is ground to gain, and for the keep that is
-/// [`gaining`](Keep::gaining), which gains it, so the two cannot disagree.
+/// is ground to gain, and for the keep that is [`gaining`](Keep::gaining),
+/// which gains it, so the two agree of a mind too near a foe it sees.
+/// Closing in, that keep picks its step as the whole one does, and may pass
+/// where [`step_gains`] finds one.
 fn may_step<A: Copy>(ctx: &TacticCtx<'_, A>, to: Point, backing_off: bool) -> bool {
     let me = ctx.snapshot.me.pos;
     let (dx, dy) = (to.x - me.x, to.y - me.y);
@@ -1439,8 +1455,8 @@ fn foe_distance<A: Copy>(snapshot: &Snapshot<A>, from: Point) -> Option<i32> {
 /// Whether some step would change the distance to the nearest foe the way
 /// the mind's band asks: farther for one too near, nearer for one too far.
 ///
-/// A step by [`may_step`], the one rule a [`gaining`](Keep::gaining) keep
-/// backs off by too. Any gain counts, not only one that reaches the band: a
+/// A step by [`may_step`], measured to whichever foe is nearest once it is
+/// made, the rule a [`gaining`](Keep::gaining) keep backs off by too. Any gain counts, not only one that reaches the band: a
 /// mind on open floor with a deep near edge is walking out of reach already.
 /// False within the band, and for a mind that is running or wants no
 /// distance.
@@ -4906,12 +4922,14 @@ mod tests {
         assert_eq!(decide(&Blinks, &|p| p != Point::new(16, 10)), None, "never onto a cell it would not step on, a hazard or ground it cannot stand on");
     }
 
-    /// A cornered mind's whole world: its snapshot, the walls round it and
-    /// the cells it may not stand on though nothing stands there.
+    /// A cornered mind's whole world: its snapshot, the walls round it, the
+    /// cells it may not stand on though nothing stands there, and the cells
+    /// the way over the ground offers it to back off by.
     struct Corner {
         snapshot: Snapshot<u32>,
         walls: Vec<Point>,
         refused: Vec<Point>,
+        descents: Vec<Point>,
     }
 
     /// The bolt and the blink a cornered mind knows, by their raw ids.
@@ -4938,7 +4956,7 @@ mod tests {
             let six = atglyph_grid::TargetMode::Bolt { range: 6 };
             snapshot.uses = vec![usable(BOLT, Aim::Foe, six), usable(BLINK, Aim::Ground, six)];
             snapshot.predicted = snapshot.enemies.iter().map(|e| foresee(BOLT, e.id, Impact::Damage(900), Impact::Nothing)).collect();
-            let mut corner = Self { snapshot, walls: Vec::new(), refused: Vec::new() };
+            let mut corner = Self { snapshot, walls: Vec::new(), refused: Vec::new(), descents: Vec::new() };
             corner.foresee_blinks();
             corner
         }
@@ -5005,8 +5023,9 @@ mod tests {
         }
     }
 
-    /// No way over the ground, and the move resolver's corners: a diagonal
-    /// goes past a body and never past a wall.
+    /// The way away a [`Corner`] was given, none toward anything, and the
+    /// move resolver's corners: a diagonal goes past a body and never past a
+    /// wall.
     struct WallCorners<'a>(&'a Corner);
 
     impl Fields for WallCorners<'_> {
@@ -5014,7 +5033,7 @@ mod tests {
             Vec::new()
         }
         fn descents_away(&mut self, _: &[Point], _: Point) -> Vec<Point> {
-            Vec::new()
+            self.0.descents.clone()
         }
         fn lets_diagonal_past(&self, p: Point) -> bool {
             !self.0.wall(p)
@@ -5160,41 +5179,65 @@ mod tests {
         assert!(!gains(Point::new(11, 10)), "beside it, no step keeps to its ground");
     }
 
+    /// Farther from its nearest foe is farther from all of them: between
+    /// two, a step that leaves the one for the other gains nothing.
+    #[test]
+    fn a_gaining_keep_between_two_foes_never_steps_off_one_and_onto_the_other() {
+        let keep = Keep::enemies(6, 3).gaining();
+        let chosen = [1, 2].map(|off| {
+            let mut between = Corner::new(Point::new(10, 10), &[Point::new(10 - off, 10), Point::new(10 + off, 10)]);
+            between.snapshot.wanted = Wanted::Within(Band { near: 3, far: 6 });
+            assert!(between.asked(&Blinks, |ctx| pressed(ctx).is_some()), "{off} off on each side, it is pressed");
+            between.asked(&Blinks, |ctx| keep.evaluate(ctx))
+        });
+        assert_eq!(chosen, [None, None], "beside both, and two off from both");
+    }
+
     /// What a mind is told it can walk is what its keep walks: over a spread
     /// of walls, allies, cells it may not stand on and ground it keeps to, a
-    /// mind too near its one foe has a step from the gaining keep exactly
-    /// when it is not pressed, so it never stands between a blink withheld
-    /// and a step not taken.
+    /// mind too near one foe or several has a step from the gaining keep
+    /// exactly when it is not pressed, so it never stands between a blink
+    /// withheld and a step not taken. Half the time the way over the ground
+    /// offers every cell beside it, those it may not step to among them.
     #[test]
-    fn a_gaining_keep_steps_exactly_when_a_mind_too_near_its_foe_is_not_pressed() {
+    fn a_gaining_keep_steps_exactly_when_a_mind_too_near_its_foes_is_not_pressed() {
         let band = Band { near: 3, far: 6 };
         let keep = Keep::enemies(band.far, band.near).gaining();
-        let (mut steps, mut presses, mut past_bodies) = (0, 0, 0);
-        for seed in 0..600 {
+        let (mut steps, mut presses, mut past_bodies, mut several) = (0, 0, 0, 0);
+        for seed in 0..900 {
             let mut rng = StdRng::seed_from_u64(seed);
             let me = Point::new(4, 4);
             // Packed close, so the cells beside the mind are the ones taken.
             let mut cells: Vec<Point> = (0..25).map(|i| Point::new(2 + i % 5, 2 + i / 5)).filter(|p| *p != me).collect();
-            let mut draw = |most: usize| {
-                let n = rng.random_range(0..=most);
+            let mut draw = |least: usize, most: usize| {
+                let n = rng.random_range(least..=most);
                 (0..n).map(|_| cells.swap_remove(rng.random_range(0..cells.len()))).collect::<Vec<_>>()
             };
-            let (walls, allies, refused) = (draw(6), draw(6), draw(2));
-            let foe = cells[rng.random_range(0..cells.len())];
-            let mut corner = Corner::new(me, &[foe]);
+            let (foes, walls, allies, refused) = (draw(1, 3), draw(0, 6), draw(0, 6), draw(0, 2));
+            let mut corner = Corner::new(me, &foes);
             corner.snapshot.wanted = Wanted::Within(band);
             corner.snapshot.allies = allies.iter().zip(20..).map(|(p, id)| view(id, p.x, p.y, 10)).collect();
             (corner.walls, corner.refused) = (walls, refused);
-            if rng.random_ratio(1, 4) {
-                let ground = OnGround { here: rng.random_ratio(3, 4), beside: std::array::from_fn(|_| rng.random_ratio(1, 2)) };
-                corner.snapshot.senses.push(Box::new(Moving { movement: Movement::Wander, ground: Some(ground) }));
+            if rng.random_ratio(1, 2) {
+                let turn = rng.random_range(0..8);
+                corner.descents = (0..8).map(|i| me + Direction::ALL[(i + turn) % 8].offset()).collect();
             }
+            let ground = rng.random_ratio(1, 3).then(|| OnGround { here: rng.random_ratio(3, 4), beside: std::array::from_fn(|_| rng.random_ratio(1, 2)) });
+            if ground.is_some() {
+                corner.snapshot.senses.push(Box::new(Moving { movement: Movement::Wander, ground }));
+            }
+            let off = |p: Point| foes.iter().map(|f| geometry::chebyshev(p, *f)).min();
             let pressed = corner.asked(&Blinks, |ctx| pressed(ctx).is_some());
             match corner.asked(&Blinks, |ctx| keep.evaluate(ctx)) {
                 Some(Decision::Step(p)) => {
                     assert!(!pressed, "seed {seed}: pressed, and yet it stepped to {p:?}");
-                    assert!(corner.can_step(p) && geometry::chebyshev(p, foe) > geometry::chebyshev(me, foe), "seed {seed}: {p:?} gains nothing");
+                    assert!(off(p) > off(me), "seed {seed}: {p:?} gains nothing on {foes:?}");
+                    assert!(corner.can_step(p), "seed {seed}: it may not stand at {p:?}");
+                    assert!(ground.is_none_or(|g| !g.here || g.at(p - me)), "seed {seed}: {p:?} is off its ground");
+                    let corners = [Point::new(p.x, me.y), Point::new(me.x, p.y)];
+                    assert!(!corners.iter().any(|c| corner.wall(*c)), "seed {seed}: the way to {p:?} squeezes past a wall");
                     steps += 1;
+                    several += usize::from(foes.len() > 1);
                     past_bodies += usize::from(corner.asked(&Blinks, |ctx| !steps_to(ctx, me, p)));
                 }
                 None => {
@@ -5204,7 +5247,8 @@ mod tests {
                 other => panic!("seed {seed}: a keep only steps or passes, not {other:?}"),
             }
         }
-        assert!(steps > 50 && presses > 50 && past_bodies > 5, "every case came up: {steps} steps, {presses} pressed, {past_bodies} past a body");
+        let all = [steps, presses, past_bodies, several];
+        assert!(all.iter().all(|n| *n > 20), "every case came up, steps, pressed, past a body, from several foes: {all:?}");
     }
 
     /// A blink is priced by the band it carries its user to, so one that

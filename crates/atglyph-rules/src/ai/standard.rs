@@ -560,9 +560,14 @@ mod tests {
         );
     }
 
-    /// What `brain` chooses for a mind at `me` with one foe, able to step
+    /// What `brain` chooses for a mind at `me` with `foes`, able to step
     /// where `can_step` says, and knowing one blink of six cells.
-    fn blinker(brain: &Brain<u32>, me: atglyph_core::Point, foe: atglyph_core::Point, can_step: &dyn Fn(atglyph_core::Point) -> bool) -> Option<Decision<u32>> {
+    fn blinker(
+        brain: &Brain<u32>,
+        me: atglyph_core::Point,
+        foes: &[atglyph_core::Point],
+        can_step: &dyn Fn(atglyph_core::Point) -> bool,
+    ) -> Option<Decision<u32>> {
         use crate::ai::brain::{NoFields, PredictAt};
         use crate::ai::snapshot::{ActorView, Snapshot, Vitals};
         use crate::ai::valuation::{Expected, Impact, Prediction, Prospect, UseKey};
@@ -577,18 +582,19 @@ mod tests {
         }
         let view = |id: u32, at| ActorView::of(id, at, Some(Vitals { current: 10, max: 10 }), Some(Id::from_raw(0)));
         let mut s = Snapshot::alone(view(1, me));
-        s.enemies = vec![view(2, foe)];
+        s.enemies = foes.iter().zip(2..).map(|(at, id)| view(id, *at)).collect();
+        s.sort();
         s.wanted = brain.wants().now(s.wits, Some(100));
         let targeting = crate::ability::Targeting { aim: crate::Aim::Ground, mode: atglyph_grid::TargetMode::Bolt { range: 6 }, sight: false };
         s.uses = vec![crate::ai::UseView::ability(Id::from_raw(0), targeting, false)];
         let nothing = |on| Prediction { key: UseKey::Ability(Id::from_raw(0)), on, effects: vec![Expected { chance: 100, outcome: Prospect::NOTHING }] };
-        s.predicted = vec![nothing(1), nothing(2)];
+        s.predicted = (1..2 + foes.len() as u32).map(nothing).collect();
         let mut rng = rand::rngs::StdRng::seed_from_u64(1);
         let mut ctx = TacticCtx {
             snapshot: &s,
             fields: &mut NoFields,
-            can_step: &|p| p != foe && can_step(p),
-            blocks_shot: &|p| p == foe,
+            can_step: &|p| !foes.contains(&p) && can_step(p),
+            blocks_shot: &|p| foes.contains(&p),
             blocks_burst: &|_| false,
             bounds: atglyph_core::GridRect::new(0, 0, 20, 20),
             predict_at: &Blinks,
@@ -612,11 +618,11 @@ mod tests {
         let brains = [false, true].map(|after| casting(after).brain(brawler).build());
         assert_eq!(names(&brains[0]), names(&brains[1]));
         for brain in &brains {
-            let chosen = blinker(brain, Point::new(2, 10), Point::new(10, 10), &|_| true);
+            let chosen = blinker(brain, Point::new(2, 10), &[Point::new(10, 10)], &|_| true);
             assert!(matches!(chosen, Some(Decision::Ability { .. })), "eight off, it blinks in: {chosen:?}");
         }
         let unkept = Standard { keep_away: false, ..casting(true) };
-        let chosen = blinker(&unkept.brain(Repertoire { ranged: false, ..capable() }).build(), Point::new(2, 10), Point::new(10, 10), &|_| true);
+        let chosen = blinker(&unkept.brain(Repertoire { ranged: false, ..capable() }).build(), Point::new(2, 10), &[Point::new(10, 10)], &|_| true);
         assert!(matches!(chosen, Some(Decision::Ability { .. })), "nor has a keeping kind in a chain with no keep: {chosen:?}");
     }
 
@@ -629,16 +635,29 @@ mod tests {
         // A span the six-cell blink lands inside, so the blink is worth making.
         let keeper = Repertoire { keep_away: Some(KeepAway { within: 8, no_closer: 3 }), ..capable() };
         let brain = casting(true).brain(keeper).build();
-        let Some(Decision::Step(back)) = blinker(&brain, me, foe, &|_| true) else { panic!("on open floor it steps back") };
+        let Some(Decision::Step(back)) = blinker(&brain, me, &[foe], &|_| true) else { panic!("on open floor it steps back") };
         assert_eq!(geometry::chebyshev(back, foe), 2);
         // Walled in but for the cells either side, too narrow to blink from.
         let wall = |p: Point| p.x == 10 && (9..=11).contains(&p.y);
-        assert_eq!(blinker(&brain, me, foe, &wall), Some(Decision::Attack(2)), "with no ground to gain it strikes");
+        assert_eq!(blinker(&brain, me, &[foe], &wall), Some(Decision::Attack(2)), "with no ground to gain it strikes");
         let unarmed = casting(true).brain(Repertoire { melee: false, ranged: false, ..keeper }).build();
-        let slid = blinker(&unarmed, me, foe, &wall);
+        let slid = blinker(&unarmed, me, &[foe], &wall);
         assert!(matches!(slid, Some(Decision::Step(p)) if p.x == 10), "and with nothing to strike with it slides: {slid:?}");
-        let first = blinker(&casting(false).brain(keeper).build(), me, foe, &wall);
+        let first = blinker(&casting(false).brain(keeper).build(), me, &[foe], &wall);
         assert!(matches!(first, Some(Decision::Step(_))), "where a keep before the abilities slides first: {first:?}");
+    }
+
+    /// Between two foes no step gains ground on both, so the turn is the
+    /// blow's, never a pace from one to the other.
+    #[test]
+    fn a_keeper_that_casts_first_strikes_when_a_foe_stands_on_each_side() {
+        use atglyph_core::{Point, geometry};
+        let me = Point::new(10, 10);
+        let keeper = Repertoire { keep_away: Some(KeepAway { within: 8, no_closer: 3 }), ..capable() };
+        let brain = casting(true).brain(keeper).build();
+        // Open floor beside it and none past that, so no blink gets it clear.
+        let chosen = blinker(&brain, me, &[Point::new(9, 10), Point::new(11, 10)], &|p| geometry::is_adjacent(me, p));
+        assert!(matches!(chosen, Some(Decision::Attack(_))), "{chosen:?}");
     }
 
     #[test]
