@@ -25,7 +25,7 @@
             crates/atglyph-bevy/src/turn.rs
             crates/atglyph-rules/src/ai/valuation.rs
             crates/atglyph-rules/src/ai/brain.rs
-     fingerprint: 4d581740 -->
+     fingerprint: 424ce5a0 -->
 
 # Abilities
 
@@ -45,7 +45,7 @@ It takes the `ReflectRng` stream and adds `offer_abilities` in `DecideSet::Offer
 Every `Actor` is given an empty `Known`, `Pools` and `Cooldowns` as it is spawned, so an actor carrying nothing but `Grants` can use what it was granted.
 The `Player` is given a `Hotbar` the same way, kept filled from `Known` and from what it carries in `Update` before `EngineSet::Input`; any other actor that should arrange its own is given one by the game.
 `keep_hotbars` registers that keeping once however many plugins ask, and `HotbarViewPlugin` asks too, so a game with things on a bar and no abilities still has a dropped staff leave its slot.
-The engine's own effects are registered separately, by `add_engine_effects()` for the seven that need no subsystem and by `FirePlugin`, `GasPlugin` and `NoisePlugin` for the three that do, so an ability file naming `Ignite`, `Emit` or `Noise` loads exactly when the game has fire, gas or hearing.
+The engine's own effects are registered separately, by `add_engine_effects()` for the seven that need no subsystem, or `add_effect::<Teleport>()` for a game that wants only the blink, and by `FirePlugin`, `GasPlugin` and `NoisePlugin` for the three that do, so an ability file naming `Ignite`, `Emit` or `Noise` loads exactly when the game has fire, gas or hearing.
 `ThrowingPlugin` is its own opt-in and depends on items and combat both, because a throw is an item leaving a bag and a blow down the damage pipeline, and neither of those plugins has to know the other exists; it registers `Throw`, the `Fired` a landing reports, the `FiredStruck` beside it and `Launched`.
 
 ## The model
@@ -54,9 +54,9 @@ The engine's own effects are registered separately, by `add_engine_effects()` fo
 `AbilityDef::targeting` gathers the mode, the aim and `sight` into a `Targeting`, the form a thing's aimed use is written in, `(mode: Bolt(range: 7), aim: Ground, sight: false)`, under the same three words, so a bolt an actor knows and a bolt sent from the pack are pointed by one rule.
 Every id in it is a name resolved through `Names` at load, so an ability calls a stat, a status, a tag, a slot or a damage kind by the name the rest of the content does, and a typo is a startup failure listing every one it found.
 A field an ability does not have, `cooldwon` for `cooldown`, is refused at load naming the field, where it would otherwise be read as nothing.
-`Aim` is `SelfOnly`, `Foe`, `Ally`, `Ground` or `Anyone`, closed because it enumerates the questions the faction matrix can answer about a cell rather than a taxonomy of content.
+`Aim` is `SelfOnly`, `Foe`, `Ally`, `AllyOrSelf`, `Ground` or `Anyone`, closed because it enumerates the questions the faction matrix can answer about a cell rather than a taxonomy of content.
 It is what lets a mind fire an ability it cannot understand, through five predicates: `Aim::wants` says whether a cell holds the kind of thing it is after and the rest are built on it, `hits` says who a footprint catches, `worth_aiming_at` who is worth pointing it at (an ally is, when the ability is foreseen to do it good by `ai::helps`, a mend on one that is hurt or a boon on one that lacks it and could hold it, and when nothing can be foreseen, when it is hurt), `cycles_to` who a player's cursor stops on, and `needs_cursor` whether there is anywhere to point at all.
-The user is its own ally whatever the matrix says, so a spray aimed at allies mends whoever sprays it and a burst on the ground burns whoever stands in it, while a foe-aimed shape never catches its user.
+The user is its own ally whatever the matrix says, so a spray aimed `AllyOrSelf` mends whoever sprays it and a burst on the ground burns whoever stands in it, while a foe-aimed shape never catches its user, and nor does one aimed `Ally`, a boon for the rest of a band that a mind never casts with no ally in reach.
 `Cost` is `Pool`, `Health` or `Item`, all or nothing, and closed for the same reason: each arm is something the engine already knows how to decrement.
 A game that wants a sixth kind of fuel registers a stat and spends it with `Pool`, which is what mana, stamina, power, nerve, heat and powder all turn out to be.
 `Requirement` is `Has`, `Lacks`, `Wielding`, `InSlot` or `Above`, each reading a table the engine owns, which is how a shield bash learns it needs a shield without the engine learning the word.
@@ -127,7 +127,10 @@ The aims it tries are the ones the footprint rule tries, then everyone the aim c
 Where anyone struck has no prediction, or any half of any effect on them is unknown, that aim is weighed by its footprint as before, and passed over when the footprint rule would not have tried it, each footprint point counted as two and a half points of health, so an ability nobody can foresee still competes with one that is foreseen, and a game whose effects predict nothing chooses exactly as it did.
 A self-aimed ability is still used only with a foe in sight, foreseen or not, so a boon is not spent before its fight.
 What a use does by the cell it is aimed at, which no actor under it stands for, is asked of `Effect::predict_at` through the tactic's `TacticCtx::predict_at`, a `PredictAt` the engine answers from each effect: the engine's `Teleport` foresees its user carried to where its flight came to rest.
-For a use whose aim foresees something of its user, `UseAbility` tries ground cells after the cells its actors stand on, toward and then straight away from each foe in sight, nearest first, or the last known foe cell, at the use's reach, so a brawler out of reach blinks to its foe, a keeper caught close blinks back into its band and a runner blinks away.
+For a use whose aim foresees something of its user, `UseAbility` tries ground cells after the cells its actors stand on, toward and then straight away from each foe in sight, nearest first, or the last known foe cell, at the use's reach, so a brawler out of reach blinks to its foe and a runner blinks away.
+A mind is pressed when it stands nearer its nearest foe than its band allows and no step the move resolver would let it take ends farther from whichever foe is then nearest, so one between two foes is pressed too.
+A pressed mind also tries every cell in reach it may stand on, inside its band first, then nearest the band, then with its foe in a clear line, then farthest from it, and a ready use foreseen certain to carry it into its band is its escape, made ahead of every other use, the best landing first, whatever its `Valuation` and `CastWeights` would say, once its chance of reaching for an ability has come up.
+`UseAbility::leaving_walking()` makes a move of the user's own worth nothing while some step would gain the same way, farther for a mind too near and nearer for one too far, so a mind with a keep beneath it saves its blink for where no step will do; `Standard::keep_after_abilities` builds it that way, as [Minds](minds.md) says.
 A use whose targeting wants its cell seen is never pointed at a cell the mind does not see, by `TacticCtx::sees`, since the resolver would refuse it and a refused use costs a monster its turn.
 `Valuation` is a trait of four answers, `damage`, `heal`, `status` and `cleanse`, each handed the amount or the status, the `Party` it lands on, `Foe`, `Ally`, `Neutral` or `Myself`, and a `Recipient` of its health, side, resistances and statuses, and answering a score in hundredths of a point of health, positive for worth doing.
 `StandardValuation` is the engine's: damage is worth what it takes, no more than what is left, to a foe, and costs half again as much on an ally or the user and as much on a neutral; a heal is worth what it gives back, no more than is missing, more the more is missing, to an ally or the user, and costs as much on a foe; a status put on or taken off is worth `STATUS_WORTH`, three points, for or against by whether it helps whoever it lands on, and a neutral's boon is worth nothing.

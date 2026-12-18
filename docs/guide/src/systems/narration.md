@@ -5,6 +5,7 @@
             crates/atglyph-bevy/src/items.rs
             crates/atglyph-bevy/src/throwing.rs
             crates/atglyph-bevy/src/status.rs
+            crates/atglyph-bevy/src/remains.rs
             crates/atglyph-ui/src/log.rs
             crates/atglyph-ui/src/tone.rs
             crates/atglyph-ui/src/lib.rs
@@ -15,7 +16,7 @@
             crates/atglyph-bevy/src/ability.rs
             crates/atglyph-bevy/src/lighting.rs
             crates/atglyph-rules/src/damage.rs
-     fingerprint: 64649627 -->
+     fingerprint: 06f974a7 -->
 
 # Narration
 
@@ -59,6 +60,8 @@ What the player puts on, wields, takes off and drops is said as theirs, `You dro
 A worn thing that would not come off when the player tried is `WillNotComeOff`, `Your ring will not come off.`, told as bad news.
 A thing the player's `WearBans` bar is refused in the words the `WearBan` carries, as bad news, with the thing named where the words say `{item}`, `The chain mail chafes. You will not fight in it.`; anyone else's refusal is not told.
 An `Undying` holder that took a killing hit and stood, an `Endured`, is `YouEndure`, `You refuse to fall.`, in the good tone, or `Endures` for anyone else, and the death it would have been is not told.
+A step or swap of the player's that a grapple refused, a `Grappled`, is `HoldsYou`, `The goblin holds you.`, once a press, or `HoldsThem` when the player's swap failed because the other one is held, `The goblin holds the rat.`, both in the bad tone; anyone else's refusal is not told.
+Remains that would have risen and that the player stood on, a `Scattered`, are `YouScatter`, `You scatter {whom}.`, in the kill tone; a monster's scattering is not told.
 A death on the player's side, as `CombatRules` says, is `AllyDies`, `KillsAlly` or `YouKillAlly` in the bad tone, and one that came through a way after the player is told as following them, `FollowsYou`, where anyone else leaving is `Leaves`.
 `seen` is whether the player saw it, which is either that it happened to the player or that it happened where the player can see, and `Phrasebook::speak_unseen` decides whether an unseen row is spoken at all.
 `who_seen` is the narrower fact beside it, whether the player could see the doer itself by `PlayerSight::shows`, the question the map asks, so the log never names what the map left out, a thing `Concealed` in the dark among them, and `whom_seen` is the same of whom it was done to; what to do about an unseen one is the presenter's setting rather than the row's business.

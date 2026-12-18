@@ -13,7 +13,7 @@
             crates/atglyph-bevy/src/minds.rs
             crates/atglyph-bevy/src/falling.rs
             crates/atglyph-core/src/seed.rs
-     fingerprint: 1dbcbe83 -->
+     fingerprint: ade23507 -->
 
 # Places
 
@@ -49,6 +49,7 @@ An arrival by the entry or the exit stands on it, or, where `WallStairs` set tha
 `GoThrough` is the action that takes an actor through the one it is standing on, refused at no cost off one, and `WarpRequest::new(actor, to)` does the same from anywhere for a portal or a first arrival, resolved without charging a turn so the game charges what it likes.
 The player always may go through; anyone else is refused unless its `Intelligence` has `Wits::FLEES_THROUGH`, which no preset has, while a `WarpRequest` moves anyone, since that is the game doing the moving.
 A mind that `FOLLOWS_THROUGH`, stood beside an actor as it went through, and was after it or beside it on its own last turn goes through behind it in the same pass, nearest first by `atglyph_rules::travel::followers`; a warp is never followed, though one may name whom it goes `after`, so a party a game warps behind its leader is told as following and is skipped when the leader was refused.
+An actor a grapple holds in place, as [Statuses](statuses.md) says, has its `GoThrough` refused as a step is and follows nobody through, while a warp, being the game's doing, still takes it.
 An arrival on a taken cell lands on the nearest free one that can be walked to from it, by `atglyph_grid::landing`, so a follower stands beside whom it followed, and never on a stair round it, `PlaceMap::is_stair` being a place's entry, its exit or a stair set into a wall; an arrival that asked for a stair's own cell still stands on it.
 A body on a cell whose footing is `Drop` when a pass's moves are done falls to the floor below on the game's `Ladder`, `Ladder::below`, warped there with `Arrive::Near` the cell it fell from: the nearest free cell that is no stair and is floor, or deep water for a swimmer that can reach dry ground from it, searched through solid rock by `atglyph_grid::landing::nearest`.
 `Fell` says where it came down, for the game to hurt it by its own rule, and a floor with nothing below it holds a body up.

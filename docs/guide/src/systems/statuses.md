@@ -19,7 +19,7 @@
             crates/atglyph-rules/src/events/quest.rs
             crates/atglyph-ui/src/facet.rs
             crates/atglyph-ui/src/narrate.rs
-     fingerprint: dde28819 -->
+     fingerprint: 00a3d34d -->
 
 # Statuses
 
@@ -44,7 +44,7 @@ A game that inserted neither has nothing listening and is told so, loudly, the m
 
 ## The model
 
-`StatusDef` is a `name`, a `stacking` rule, a `max` it stacks to, a list of `modifiers`, an optional `tick_damage` as a kind and a `DiceRoll` or a `tick_mend` as a `DiceRoll`, whether it is `lasting`, the `tiers` it is shown by, the statuses it `lifts`, an optional `badge` of one character a panel may draw, the `resists` its holder has while it lasts, the `side` it fights for, the percent of its steps that `stumbles`, the percent of its turns that it `falters`, and five flags, each false unless a status file writes it `true` or its builder sets it: `unseen`, `boon`, `skips_turns`, `sleeps` and `deep`.
+`StatusDef` is a `name`, a `stacking` rule, a `max` it stacks to, a list of `modifiers`, an optional `tick_damage` as a kind and a `DiceRoll` or a `tick_mend` as a `DiceRoll`, whether it is `lasting`, the `tiers` it is shown by, the statuses it `lifts`, an optional `badge` of one character a panel may draw, the `resists` its holder has while it lasts, the `side` it fights for, the percent of its steps that `stumbles`, the percent of its turns that it `falters`, and six flags, each false unless a status file writes it `true` or its builder sets it: `unseen`, `boon`, `skips_turns`, `sleeps`, `deep` and `grapples`.
 A status that skips turns takes its holder's turns while it lasts: the engine claims the decision of an actor holding the turn while `Statuses::taking_turns` names a status on it, and spends the turn as a wait costs, so paralysis and a snare are each one line of a game's statuses.
 Its mind is not asked what to do, though its sight is still recast and its noticing rolled; a held player's keys come to nothing, since the turn is spent before any intent resolves; and a worker caught at its work loses those turns rather than working them.
 It ends when the status does, by its time or by a cure, so a status a blow breaks is the game's `RemoveStatus` on the blow.
@@ -62,6 +62,9 @@ That is `SleeperSight::Stirs`, the resource `CorePlugin` puts in; a game that in
 It wakes on `NoiseRules::wake_pct` a turn, rolled once a whole turn of the clock however many sounds and passes the turn held, on a stream of its own, `atglyph.noise.wake`, which draws nothing at a hundred; one that sleeps on forgets what it heard, since it is not on its way to look.
 A sleep written `deep: true`, or built with `.deep()`, is too deep for any noise: its holder rolls nothing to wake, so it moves no other sleeper's rolls, while harm still wakes it and it wears off as any status does.
 `deep` is refused at load on a status that does not sleep, and a holder of a deep sleep and an ordinary one is cured of the ordinary one by a noise that wakes it and stays asleep under the deep, `Statuses::rouse` beside `Statuses::wake`, with `Statuses::sleeping_lightly` saying whether a noise may wake it at all.
+A status written `grapples: true` (`StatusDef::grapples`), or built with `.grapples()`, holds its holder in place while whoever put it on is a living actor on its map a step away, by `status::within_grasp`: its every step, swap, way through, leap and flounder is refused, and so is anyone's swap with it, at no time for the player and as a wait for anyone else, while it still strikes, uses things and waits, and a blink it casts on itself still frees it.
+Each refusal writes `Grappled { actor, by, mover }`, `mover` the held itself or the one whose swap with it was refused, and a follower held stays behind untold when the one it follows goes through.
+The grapple is cured, and told `Cured`, in `ReactSet::Statuses` the pass its grappler is killed, gone, on another map or no longer a step away, however that came about; an instance put on by nobody grapples nothing and runs its time, and `Statuses::grapplers` lists who may hold an actor.
 An unseen status hides whoever holds it from every mind while it lasts and ends when its holder attacks, which `StealthPlugin` decides and the statuses know nothing of; without stealth the flag is carried and read by nobody.
 A status naming a `side` turns its holder to that side when it comes on and puts it back the pass the last such status ends, keeping the side to go back to as `SideWas`, which is saved; one that `resists` is kept as the holder's `StatusResists`, added to its own and its gear's where a blow is weighed; and one that `stumbles` turns that percent of its holder's steps and bumps a random open way, drawn from a stream of its own.
 `WhileHolding`, put on from `ActorParts::while_holding`, is what an actor's own kind changes about its stats while it holds a status, under `ModifierSource::Holding`, so burning halts one kind's mending and nobody else's.
@@ -84,6 +87,7 @@ Immunity is what a body is rather than a share off what a status deals: a resist
 A put-on that changed nothing, a refresh no longer than what is left or an ignored second, writes neither, and a reader that tells only `Applied`, as the narrator does, tells a cloud's status once, when it begins, and says nothing of a stack's count rising.
 `Statuses::apply` installs the definition's modifiers under a `ModifierSource::Status` tagged with the id and the instance, which is what makes removal exact when the same status stacks three deep.
 `Statuses::apply_held` does the same held by a thing, and a refresh or an extension it makes is held by that thing from then on, while one by `apply` leaves the holder as it was.
+A refresh or an extension keeps the source of the instance it renews, so a tick's credit stays with whoever began it, except on a status that grapples, which the newest grappler takes over.
 The statuses never act on the holder, only read it to choose `apply_held` over `apply`: the items plugin writes a `RemoveStatus` for every held status whose thing its holder is not wearing, in `ResolveSet::Effects` before statuses are applied, so it ends in the pass the thing comes off, and one landed on somebody not wearing the thing ends on the next pass.
 `Statuses::tick` collects what every status deals into a `TickReport`, each `Tick` and `Mended` carrying the `roll` its resolver rolls, then takes a turn off each and strips the modifiers of whatever ran out.
 The engine rolls each instance's dice every turn from the seed, the turn and the holder's cell, as fire's rolls are, so every holder is dealt the same whatever order they are ticked in and a save keeps no generator for it; a fixed number draws nothing, and with no `Seed` in place dice come to their average.

@@ -17,7 +17,7 @@
             crates/atglyph-mapgen/src/place.rs
             crates/atglyph-rules/src/dressing.rs
             crates/atglyph-bevy/src/seed.rs
-     fingerprint: 2606dc88 -->
+     fingerprint: c87916ac -->
 
 # Prefabs
 

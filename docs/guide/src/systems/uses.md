@@ -16,7 +16,7 @@
             crates/atglyph-ui/src/panel/inventory.rs
             crates/atglyph-ui/src/narrate.rs
             crates/atglyph-rules/src/ai/snapshot.rs
-     fingerprint: 536b8df6 -->
+     fingerprint: ba7224d2 -->
 
 # Uses and charges
 
