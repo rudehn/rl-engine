@@ -131,7 +131,7 @@ Three slices landed on the seams section 3 opened, each a tactic or a perceive c
   The leader is not in the brain, since brains are shared and a leader is not: it lives on the follower as `Leader(Entity)`, and the new `sense_leaders`, chained with `sense_moves` in `PerceiveSet::Annotate`, pushes where it stands as `Led { at, in_sight }`, seen or not, so a follower that loses sight of its chief at a corner does not lose it from its snapshot too.
   While the leader is dead, elsewhere or gone, `Keep::leader` keeps with the follower's allies instead, the way `Keep::allies` always has, so a band that loses its chief still holds together.
   `atglyph-save` maps the follower's `Leader` across a continued run through the entity map, the same device every saved relationship between two actors uses.
-- **Weighing a self-aimed ability.** `UseAbility` cast any ability aimed only at its own caster whenever a foe was in sight, a necromancer blinking with nowhere to go and a healer mending itself whole.
+- **Weighing a self-aimed ability.** `UseAbility` cast any ability aimed only at its own caster whenever a foe was in sight, a caster blinking with nowhere to go and a healer mending itself whole.
   The new `Effect::would_act(landing, world)`, read by `AbilitiesPlugin`'s `weigh_self_abilities` in `DecideSet::Perceive` after `PerceiveSet::Annotate`, asks each self-aimed ability's effects whether its landing, built on the caster's own cell exactly as the resolver would land it, would act on anything; `Snapshot::usable` keeps only the ones that would, or any with no effects to ask, since a game answers those itself, and `Snapshot::carried` is pruned the same way, a carried use aimed at its user alone that would act on nothing being left out.
   The question is asked of the landing's targets rather than its cells, since a self-aimed shape that flies, a teleport among them, covers no cells of its own in the landing the resolver lands; asking the cells first read a blink as never mending and never worth keeping.
 
@@ -250,7 +250,7 @@ The rail's saying of it is `NearbyStatuses`, off unless a game asks with `Nearby
 
 ### A grapple
 
-A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s zombie) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
+A status written `grapples: true` (`StatusDef::grapples`, built 2026-12-15 for [Dungeon Crawler](https://github.com/rudehn/dungeon-crawler)'s grabbing monster) holds its holder in place while whoever put it on, the instance's `source`, stands beside it: a living `Actor`, on the same map, a step away in any of the eight ways (`atglyph_rules::status::within_grasp`).
 The held goes nowhere of its own will, not even to another cell beside its grappler: no step, no swap, no way through to another map, no leap into a chasm and no floundering out of water.
 Nor is it swapped with: a swap moves both, so `resolve_swaps` refuses one whose other party is held as it refuses one whose actor is, the actor asked first.
 It still strikes, uses things and waits.

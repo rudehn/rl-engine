@@ -240,14 +240,14 @@ It defaults, so a save written before it reads with no rise, and that body lies 
 
 ### 10.6 On the rail and in the log
 
-A rising body's row on the nearby rail says what it is doing as work is said, in the game's word, and how soon on a bar: `% skeleton bones  reassembling ██░░░`.
-The word is the game's, `RemainsPlugin::rising_word("reassembling")`, inserted as `RisingWord`; with none, a rising body is listed as any remains are, so a game that names no word sees nothing new.
+A rising body's row on the nearby rail says what it is doing as work is said, in the game's word, and how soon on a bar: `% wolf remains  rising ██░░░`.
+The word is the game's, `RemainsPlugin::rising_word("rising")`, inserted as `RisingWord`; with none, a rising body is listed as any remains are, so a game that names no word sees nothing new.
 The view carries it as `Row::rise`, a `RiseRow { doing, done, needed }`, a field rather than a facet for the reason `WorkRow` is one.
 The bar is one cell a turn, five at most, filled in proportion to `done` and rounded down, so it reads full only on the turn the body is due; filled cells read in the row's tone and empty ones muted, the rail's own bar cells.
-A rail too narrow for the row gives way in order: the name, down to four characters with its ellipsis, then the word, the bar kept beside whatever room the name is left, `% skeleton bones  ██░░░`, and only then the end, as any row is clipped.
+A rail too narrow for the row gives way in order: the name, down to four characters with its ellipsis, then the word, the bar kept beside whatever room the name is left, `% wolf remains  ██░░░`, and only then the end, as any row is clipped.
 Which remains they are can be read off the map and how soon they stand cannot, and the bar says what the word does.
 
-The narrator tells the player's scattering, "You scatter the skeleton bones.", as `Phrase::YouScatter`, naming the body by its remains name as every line about remains does.
+The narrator tells the player's scattering, "You scatter the wolf remains.", as `Phrase::YouScatter`, naming the body by its remains name as every line about remains does.
 A monster's scattering is nobody's news, and a rise is told as any revival is, by whatever a game says to `Revived`.
 
 ### 10.7 Tests
