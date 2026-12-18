@@ -15,7 +15,7 @@
             crates/atglyph-bevy/src/minds.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-save/src/lib.rs
-     fingerprint: 079ac134 -->
+     fingerprint: ca5fc763 -->
 
 # Saving and the ending screen
 
@@ -44,9 +44,11 @@ Nothing here is on by default, and a game that adds no `SavePlugin` never reache
 ## The model
 
 `Saveable` is the one trait a game writes, implemented on the component that marks a kind: `capture` writes an entity down as `Self::Saved`, and `restore` spawns one again from that, nowhere, carrying nothing, at full health.
-Neither says anything about position, health, bags, slots, stacks, statuses, remains, where a transition leads, how an actor moves when idle (its `Moves`), the `Ground` and `Herd` it keeps to, the `Rounds` it walks and which point of them is next, the work it is in the middle of, how long something alight has left to burn, or whom it follows as a leader, because that is `EntityState`, the engine's half of every saved entity, and every field of it is optional, so a kind that gains a bag later still reads an old save.
+Neither says anything about position, health, bags, slots, stacks, statuses, remains and how near a rising body is to standing, where a transition leads, how an actor moves when idle (its `Moves`), the `Ground` and `Herd` it keeps to, the `Rounds` it walks and which point of them is next, the work it is in the middle of, how long something alight has left to burn, or whom it follows as a leader, because that is `EntityState`, the engine's half of every saved entity, and every field of it is optional, so a kind that gains a bag later still reads an old save.
 `EntityState::leader` is by `SaveId` rather than by the brain it rides on, since a kind's `Brain` is content made again from its definition and not a thing to save: a follower whose leader was saved too follows it again, by the entity map, and one whose leader was not follows nobody rather than an entity that no longer exists.
-A status a worn thing holds is saved apart from the rest, with the thing's save id, and put back held by the thing; one whose thing did not come back is left out rather than put back loose, since it lasted only while that thing was worn.
+Statuses are saved as `EntityState::afflicted`, each a `SavedStatus { name, turns, held_by, by }` in its holder's order, so a continued status keeps its place and ticks with the roll and credit the unsaved run gives it; `by` is the save id of whoever put it on when the save keeps that one too, and `None` otherwise.
+A save written before reads its old `statuses` and `held`, every status sourced by nobody, and a status its holder has become immune to since the save is left out, with no `Refused` told.
+A status a worn thing holds is put back held by the thing, by its save id in `held_by`; one whose thing did not come back is left out rather than put back loose, since it lasted only while that thing was worn.
 Remains are saved as whatever they were, and a prop kind a game laid on a body afterwards is part of what `EntityState` records of the remains, which is why `PropKind` answers false to `Saveable::TAKES_REMAINS`; a capture that finds one entity claimed by two kinds is refused with both named, since restoring it would spawn the thing twice.
 `SaveableState` is the same bargain for a resource a game keeps of a run, with `capture` and `restore` on the resource itself, which must already exist when the save is restored.
 `SaveableItem` and `SaveableActor` are the shorter bargain for an item or an actor the game makes through its `ItemMaker` or `ActorMaker`: the engine writes which definition it is, makes it again through the maker, and puts back only the game's `Extra`.

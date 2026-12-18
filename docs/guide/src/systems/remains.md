@@ -7,7 +7,10 @@
             crates/atglyph-bevy/src/noise.rs
             crates/atglyph-rules/src/ai/snapshot.rs
             crates/atglyph-save/src/run.rs
-     fingerprint: b65091f6 -->
+            crates/atglyph-ui/src/view/mod.rs
+            crates/atglyph-ui/src/panel/nearby.rs
+            crates/atglyph-ui/src/narrate.rs
+     fingerprint: 73bf4ec3 -->
 
 # Remains
 
@@ -23,6 +26,7 @@ Beside the body it keeps a twin of the actor as it lived, which no ordinary quer
 It is opt-in twice: the plugin decides whether any death leaves anything, and `LeavesRemains` on the spawn decides whether this one does, so a game leaves wrecks behind its machines and nothing behind its summoned things without a second plugin.
 A marker on an actor in a game that never added the plugin does nothing at all.
 `RemainsPlugin::naming("{what} remains")` is the same plugin with the wording set as it is added; the default `RemainsNaming` says the same thing, and a game may replace the resource later instead.
+`RemainsPlugin::rising_word("reassembling")` inserts `RisingWord`, the word a rising body is shown at work by, and goes with `naming` in either order.
 `RevivalRules`, inserted before or after the plugin, sets how far from its body a revived actor may stand, two cells by default.
 A body is a `Prop`, so a game that wants minds to walk to bodies, verbs offered on them or panels listing them adds `PropsPlugin` beside this one.
 Without `PropsPlugin` a body is something named lying on the floor and nothing reads it.
@@ -55,6 +59,11 @@ A looted body comes back without what was taken, a body whose bag was taken away
 In a game with items, death has already let fall everything the actor carried and wore, so it stands up with nothing and its gear at its feet, and what its gear lent is folded again from what it wears now.
 An actor still dying is refused: it has a twin from the pass it died in, but it is not remains until it is laid down.
 A body with something standing on it stands up on the nearest free cell within `RevivalRules::standing_room`, and `Revived { entity }` is sent.
+`LeavesRemains::rising(turns)` spawns `LeavesRemains` with `RisesAfter(turns)`, and a body of such an actor laid down by a death carries `Rising { done, needed }`, counted once per whole turn of the clock by `settle_rises` in `TurnSet::React`, and only on the player's map.
+An actor hostile to the body's side, the side its twin died on, standing on its cell at the end of any pass, however it got there, scatters it for good: `Rising` comes off and `Scattered { body, by }` is written.
+Due, it is stood up through `revive` at its twin's most health with none of the statuses it died with, writing `Rose { body }` beside `Revived`; anyone else on the cell, anything blocking there or a cell that has come to block holds a due rise until the cell is free, so it never stands up beside its cell.
+`Rising` comes off with `Remains`, so a body revived another way, or whose `Remains` a game takes off, rises no more, and `EntityState::rising` keeps the count across a save.
+On the nearby rail a rising body's `Row::rise` is a `RiseRow { doing, done, needed }`, drawn as the game's word and a bar of a cell a turn, five at most, filled in proportion and rounded down; with no `RisingWord` it is listed as plain remains, and the player's `Scattered` is told as `Phrase::YouScatter`.
 
 ## Using it
 
@@ -70,6 +79,7 @@ The one word the engine puts on a body is the name, and that only through a temp
 Whose it was is the one thing the engine tells a mind, because sides are its own: it registered them and it holds the hostility matrix, so a mind asking whether that one is ours is asking a question answerable without a word of the game's vocabulary.
 Anything finer than that travels as a sense the game pushes.
 The engine never removes remains of its own accord, because how long the dead linger is a rule about a world, and a timer here would be a default every game either accepted without meaning to or switched off.
+A body stands up by itself only when its kind was spawned `rising`, and the count, the scattering and the line on the rail are the engine's because every game that wants that would write the same ones; which kinds rise, after how many turns, and the word for it are the game's.
 The player's death is the game's alone, marked or not: a run ends on it, and the corpse a game may still want to draw is not taken out from under it.
 The cost of keeping the entity is real and worth saying: a game querying its own monsters by a component it added now also matches its bodies, and those queries want `Without<Remains>`.
 Queries on `Actor` or `Mind`, which is most of them, are unaffected.

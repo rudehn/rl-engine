@@ -8,7 +8,7 @@
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/title.rs
             crates/atglyph-ui/src/player_keys.rs
-     fingerprint: f5f27e45 -->
+     fingerprint: 19258b6e -->
 
 # The turn loop
 
@@ -43,7 +43,7 @@ A freshly spawned actor is held out of the queue until it first stands where pla
 A decision is an `Intent<A>` for an `A: Action`, written by the game in `EngineSet::Input` for the player and by minds in `TurnSet::Decide` for everyone else.
 A resolver takes a `Resolution`: `claim` gives it the turn once, `done(actor, cost)` spends it, and `failed(actor, cost)` refuses for the player and charges anyone else, because a monster handed a free retry asks again forever.
 The cleanup requeues at `scaled_cost` of what was owed against the actor's speed, requeues one actor once per pass, and charges a wait to any non-player left holding a turn nobody used.
-That speed is what `Speeds::of` reads, the one reader, so nothing that shows a speed disagrees with the queue about who is hasted: the actor's own `Speed`, a hundred when it has none, with the value of the stat `TurnRules::new().speed_stat(stat)` names added as a percentage of it, so a hundred on the stat is twice as fast and minus fifty half as fast.
+That speed is what `Speeds::of` reads, the one reader, so nothing that shows a speed disagrees with the queue about who is hasted: the actor's own `Speed`, a hundred when it has none, with the adds of the stat `TurnRules::new().speed_stat(stat)` names added as a percentage of it, so a hundred on the stat is twice as fast and minus fifty half as fast, and that sum scaled by the stat's `MulPct`s, read with `Stats::change`, so `MulPct(50)` halves an actor, `MulPct(200)` doubles it and the two compound.
 The stat wants a base of nought, so an actor with nothing on it is as fast as it was spawned, and nothing takes a speed below one, since an actor that is not to act at all is held by a status rather than slowed to nothing.
 `TurnRules::split_paces(moving, attacking)` times each action at the speed of its own `Pace` (`Move`, `Attack`, `Cast` or `Other`, a resolver's `done_as`) rather than one speed for all, every modifier a percent of the common hundred that adds before the whole is scaled by the stat's `MulPct`s and held to the pace's bounds, haste on every pace alike.
 An ability's use is a `Pace::Cast`: with `TurnRules::casting(bounds)` it is the caster's own `CastSpeed`, a hundred when it has none, plus the haste, held to `bounds`, so a caster of 33 takes three times as long on a use; without `casting` it is `Pace::Other`, and `CastSpeed` changes nothing.
@@ -59,6 +59,7 @@ A `Player` that is no `Actor` is an onlooker: never admitted to the queue, so ne
 `CueWait` is the brake, and it takes only while something watches: the loop waits after any pass that cued, and runs no pass until the watcher lets go; `wait` and `is_waiting` are how a watcher holds it and asks.
 `Airborne<L>` is what a subsystem has in the air, emptied when a run ends; a landing is handed straight back when nothing watches, so a headless game lands everything at once.
 The move resolver refuses a `Step` into an occupied or unwalkable cell, and a diagonal one besides unless the one corner rule answers yes: a diagonal may squeeze only between two cells the map lets a diagonal past, never a wall's corner or a closed door's, which is the same question `CostSource::lets_diagonal_past` puts to a search, so a mind's own path and the move it resolves never disagree and a mover is never refused the same step twice.
+Before any of that, every resolver of an actor's own movement, a step, a swap, a way through, a leap and a flounder, refuses one a grapple holds in place, as [Statuses](statuses.md) says.
 `Occupancy` is who stands where, and it holds each blocking entity once across every map: indexing one already indexed moves it, so two writers that both index a body leave no phantom behind, and its writes (`insert`, `remove`, `relocate`, `insert_on`) are its own while its reads go through to the current map's `SpatialGrid`.
 A walker carrying `Passes { solid, shut_doors }` steps where others cannot: `solid` into rock, any cell nobody can stand on that is not a door, and `shut_doors` onto a shut door, locked or not, which stays shut.
 `Passes::through(map, p)` is the one answer to where such a walker can stand, never off the loaded map, and the corner rule asks it in place of the map's, so a diagonal squeezes between any two cells the walker could stand on itself; a cell somebody stands in is refused to it all the same, and a step into what it passes is costed as a step onto a tile of `BASE_ACTION_COST`, a diagonal one more by `step_cost`.
