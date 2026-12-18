@@ -14,7 +14,7 @@
             crates/atglyph-bevy/src/effects/engine.rs
             crates/atglyph-bevy/src/world.rs
             crates/atglyph-bevy/src/plugin.rs
-     fingerprint: 673361a2 -->
+     fingerprint: 26f8a9b1 -->
 
 # Fire and gas
 
