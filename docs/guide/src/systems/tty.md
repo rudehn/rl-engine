@@ -6,7 +6,7 @@
             crates/atglyph-tty/src/paint.rs
             crates/atglyph/src/lib.rs
             crates/atglyph-save/src/backend.rs
-     fingerprint: b8eb6438 -->
+     fingerprint: a4449293 -->
 
 # The text terminal
 
