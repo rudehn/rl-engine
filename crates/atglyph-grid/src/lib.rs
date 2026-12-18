@@ -7,8 +7,8 @@
 //!
 //! ```toml
 //! [dependencies]
-//! atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
-//! atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.8.1" }
+//! atglyph-core = { git = "https://github.com/rudehn/rl-engine", tag = "v0.9.0" }
+//! atglyph-grid = { git = "https://github.com/rudehn/rl-engine", tag = "v0.9.0" }
 //! ```
 //!
 //! ```
